@@ -1,0 +1,125 @@
+# Manual of MeshCreases.jl
+
+## 1. The question
+
+A **crease** is a physical edge where two walls meet at an angle. A **seam** divides
+facets on a smooth wall. MeshCreases estimates which interpretation fits the local
+geometry. A fixed turn threshold can miss a shallow crease between flat plates and
+create false creases on a coarse mesh of a cylinder.
+
+## 2. Input
+
+```julia
+using MeshCreases
+s = select_edges(points, triangles, wavelength)
+```
+
+* `points`: a vector of points with three coordinates each, or a 3 x N matrix. Coordinates must be finite after conversion to `Float64`.
+* `triangles`: a vector of triples of point numbers, or a 3 x M matrix. The numbers start at 1.
+* `wavelength`: positive and finite in the unit of the points after conversion to `Float64`.
+
+The triangles need not share their points, and they need not have the same orientation. If something is wrong with the input, an error
+says what it is.
+
+## 3. Result
+
+`s.edges` holds the edges as pairs of point numbers. All other vectors below have one entry for each edge.
+
+| Field | Content |
+|---|---|
+| `label` | `:crease` or `:seam`. The free edge of an open sheet is a crease |
+| `proven` | the mark of Section 4, `true` or `false` |
+| `reason` | why a mark was withheld, or `:none` |
+| `angle` | turn in radians that smooth walls beside the edge do not explain, positive on convex closed shells. The first triangle fixes the sign on open surfaces. Free edges have zero residual |
+
+If several copies of a point were joined, these fields say how.
+
+| Field | Content |
+|---|---|
+| `vertex` | for each point of the input the copy that stands for it in `edges` |
+| `sides` | for each triangle the numbers of its three edges, or 0 at a side of a triangle without area |
+| `joined`, `refused`, `gaps` | points that were joined, points that could not be joined without a guess, open edges with another one close beside them |
+
+## 4. What to do with the marks
+
+A regular prism and a sampled circular cylinder can have identical meshes.
+No rule using only the mesh and wavelength can always tell them apart.
+The `proven` flag records a local consistency test. A marked label can be wrong,
+particularly for meshes with unresolved curvature or bodies in partial contact.
+
+Use `decisions(s)` to get three possible answers, or `s.label` for a binary guess.
+This reports where the method is uncertain and which interpretation it prefers.
+
+```julia
+open_edges = findall(==(:undecided), decisions(s))
+s.edges[open_edges], s.label[open_edges], s.reason[open_edges]
+```
+
+| Reason | Interpretation |
+|---|---|
+| `:facets` | Flat facets may represent separate walls or one smooth surface. |
+| `:hidden` | A physical crease may run beside the mesh line. |
+| `:wave` | The apparent radius or the wall spacing is small relative to the wavelength. |
+| `:weak` | The local bend or its uncertainty could explain the turn. |
+| `:joint` | Gaps or touching surfaces make continuation uncertain. |
+
+## 5. Several wavelengths
+
+The geometric work does not depend on the wavelength, so it is needed only once for each mesh.
+
+```julia
+evidence = Evidence(points, triangles)
+labels = [decide(evidence, w) for w in (0.05, 0.1, 0.2)]
+```
+
+## 6. Loose meshes, gaps and bodies that touch
+
+An STL file can store each vertex several times. The method estimates a tolerance
+from the coordinates, joins nearby copies when connectivity permits and accounts
+for points on a neighboring side. Check `s.refused` and `s.gaps` when auditing a mesh.
+
+A contact at the midpoint can reveal that outer walls continue across a joint.
+A second check looks for an overlapping, oppositely oriented facet at a neighboring
+facet centroid. With different polygonal approximations of a common rim this can
+withhold a mark even when the binary guess retains a crease. Partial overlaps
+can still escape both sample locations.
+
+## 7. Settings
+
+```julia
+select_edges(points, triangles, wavelength; settings=Settings(tolerance=1/64))
+```
+
+* `tolerance` sets a displacement scale in wavelengths. At the default 1/32,
+  a normal displacement of this size changes the phase of a normally reflected
+  wave by 22.5°. Interference between rays can still change the field substantially.
+* `crease_part` sets the fraction of the turn that a candidate smooth wall must
+  leave unexplained to favor a crease. Its default is one half.
+
+The [settings source](../src/settings.jl) describes the remaining controls.
+
+## 8. How it decides
+
+The method fits the neighboring turns in three regions and inspects the first
+row behind each side of the edge. Steep turns and turns that smooth walls cannot
+explain delimit further fits. The method then revisits nearby edges, fills short
+breaks in crease lines and removes loose ends. A wavelength-dependent test
+compares vertex uncertainty, estimated displacement and wall curvature with the
+chosen tolerance. A mark records additional agreement with the geometric tests
+for that label. The tests cannot prove the generating body is unique.
+
+## 9. Limits
+
+The points must lie on the body, up to small errors that the package estimates, and creases must follow mesh edges. Marked and unmarked labels can be wrong. Difficult cases include
+
+* long and thin triangles that lean against a round wall like the folds of a paper lantern,
+* shallow creases on strongly curved walls with a coarse or irregular mesh,
+* two chamfers in a row, each one cell wide,
+* a last cell of a round wall that is more than twice as wide as its neighbor, as sometimes at the trailing edge of a wing,
+* the middle line of a narrow curved face that is two cells wide, like the narrow side of a fin. A flat roof with a ridge has the same mesh.
+
+A strip of one or two cells between creases can look like part of a bend.
+A finely faceted prism can resemble a smooth cylinder even when the physical
+edge matters to the field. A contact between differently meshed curved walls
+can look like a rim. In these cases compare with design geometry or repeat
+the calculation with a finer mesh before relying on marked edges.
