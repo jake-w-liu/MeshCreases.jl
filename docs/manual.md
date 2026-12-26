@@ -123,3 +123,74 @@ A finely faceted prism can resemble a smooth cylinder even when the physical
 edge matters to the field. A contact between differently meshed curved walls
 can look like a rim. In these cases compare with design geometry or repeat
 the calculation with a finer mesh before relying on marked edges.
+
+## 10. Optional wall profiles
+
+Sometimes two possible bodies pass through the same mesh vertices. A detector
+can then withhold a geometric decision even when a ray program needs a complete
+edge list. Use the following calls for that situation.
+
+```julia
+evidence = ProfileEvidence(points, triangles)
+result = decide(evidence, wavelength)
+crease_indices = result.edges[result.decision .== :crease]
+uncertain_indices = result.edges[result.decision .== :undecided]
+ray_indices = result.edges[result.ray]
+```
+
+For one wavelength, `profile_edges(points, triangles, wavelength)` performs
+both steps. `ProfileEvidence(Evidence(points, triangles))` reuses local evidence.
+The input units, settings, vertex map and side map match the local method.
+The profile fits require extra computation and storage.
+
+### How to read a result
+
+- `decision` gives `:crease`, `:seam` or `:undecided`. The call
+  `decisions(result)` returns a copy.
+- `ray` includes a guess at every undecided edge. A decided crease is always
+  included and a decided seam is always excluded.
+- `ruling` marks a subset of undecided edges along lines connecting parallel
+  rims. The mesh may admit both a curved wall and flat panels along such a
+  line. Other ambiguous edges can occur elsewhere.
+- `reason` explains a withheld decision. The local reasons still apply.
+  The additional symbol `:errors` flags an uncertain estimate of the bend.
+
+### Which profiles are checked
+
+A local fit compares the normals of two regular quadratic surfaces at both
+ends of an edge. A jump needs independent support on both sides. The method
+also looks for two parallel supporting planes or two open rims. Coaxial
+circular rims can support a profile in axial position and radius. Samples
+between the rims test whether the radius or its square follows a low-degree
+polynomial on each band. For extruded walls, the method checks straight
+segments, circular arcs and complete elliptic sections.
+
+A mesh of straight strips may fit both a polygonal section and a smooth
+one. The ray mask favors a single supported ellipse over several shorter
+arcs. A physical prism can therefore lose diffraction edges. A missing
+rim, surface noise or too few samples can prevent the profile fits. The
+local method supplies the remaining guesses. Neither the fitted profiles
+nor the distance tolerance guarantee a bound on field error.
+
+### Coincident walls and coordinate precision
+
+An internal wall between two joined solids can appear as two coincident
+triangulations. A change in triangle winding can turn opposing facets into
+duplicates. The profile method compares the three original side numbers of
+each face without regard to winding. It tests whether removing matched pairs
+leaves one closed convex exterior. Interior points of the doubled sheet
+must lie inside every supporting plane. Its rim must meet a flat continuation
+of the exterior. The ray mask then omits these sides, including the rim.
+The geometric decision stays `:undecided` with reason `:joint`.
+
+This check assumes a single solid for the ray model. Empty space between
+parts, mismatched triangulations or a bent outer wall can require a different
+interpretation. The check skips ordinary meshes without four incident faces
+on a side. On a matching contact it compares each distinct supporting plane
+with the mesh points. This step can take quadratic time on finely faceted
+convex bodies.
+
+The local method infers coordinate precision from the stored numbers.
+A rotation or unit change can erase evidence of decimal rounding. Marks can
+therefore change even when the ray choice stays the same. Preserve the
+original mesh when comparing results.

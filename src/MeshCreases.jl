@@ -11,6 +11,7 @@ using LinearAlgebra
 using StaticArrays
 
 export select_edges, Evidence, decide, decisions, CreaseSelection, Settings
+export profile_edges, ProfileEvidence, ProfileSelection
 
 include("settings.jl")
 include("mesh.jl")          # the mesh and its lengths and angles
@@ -23,5 +24,6 @@ include("simplest_body.jl") # the creases of the simplest body
 include("touching.jl")      # walls that touch an edge
 include("decision.jl")      # the labels for one wavelength
 include("input.jl")         # points and triangles in the usual forms
+include("profiles.jl")      # optional wall profiles and the separate ray mask
 
 end

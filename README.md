@@ -65,6 +65,24 @@ Commit [0969a1f](https://github.com/jake-w-liu/MeshCreases.jl/tree/0969a1f) pres
 the original experimental classifier for reproducibility. Development changes after that
 commit affect the result. Its original evaluation does not validate the current branch.
 
+## A decision and a separate ray mask
+
+The optional profile method checks for extruded walls, bodies of revolution
+and neighboring surfaces that fit different quadrics. It can withdraw a
+decision or change the guess used for ray tracing. It leaves the original
+`select_edges` API unchanged.
+
+```julia
+p = profile_edges(points, triangles, 0.2)
+p.edges[p.decision .== :undecided]   # inspect these edges
+p.edges[p.ray]                       # complete list for a ray code
+```
+
+For the cylinder above, the wall vertices also fit a prism. The method leaves
+the longitudinal edges undecided. Its ray mask takes the smooth cylinder as
+the working model. If the wall is a physical prism, that choice can omit
+real diffraction edges. Use design information when available.
+
 ## Tests
 
 ```julia
