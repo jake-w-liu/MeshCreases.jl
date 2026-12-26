@@ -7,9 +7,9 @@ below have one entry for each edge.
 - `edges`: the two vertices of the edge, as numbers of the input.
 - `label`: `:crease` or `:seam`. At a crease the body has an edge, and a wave is diffracted there. A
   seam only divides a smooth wall.
-- `proven`: `true` if the mesh and the wavelength prove the label. Otherwise the mesh fits several
-  bodies, and the label is that of the simplest one. An edge without a proof can be checked by eye.
-- `reason`: why there is no proof, or `:none`.
+- `proven`: historical name for the heuristic mark. Even marked labels can be wrong.
+  Use `decisions(result)` to replace unmarked guesses with `:undecided`.
+- `reason`: why the method withheld a mark, or `:none`.
   - `:facets`: the facets can be plane walls that meet at creases, or cells of a smooth wall.
   - `:hidden`: there is a crease or a narrow bend, but it may run beside the mesh line.
   - `:wave`: the wall bends with a radius below one wavelength.
@@ -17,7 +17,8 @@ below have one entry for each edge.
   - `:joint`: the mesh does not say how the surfaces continue, for example at a gap or where another
     wall touches the edge.
 - `angle`: the turn of the edge in radians that smooth walls beside it do not explain, positive where
-  the body is convex.
+  a closed shell is convex. On open surfaces the first triangle sets the sign. The angle is
+  zero at boundaries without a second facet.
 
 The input may hold several copies of a vertex. The other fields say how they were joined.
 
@@ -42,10 +43,18 @@ struct CreaseSelection
     gaps::Int
 end
 
+"""
+    decisions(result::CreaseSelection) -> Vector{Symbol}
+
+Return `:crease` or `:seam` for marked edges and `:undecided` for the others.
+The binary guesses in `result.label` are unchanged.
+"""
+decisions(s::CreaseSelection) = ifelse.(s.proven, s.label, :undecided)
+
 function Base.show(io::IO, s::CreaseSelection)
     number(l) = count(==(l), s.label)
     print(io, "CreaseSelection: $(length(s.edges)) edges, $(number(:crease)) creases and $(number(:seam)) seams, ",
-        "$(count(s.proven)) of them proven")
+        "$(count(s.proven)) marked (proven flag)")
 end
 
 """
@@ -84,6 +93,12 @@ function decide(evidence::Evidence, wavelength::Real)
             proven[e] = crease[e] ? is_proven_crease(evidence, e, tolerance / ALLOWANCE, weakest) : smooth && angle <= harmless
             # A crease of the simplest body that is dropped, because a smooth wall is as good for this wave, or because it is weak.
             angle > 0 && !crease[e] && (reason[e] = angle > weakest ? :facets : :weak)
+        end
+    end
+    for e in findall(evidence.partial_contact)
+        proven[e] = false
+        for v in mesh.edges[e]
+            at_joint[v] = true
         end
     end
     mend_ends!(crease, proven, at_joint, evidence, weakest)

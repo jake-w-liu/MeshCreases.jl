@@ -3,7 +3,8 @@
 """
     select_edges(points, triangles, wavelength; settings=Settings()) -> CreaseSelection
 
-Label every edge of a triangle mesh as crease or seam, and mark the labels that the mesh proves.
+Estimate a crease or seam label for every edge. Use `decisions(result)` to leave
+uncertain edges undecided. A mark records agreement with the local tests and may be wrong.
 
 - `points`: a vector of points with three coordinates each, or a 3 x N matrix. Every real number
   type is accepted and converted to `Float64`.
@@ -19,14 +20,18 @@ points = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
 triangles = [(1, 3, 2), (1, 2, 4), (2, 3, 4), (1, 4, 3)]
 result = select_edges(points, triangles, 0.1)
 result.label                                    # six times :crease
-result.proven                                   # which of them the mesh proves
+result.proven                                   # which pass the local tests
 ```
 """
-select_edges(points, triangles, wavelength::Real; settings::Settings=Settings()) =
-    decide(Evidence(points, triangles; settings), wavelength)
+function select_edges(points, triangles, wavelength::Real; settings::Settings=Settings())
+    wave = check_wavelength(wavelength)
+    return decide(Evidence(points, triangles; settings), wave)
+end
 
-Evidence(points, triangles; settings::Settings=Settings()) =
-    collect_evidence(check_mesh(points, triangles)..., settings)
+function Evidence(points, triangles; settings::Settings=Settings())
+    check_settings(settings)
+    return collect_evidence(check_mesh(points, triangles)..., settings)
+end
 
 "Points and triangles in the form that the program uses, or an error that says what is wrong."
 function check_mesh(points, triangles)
@@ -45,9 +50,10 @@ function check_mesh(points, triangles)
 end
 
 function check_wavelength(wavelength::Real)
-    isfinite(wavelength) && wavelength > 0 ||
+    wave = Float64(wavelength)
+    isfinite(wave) && wave > 0 ||
         throw(ArgumentError("the wavelength must be positive and finite, got $wavelength"))
-    return Float64(wavelength)
+    return wave
 end
 
 function to_points(points::AbstractMatrix{<:Real})

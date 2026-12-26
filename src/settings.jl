@@ -4,10 +4,10 @@
 Settings of the method. The defaults follow from the derivation, and a user should have a reason to
 change them. Two of them depend on the purpose:
 
-- `tolerance`: the distance between two surfaces that makes no difference for the wave, in
-  wavelengths. The default `1/32` changes the phase of a reflected wave by at most `pi/8`, the usual
-  limit in the definition of the far field.
-- `crease_part`: where nothing is proven, an edge counts as a crease if the walls beside it leave more
+- `tolerance`: the distance tolerance between candidate surfaces in
+  wavelengths. The default `1/32` corresponds to a two-way path change of `1/16` wavelength,
+  or `pi/8` radians of phase. This gives no bound on the field error.
+- `crease_part`: where a mark is withheld, an edge counts as a crease if the walls beside it leave more
   than this part of its turn unexplained.
 """
 Base.@kwdef struct Settings
@@ -44,6 +44,23 @@ Base.@kwdef struct Settings
     misfits::Float64 = 2.0
     # Error of a median in units of the median deviation. For normal errors, six are four standard deviations.
     spreads::Float64 = 6.0
+end
+
+function check_settings(s::Settings)
+    for name in fieldnames(Settings)
+        isfinite(getfield(s, name)) || throw(ArgumentError("$name must be finite"))
+    end
+    for name in (:tolerance, :certain, :uneven, :passes, :first_row_limit, :lateral, :first_row_gain)
+        getfield(s, name) > 0 || throw(ArgumentError("$name must be positive"))
+    end
+    for name in (:crease_part, :straight, :accident, :missing_part)
+        0 <= getfield(s, name) <= 1 || throw(ArgumentError("$name must be in [0, 1]"))
+    end
+    0 < s.steepest_turn <= pi || throw(ArgumentError("steepest_turn must be in (0, pi]"))
+    -1 <= s.alignment <= 1 || throw(ArgumentError("alignment must be in [-1, 1]"))
+    s.view_facets >= 3 || throw(ArgumentError("view_facets must provide three nonempty views"))
+    s.misfits >= 0 && s.spreads >= 0 || throw(ArgumentError("misfits and spreads must be nonnegative"))
+    return nothing
 end
 
 # Every limit whose wrong side would give a wrong proof is used with this allowance of 10% on the

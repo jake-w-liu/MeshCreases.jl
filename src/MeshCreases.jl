@@ -1,20 +1,16 @@
 """
-MeshCreases tells which edges of a triangle mesh are edges of the body.
-
-A triangle mesh of a body with curved walls has many edges that the body does not have. This matters
-for ray methods of wave propagation: a wave is diffracted at an edge of the body, but not at a line
-that only divides a smooth wall. [`select_edges`](@ref) labels every edge of a mesh as `:crease` or
-`:seam`. The method compares the turn of an edge with the turn that a smooth wall must have there, as
-the edges around it show. Where the mesh and the wavelength prove the label, the edge is marked. Every
-other edge gets the label of the simplest body that fits the mesh, with the reason why there is no
-proof.
+MeshCreases estimates which edges of a triangular surface are physical creases.
+It compares the turn across each edge with the bending of nearby facets at a given
+wavelength. Use `decisions(result)` for crease, seam, or undecided. The binary
+guess in `result.label` remains available even on undecided edges. All results,
+including marked edges, depend on local geometric assumptions.
 """
 module MeshCreases
 
 using LinearAlgebra
 using StaticArrays
 
-export select_edges, Evidence, decide, CreaseSelection, Settings
+export select_edges, Evidence, decide, decisions, CreaseSelection, Settings
 
 include("settings.jl")
 include("mesh.jl")          # the mesh and its lengths and angles

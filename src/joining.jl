@@ -459,7 +459,7 @@ function connect(input_points, input_facets, rounding, steepest)
 
     corner(side, k) = copy_of[side_corners(facets, side)[k]]
     groups = pair_by_position!(mate, points, corner, radius)
-    turned, twisted = orient!(parent, facets, mate, corner)
+    turned, twisted = orient!(parent, facets, mate, corner, points)
 
     # One number and one place for all copies that the paired sides connect.
     vertex = [find_root(parent, v) for v in eachindex(points)]
@@ -610,7 +610,7 @@ Gives the facets of each connected part one orientation and unites the copies of
 paired sides connect. Returns the facets that must be turned over and the pairs of sides whose
 facets cannot agree.
 """
-function orient!(parent, facets, mate, corner)
+function orient!(parent, facets, mate, corner, points)
     turned = falses(length(facets))
     seen = falses(length(facets))
     twisted = Set{Int}()
@@ -619,6 +619,7 @@ function orient!(parent, facets, mate, corner)
         seen[start] && continue
         seen[start] = true
         push!(empty!(queue), start)
+        closed = true
         head = 1
         while head <= length(queue)
             f = queue[head]
@@ -626,7 +627,10 @@ function orient!(parent, facets, mate, corner)
             for s in 1:3
                 side = side_number(f, s)
                 other = mate[side]
-                other > 0 || continue
+                if other <= 0
+                    closed = false
+                    continue
+                end
                 g = facet_of(other)
                 same_sense = corner(side, 1) == corner(other, 1)
                 if !seen[g]
@@ -634,6 +638,7 @@ function orient!(parent, facets, mate, corner)
                     turned[g] = turned[f] ⊻ same_sense
                     push!(queue, g)
                 elseif turned[g] != turned[f] ⊻ same_sense
+                    closed = false
                     push!(twisted, min(side, other))
                 end
                 a, b, _ = side_corners(facets, side)
@@ -641,6 +646,25 @@ function orient!(parent, facets, mate, corner)
                 same_sense || ((c, d) = (d, c))
                 a == c || unite!(parent, a, c)
                 b == d || unite!(parent, b, d)
+            end
+        end
+        # Relative winding alone leaves the sign of every turn up to the first triangle.
+        # Choose outward normals on each closed orientable shell by its signed volume.
+        # Use a local origin and leave zero-volume double sheets in their original sense.
+        if closed
+            origin = points[corner(side_number(start, 1), 1)]
+            volume = magnitude = 0.0
+            for f in queue
+                side = side_number(f, 1)
+                a, b, c = ntuple(i -> points[corner(side, i)] - origin, 3)
+                term = dot(a, cross(b, c))
+                volume += turned[f] ? -term : term
+                magnitude += abs(term)
+            end
+            if volume < -eps(Float64) * length(queue) * magnitude
+                for f in queue
+                    turned[f] = !turned[f]
+                end
             end
         end
     end

@@ -68,8 +68,8 @@ length: the sum of the lengths of the four gradients.
 """
 function sensitivity(mesh::Surface, e)
     opposite = 0.0
-    first_end = 0.0
-    second_end = 0.0
+    first_end = zero(Vec3)
+    second_end = zero(Vec3)
     for (i, f) in enumerate(mesh.neighbors[e])
         f > 0 || return Inf
         s = side_of(mesh, f, e)
@@ -77,10 +77,13 @@ function sensitivity(mesh::Surface, e)
         y = mesh.feet[f][s] / mesh.side_lengths[f][s]
         i == 2 && (y = 1 - y)                               # the second facet passes the edge the other way
         opposite += 1 / w
-        first_end += (1 - y) / w
-        second_end += y / w
+        # Each facet rotates about the edge when a vertex moves in its normal direction.
+        # The two endpoint terms share a displacement, so add the vectors before taking norms.
+        n = normalize(area_vector(mesh.points, mesh.facets[f]))
+        first_end += ((1 - y) / w) * n
+        second_end += (y / w) * n
     end
-    return opposite + abs(first_end) + abs(second_end)
+    return opposite + norm(first_end) + norm(second_end)
 end
 
 """

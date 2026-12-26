@@ -32,5 +32,6 @@ labels(result) = Dict(minmax(e...) => (l, p) for (e, l, p) in zip(result.edges, 
     include("touching_bodies.jl")
     include("invariance.jl")
     include("input.jl")
+    include("robustness.jl")
     haskey(ENV, "MESHCREASES_REFERENCE") && include("reference.jl")
 end

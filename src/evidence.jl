@@ -21,6 +21,7 @@ struct Evidence
     errors::Vector{Float64}                 # and its error, zero if the edge is a crease in any case
     joints::Vector{Float64}                 # turn between the outer walls at a joint, NaN at all other edges
     joint_bends::Vector{Float64}            # the part of it that the bend of these walls explains
+    partial_contact::BitVector           # opposite cap found beside a crease but absent at its midpoint
     size::Float64                           # diameter of the body, never too small
     connection::Connection
     edges::Vector{NTuple{2,Int}}            # edges of the input
@@ -89,9 +90,9 @@ function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, set
     # Its walls end at more edges, for example around a facet that cuts across a rim. They must be as near to the facets.
     distances = max.(distances, distances_from_wall(walls))
     curvatures = max.(curvatures, [largest_curvature(walls.views[e], settings) for e in 1:n])
-    joints, joint_bends = turns_at_joints(walls, across, copy_radii(points)[1])
+    joints, joint_bends, partial_contact = turns_at_joints(walls, across, copy_radii(points)[1])
     used_points = mesh.points[sort!(unique(v for t in mesh.facets for v in t))]
-    return Evidence(mesh, roundoff, flat, rows, hidden, distances, curvatures, likely_curvatures, walls.stops, excess, errors, joints, joint_bends,
+    return Evidence(mesh, roundoff, flat, rows, hidden, distances, curvatures, likely_curvatures, walls.stops, excess, errors, joints, joint_bends, partial_contact,
         enclosing_diameter(used_points), connection, edges_of_input(triangles, mesh, connection)..., settings)
 end
 

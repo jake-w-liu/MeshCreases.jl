@@ -205,7 +205,26 @@ function turns_at_joints(walls::Walls, across, radius)
             s === nothing ? 0.0 : bend(mesh.facet_edges[f][s], f)
         end)
     end
-    return turns, bends
+    # Curved rims with different chord lengths can miss one another at every midpoint,
+    # even while the two end caps overlap. Keep the binary guess but withhold its mark.
+    partial = falses(length(mesh.edges))
+    for f in eachindex(mesh.facets)
+        sides = mesh.facet_edges[f]
+        any(e -> isnan(turns[e]) && walls.stops[e], sides) || continue
+        t = mesh.facets[f]
+        center = sum(v -> mesh.points[v], t) / 3
+        facets_at!(found, cells, mesh, center)
+        for g in found
+            f == g && continue
+            n, m = area_vector(mesh.points, t), area_vector(mesh.points, mesh.facets[g])
+            dot(n, m) <= -(1 - TIE) * norm(n) * norm(m) || continue
+            for e in sides
+                isnan(turns[e]) && walls.stops[e] && (partial[e] = true)
+            end
+            break
+        end
+    end
+    return turns, bends, partial
 end
 
 function distance_from_edge(mesh::Surface, e, x)
