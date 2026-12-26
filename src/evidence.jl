@@ -36,12 +36,13 @@ struct Walls
     rows::Vector{NTuple{2,FirstRow}}
     views::Vector{NTuple{3,WallView}}       # from three neighborhoods, small to large
     patch::Patch
+    fit::Fit
     settings::Settings
 end
 function Walls(mesh::Surface, stops, settings)
     n = length(mesh.edges)
     return Walls(mesh, stops, fill((NO_ROW, NO_ROW), n), fill((NO_VIEW, NO_VIEW, NO_VIEW), n),
-        Patch(length(mesh.facets), settings.lateral), settings)
+        Patch(length(mesh.facets), settings.lateral), Fit(), settings)
 end
 
 function look_at_rows!(walls::Walls, edges)
@@ -52,7 +53,7 @@ end
 view_sizes(settings) = (settings.view_facets ÷ 3, 7settings.view_facets ÷ 12, settings.view_facets)
 function look_at_both_sides!(walls::Walls, edges)
     for e in edges
-        walls.views[e] = map(n -> view_both!(walls.patch, walls.mesh, e, walls.stops, n, walls.settings), view_sizes(walls.settings))
+        walls.views[e] = views_both!(walls.patch, walls.fit, walls.mesh, e, walls.stops, view_sizes(walls.settings), walls.settings)
     end
 end
 
@@ -157,12 +158,12 @@ function steep_creases(mesh::Surface, inner, settings)
     steep = falses(n)
     leaning = falses(n)
     none = falses(n)
-    patch = Patch(length(mesh.facets), settings.lateral)
+    patch, fit = Patch(length(mesh.facets), settings.lateral), Fit()
     for e in inner
         turn = abs(mesh.turns[e])
         steep[e] = turn > settings.steepest_turn * (1 - 1e-6)
         steep[e] || continue
-        v = view_both!(patch, mesh, e, none, settings.view_facets, settings)
+        v = views_both!(patch, fit, mesh, e, none, (settings.view_facets,), settings)[1]
         excess, error = excess_and_error(v, settings)
         bend = v.curvature * sum(f -> height_over(mesh, f, e), mesh.neighbors[e]) / 2
         leaning[e] = max(abs(excess) + error, bend) < turn / SIMILAR
@@ -220,19 +221,22 @@ added as its error. If there is no view, the wall is not known, and the distance
 """
 function distances_from_wall(walls::Walls)
     mesh = walls.mesh
-    seen = [Float64[] for _ in mesh.facets]
+    seen = zeros(9, length(mesh.facets))
+    number = zeros(Int, length(mesh.facets))
     for e in eachindex(mesh.edges), v in walls.views[e]
         is_inner(mesh, e) && !walls.stops[e] && v.used > 0 || continue
         for (f, d) in zip(mesh.neighbors[e], v.distances)
-            push!(seen[f], misfit_factor(v, walls.settings) * d)
+            seen[number[f]+=1, f] = misfit_factor(v, walls.settings) * d
         end
     end
     at_vertex = zeros(length(mesh.points))
     for (f, t) in enumerate(mesh.facets)
         distance = Inf
-        if !isempty(seen[f])
-            middle = upper_median(seen[f])
-            distance = middle + walls.settings.spreads * upper_median(abs.(seen[f] .- middle))
+        if number[f] > 0
+            values = view(seen, 1:number[f], f)
+            middle = upper_median(values)
+            values .= abs.(values .- middle)
+            distance = middle + walls.settings.spreads * upper_median(values)
         end
         for v in t
             at_vertex[v] = max(at_vertex[v], distance)

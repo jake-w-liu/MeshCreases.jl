@@ -90,13 +90,17 @@ struct Neighbor
     size::Float64                   # size of the coefficients
     turn::Float64
     depth::Float64                  # distance of the middle of the edge from e
-    direction::Vec2                 # of the edge, from its first to its second vertex
-    first::Int                      # its vertices
-    second::Int
     edge::Int
 end
 
 const Waiting = Tuple{Float64,Int,NTuple{3,Vec2}}       # cost, facet, corners in the plane
+
+"State of a search after one step: how many facets and shared edges it has found, and the cost of the step."
+struct Step
+    facets::Int
+    shared::Int
+    cost::Float64
+end
 
 """
 Facets around an edge `e`, unfolded one after another into a plane. The edge lies on the second
@@ -110,7 +114,9 @@ mutable struct Patch
     facets::Vector{Int}
     corners::Vector{NTuple{3,Vec2}}
     ways::Vector{Int}               # number of equally short paths to each facet
-    neighbors::Vector{Neighbor}
+    neighbors::Vector{Neighbor}     # equations that a search on one side has found
+    shared::Vector{Int}             # edges between two facets of the patch that a search on both sides has found
+    steps::Vector{Step}
     front::Vector{Waiting}
     wanted::Linear                  # coefficients of the first facet for the turn at e
     size::Float64                   # and their size
@@ -119,7 +125,7 @@ mutable struct Patch
     lateral::Float64                # weight of distances along e in the search
 end
 Patch(facets, lateral) = Patch(zeros(Int, facets), zeros(Int, facets), 0,
-    Int[], NTuple{3,Vec2}[], Int[], Neighbor[], Waiting[], zero(Linear), 0.0, 1.0, 1.0, lateral)
+    Int[], NTuple{3,Vec2}[], Int[], Neighbor[], Int[], Step[], Waiting[], zero(Linear), 0.0, 1.0, 1.0, lateral)
 
 @inline function center(corners, scale)
     x = (corners[1] + corners[2] + corners[3]) / 3
@@ -128,9 +134,13 @@ end
 
 function clear!(patch::Patch)
     patch.search += 1
-    for list in (patch.facets, patch.corners, patch.ways, patch.neighbors, patch.front)
-        empty!(list)
-    end
+    empty!(patch.facets)
+    empty!(patch.corners)
+    empty!(patch.ways)
+    empty!(patch.neighbors)
+    empty!(patch.shared)
+    empty!(patch.steps)
+    empty!(patch.front)
 end
 function place!(patch::Patch, facet, corners)
     push!(patch.facets, facet)
@@ -207,18 +217,19 @@ struct Search
 end
 
 """
-Looks at the edges of the facet in the given slot. An edge between two facets of the patch becomes a
-`Neighbor`. A facet behind any other edge waits in the front, with its cost.
+Looks at the edges of the facet in the given slot. An edge between two facets of the patch is found. A
+search on one side keeps it as a `Neighbor`. A facet behind any other edge waits in the front, with its cost.
 """
 function look!(patch::Patch, mesh::Surface, slot, search::Search)
     f = patch.facets[slot]
-    for s in 1:3
+    @inbounds for s in 1:3
         e = mesh.facet_edges[f][s]
         (e == search.e || !is_inner(mesh, e) || search.stops[e]) && continue
         g = other_facet(mesh, e, f)
         if patch.stamp[g] == patch.search
             other = patch.slot[g]
             other < slot || continue
+            search.both_sides ? push!(patch.shared, e) :
             push!(patch.neighbors, neighbor(patch, mesh, e, slot, s, other, side_of(mesh, g, e)))
         else
             c = unfold(patch, mesh, slot, s, g)
@@ -241,12 +252,10 @@ end
     # The two facets can place their common edge differently, because the wall is not a plane. The
     # mean counts.
     p, q = (a[s] + b[next_side(o)]) / 2, (a[next_side(s)] + b[o]) / 2
-    d = Vec2(q[1] - p[1], (q[2] - p[2]) / patch.scale)
     # If both facets are equally far from the studied edge, both are the nearer one.
     equal = abs(x[1] - y[1]) <= TIE
-    t = mesh.facets[patch.facets[i]]
     return Neighbor(linear_row(ka, x) + linear_row(kb, y), equal ? ka + kb : x[1] > y[1] ? ka : kb,
-        magnitude(ka) + magnitude(kb), mesh.turns[e], -(p[1] + q[1]) / 2, d / norm(d), t[s], t[next_side(s)], e)
+        magnitude(ka) + magnitude(kb), mesh.turns[e], -(p[1] + q[1]) / 2, e)
 end
 
 """
@@ -284,24 +293,38 @@ function grow!(patch::Patch, mesh::Surface, search::Search, limit=Inf)
     return Inf
 end
 
-"Adds the nearest facets until there are `count`, and then all others at the same distance."
+"""
+Adds the nearest facets until there are `count`, and then all others at the same distance. The steps are kept, because
+a search for fewer facets is the beginning of this one.
+"""
 function grow_to!(patch::Patch, mesh::Surface, search::Search, count)
+    note(cost) = push!(patch.steps, Step(length(patch.facets), length(patch.shared), cost))
+    note(0.0)
     reach = 0.0
     while length(patch.facets) < count
         cost = grow!(patch, mesh, search)
         cost < Inf || break
+        note(cost)
         reach = max(reach, cost)
     end
-    while grow!(patch, mesh, search, reach + TIE) < Inf
+    while (cost = grow!(patch, mesh, search, reach + TIE)) < Inf
+        note(cost)
     end
 end
 
-"""
-Cosine of the angle between `direction` and the edge `n`, seen from its end at the vertex `v`. It is
--1 if the edge does not end there.
-"""
-@inline ahead(n::Neighbor, v, direction) =
-    n.first == v ? dot(n.direction, direction) : n.second == v ? -dot(n.direction, direction) : -1.0
+"How many facets and shared edges a search for `count` facets finds, if a longer one has kept its `steps`."
+function beginning(steps, count)
+    i = 1
+    reach = 0.0
+    while steps[i].facets < count && i < length(steps)
+        i += 1
+        reach = max(reach, steps[i].cost)
+    end
+    while i < length(steps) && steps[i+1].cost <= reach + TIE
+        i += 1
+    end
+    return steps[i].facets, steps[i].shared
+end
 
 # A tiny ridge keeps the normal equations regular. A result that depends on it is rejected, and so is a
 # matrix that is not positive definite because of rounding.

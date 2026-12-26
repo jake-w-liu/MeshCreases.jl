@@ -15,81 +15,142 @@ struct WallView
 end
 const NO_VIEW = WallView(Inf, Inf, Inf, (Inf, Inf), 0.0, 0.0, 0, 0.0)
 
+"An edge near the studied one: its ends and its direction in the plane."
+struct Link
+    first::Int
+    second::Int
+    direction::Vec2
+end
+
 """
-Marks the edges that continue the line of `e` at its end `v`, where it leaves in the given
+Cosine of the angle between `direction` and the edge `n`, seen from its end at the vertex `v`. It is
+-1 if the edge does not end there.
+"""
+@inline ahead(n::Link, v, direction) =
+    n.first == v ? dot(n.direction, direction) : n.second == v ? -dot(n.direction, direction) : -1.0
+
+"""
+Marks the edges among the first `count` links that continue the line of `e` at its end `v`, where it leaves in the given
 direction. Of several equally good ones, all are marked, and the line ends there.
 """
-function mark_continuation!(marked, neighbors, v, direction, alignment)
-    for _ in neighbors                                              # as far as the search has come
+function mark_continuation!(marked, links, count, v, direction, alignment)
+    for _ in 1:count                                                # as far as the search has come
         best = 0
         straightest = alignment
-        for (j, n) in enumerate(neighbors)
-            c = ahead(n, v, direction)
+        for j in 1:count
+            c = ahead(links[j], v, direction)
             !marked[j] && c > straightest && ((best, straightest) = (j, c))
         end
         best == 0 && return
         equal = 0
-        for (j, n) in enumerate(neighbors)
-            if !marked[j] && ahead(n, v, direction) > straightest - TIE
+        for j in 1:count
+            if !marked[j] && ahead(links[j], v, direction) > straightest - TIE
                 marked[j] = true
                 equal += 1
             end
         end
         equal == 1 || return
-        n = neighbors[best]
+        n = links[best]
         v, direction = n.first == v ? (n.second, n.direction) : (n.first, -n.direction)
     end
 end
 
-"One smooth wall over both sides of `e`, from the nearest `count` facets."
-function view_both!(patch::Patch, mesh::Surface, e, stops, count, settings)
+"Scratch space for the three fits of one edge. Reused only inside one call to Evidence."
+struct Fit
+    rows::Vector{Quadratic}
+    places::Vector{Float64}
+    links::Vector{Link}
+    corners::Vector{NTuple{3,Vec2}}
+    left_out::Vector{Bool}
+    weights::Vector{Float64}
+    equations::Vector{NamedTuple{(:turn,:size),Tuple{Float64,Float64}}}
+end
+Fit() = Fit(Quadratic[], Float64[], Link[], NTuple{3,Vec2}[], Bool[], Float64[], NamedTuple{(:turn,:size),Tuple{Float64,Float64}}[])
+
+"Writes the equations of all edges that the search has found."
+function set_up!(fit::Fit, patch::Patch, mesh::Surface)
+    n = length(patch.shared)
+    for v in (fit.rows, fit.places, fit.links, fit.left_out, fit.weights, fit.equations)
+        resize!(v, n)
+    end
+    scale = patch.scale
+    @inbounds for (j, e) in enumerate(patch.shared)
+        f, g = mesh.neighbors[e]
+        c, d = patch.corners[patch.slot[f]], patch.corners[patch.slot[g]]
+        s, o = side_of(mesh, f, e), side_of(mesh, g, e)
+        kc = relation(c[s], c[next_side(s)], c[next_side(next_side(s))], scale)
+        kd = relation(d[o], d[next_side(o)], d[next_side(next_side(o))], scale)
+        row = quadratic_row(kc, c, scale) + quadratic_row(kd, d, scale)
+        fit.rows[j] = row
+        fit.equations[j] = (turn=mesh.turns[e], size=magnitude(kc)+magnitude(kd))
+        middle = (c[s] + c[next_side(s)] + d[o] + d[next_side(o)]) / 4
+        fit.places[j] = middle[1]^2 + (2middle[2] / scale)^2
+        # The two facets can place their common edge differently, because the wall is not a plane. The mean counts.
+        p, q = (c[s] + d[next_side(o)]) / 2, (c[next_side(s)] + d[o]) / 2
+        direction = Vec2(q[1] - p[1], (q[2] - p[2]) / scale)
+        fit.links[j] = Link(mesh.facets[f][s], mesh.facets[f][next_side(s)], direction / norm(direction))
+    end
+end
+
+"""
+Smooth walls over both sides of `e`, one for each of the `counts`: it is fitted to the turns of so many facets around `e`. The largest count is the
+last one.
+"""
+function views_both!(patch::Patch, fit::Fit, mesh::Surface, e, stops, counts, settings)
     (ka, ta), (kb, tb) = start_both!(patch, mesh, e)
     search = Search(e, stops, false, Inf, true)
     look!(patch, mesh, 1, search)
     look!(patch, mesh, 2, search)
-    grow_to!(patch, mesh, search, count)
-    neighbors = patch.neighbors
-    scale = patch.scale
-    n = length(neighbors)
-    n >= 3 || return NO_VIEW
-    left_out = falses(n)
-    mark_continuation!(left_out, neighbors, mesh.edges[e][1], Vec2(0, -1), settings.alignment)
-    mark_continuation!(left_out, neighbors, mesh.edges[e][2], Vec2(0, 1), settings.alignment)
-
-    rows = Vector{Quadratic}(undef, n)
-    weights = zeros(n)
-    level = 0.0
-    # Nearer neighbors count more. The unit is the mean square distance of the facets.
-    spread = sum(c -> sum(abs2, center(c, scale / 2)), patch.corners) / length(patch.corners)
-    for (i, a) in enumerate(neighbors)
-        f, g = mesh.neighbors[a.edge]
-        c, d = patch.corners[patch.slot[f]], patch.corners[patch.slot[g]]
-        s, o = side_of(mesh, f, a.edge), side_of(mesh, g, a.edge)
-        kc = relation(c[s], c[next_side(s)], c[next_side(next_side(s))], scale)
-        kd = relation(d[o], d[next_side(o)], d[next_side(next_side(o))], scale)
-        rows[i] = quadratic_row(kc, c, scale) + quadratic_row(kd, d, scale)
-        middle = (c[s] + c[next_side(s)] + d[o] + d[next_side(o)]) / 4
-        weights[i] = left_out[i] ? 0.0 : 1 / (1 + (middle[1]^2 + (2middle[2] / scale)^2) / spread)^2
-        level = max(level, abs(a.turn) / a.size)
-    end
-    wanted = quadratic_row(ka, ta, scale) + quadratic_row(kb, tb, scale)
+    grow_to!(patch, mesh, search, counts[end])
+    set_up!(fit, patch, mesh)
+    wanted = quadratic_row(ka, ta, patch.scale) + quadratic_row(kb, tb, patch.scale)
     size = magnitude(ka + kb)
-    used = Base.count(>(0), weights)
-    for unknowns in (12, 7, 3)                                      # the richest wall that the mesh determines
-        used >= 2unknowns || continue
-        fit = fit_wall(Val(unknowns), rows, weights, neighbors, wanted, mesh.turns[e])
-        fit === nothing && continue
-        fit.gain <= 4size || unknowns == 3 || continue
-        distances = map(t -> patch.unit * distance_from_wall(fit.x, t, scale), (ta, tb))
-        curvature = abs(fit.x[1]) / patch.unit
-        return WallView(fit.excess, fit.scatter, fit.scatter_of_all, distances, curvature, level * size, used, fit.cubes)
+    turn = mesh.turns[e]
+    return map(counts) do count
+        facets, n = beginning(patch.steps, count)
+        n >= 3 || return NO_VIEW
+        used = set_weights!(fit, patch, mesh, e, facets, n, settings)
+        # the richest wall that the mesh determines
+        view = one_view(Val(12), fit, n, used, wanted, size, turn, patch.unit, ta, tb, patch.scale)
+        view === nothing && (view = one_view(Val(7), fit, n, used, wanted, size, turn, patch.unit, ta, tb, patch.scale))
+        view === nothing && (view = one_view(Val(3), fit, n, used, wanted, size, turn, patch.unit, ta, tb, patch.scale))
+        return view === nothing ? NO_VIEW : view
     end
-    return NO_VIEW
+end
+
+"""
+Weights of the first `n` equations: nearer ones count more. The unit is the mean square distance of the first `facets` facets. Edges on the
+line of `e` have the weight 0. Returns the number of the others.
+"""
+function set_weights!(fit::Fit, patch::Patch, mesh::Surface, e, facets, n, settings)
+    left_out = fit.left_out
+    fill!(view(left_out, 1:n), false)
+    mark_continuation!(left_out, fit.links, n, mesh.edges[e][1], Vec2(0, -1), settings.alignment)
+    mark_continuation!(left_out, fit.links, n, mesh.edges[e][2], Vec2(0, 1), settings.alignment)
+    scale = patch.scale
+    copyto!(resize!(fit.corners, facets), 1, patch.corners, 1, facets)
+    spread = sum(c -> sum(abs2, center(c, scale / 2)), fit.corners) / facets
+    used = 0
+    @inbounds for j in 1:n
+        fit.weights[j] = left_out[j] ? 0.0 : 1 / (1 + fit.places[j] / spread)^2
+        used += fit.weights[j] > 0
+    end
+    return used
+end
+
+"The view with `K` unknowns, or nothing if the edges nearby do not determine them."
+function one_view(::Val{K}, fit::Fit, n, used, wanted, size, turn, unit, ta, tb, scale) where {K}
+    used >= 2K || return nothing
+    wall = fit_wall(Val(K), n, fit.rows, fit.weights, fit.equations, wanted, turn)
+    wall === nothing && return nothing
+    wall.gain <= 4size || K == 3 || return nothing
+    distances = map(t -> unit * distance_from_wall(wall.x, t, scale), (ta, tb))
+    level = @inbounds maximum(j -> abs(fit.equations[j].turn) / fit.equations[j].size, 1:n)
+    return WallView(wall.excess, wall.scatter, wall.scatter_of_all, distances, abs(wall.x[1]) / unit, level * size, used, wall.cubes)
 end
 
 "Least squares that set outliers aside: least absolute deviations by repeated weighting."
-function fit_wall(::Val{K}, rows, weights, neighbors, wanted_row, turn) where {K}
-    n = length(rows)
+function fit_wall(::Val{K}, n, rows, weights, neighbors, wanted_row, turn) where {K}
     first_K = SOneTo(K)
     wanted = wanted_row[first_K]
     size(j) = neighbors[j].size

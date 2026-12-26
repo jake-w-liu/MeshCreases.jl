@@ -32,6 +32,9 @@ function reaches_behind(patch::Patch)
     end
 end
 
+"Is the bound `x` clearly lower than `y`?"
+@inline is_lower(x, y) = x < (1 - TIE) * y - TIE
+
 """
 The first row on the side of facet `f`: the nearest facets straight behind `e` that show the
 curvature across `e`. Two readings are kept. In one, the wall is curved in the facets next to `e`
@@ -94,12 +97,12 @@ function first_row!(patch::Patch, mesh::Surface, e, f, stops, settings)
         # much the curvature of a single facet can differ. It is taken twice.
         length(patch.neighbors) >= 4 && (shown = min(shown, terms + 2even_gain * misfit))
         # The part of the turn at e that the first row does not show is bounded with the largest
-        # curvature at any edge of these facets.
-        missing_part > 1e-6size && (shown += missing_part * largest_curvature(patch, mesh, e))
+        # curvature at any edge of these facets. This is needed only if this stage can be better than the last ones.
+        missing_part > 1e-6size && is_lower(2shown, result.bound) && (shown += missing_part * largest_curvature(patch, mesh, e))
         # All curvature of the first row may lie in the facet at e and fall linearly to zero across
         # it. The wall then turns at e by at most twice what the first row shows. Every stage of the
         # search gives a bound, and the smallest one counts.
-        if 2shown < (1 - TIE) * result.bound - TIE
+        if is_lower(2shown, result.bound)
             # What lies behind the row, and its main edge, belong to the first complete row.
             behind_row, near, main, far = isfinite(result.bound) ? (result.behind, result.near, result.main, result.far) :
                                           (crease_behind(patch, mesh, e, stops), main_edge(patch, mesh, wanted[1])...)
