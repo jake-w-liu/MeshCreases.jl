@@ -154,6 +154,15 @@ The profile fits require extra computation and storage.
   line. Other ambiguous edges can occur elsewhere.
 - `reason` explains a withheld decision. The local reasons still apply.
   The additional symbol `:errors` flags an uncertain estimate of the bend.
+  The symbol `:weak` also covers a crease in the local fit that was dropped
+  for this wavelength. Either part of a subdivided edge can prevent a seam mark.
+
+Consider a shallow fold between plane walls. As the wavelength grows, the
+path change associated with the fold can fall below the distance tolerance.
+The local method can then mark a seam for ray tracing. Starting with 0.2.1,
+the profile method withholds that geometric mark when the local fit still
+contains a nonzero crease. It keeps the same binary ray guess. This test
+does not identify every possible alternative wall.
 
 ### Which profiles are checked
 

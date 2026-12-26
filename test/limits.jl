@@ -119,6 +119,23 @@ end
     @test all(==((:crease, true, :none)), chosen(ridge, limit / 1.05, on_line))
     @test all_open(chosen(ridge, limit * 1.05, on_line), :seam, :weak)
     @test all(==((:seam, true, :none)), chosen(ridge, limit * 1.15, on_line))
+
+    # The two plane walls still make a one-degree fold on either side of
+    # the wavelength cutoff. Only the ray guess may drop the crease.
+    p = ProfileEvidence(ridge.points, ridge.triangles)
+    ids = findall(p.base.edges) do (i, j)
+        on_line(ridge.points[i], ridge.points[j])
+    end
+    @test length(ids) == 8
+    short = decide(p, limit / 1.05)
+    @test all(==(:crease), short.decision[ids])
+    @test all(short.ray[ids])
+    for factor in (1.05, 1.15, 4.0)
+        long = decide(p, limit * factor)
+        @test all(==(:undecided), long.decision[ids])
+        @test all(==(:weak), long.reason[ids])
+        @test !any(long.ray[ids])
+    end
 end
 
 @testset "rounding of the numbers" begin

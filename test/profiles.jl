@@ -2,7 +2,7 @@ module ProfileTests
 using MeshCreases, LinearAlgebra, StaticArrays, Test, Random
 const MC = MeshCreases
 const SR = MersenneTwister(19546)
-function grid(points, layers; caps = true)
+function grid(points, layers; caps = true, alternate = false)
     n = length(points)
     m = length(layers)-1
     X = MC.Vec3[MC.Vec3((points[i+1] .* r(i))..., z(i)) for (z, r) in layers for i in 0:(n-1)]
@@ -10,7 +10,8 @@ function grid(points, layers; caps = true)
     F = NTuple{3,Int}[]
     for j in 1:m, i in 0:(n-1)
         a, b, c, d = id(i, j-1), id(i+1, j-1), id(i+1, j), id(i, j)
-        append!(F, rand(SR, Bool) ? [(a, b, c), (c, d, a)] : [(b, c, d), (d, a, b)])
+        forward = alternate ? isodd(i+j) : rand(SR, Bool)
+        append!(F, forward ? [(a, b, c), (c, d, a)] : [(b, c, d), (d, a, b)])
     end
     if caps
         for j in (0, m)
@@ -216,6 +217,26 @@ function contacts()
         @test reject([X; apart], [F; [t .+ length(X) for t in F]])
     end
 end
+@testset "An elliptic cylinder and a prism share both cap rims" begin
+    # The ellipse is smooth along the generators. The polygon has
+    # creases there. Both meet the two plane end caps at right angles.
+    n = 11
+    P = [SVector(2.25cospi((2i + 0.27)/n), sinpi((2i + 0.27)/n)) for i in 0:n-1]
+    X, F = grid(P, [(i -> z, i -> 1.0) for z in (0.0, 4.0)]; alternate=true)
+    ev = ProfileEvidence(X, F)
+    rims = findall(ev.base.edges) do (i, j)
+        max(i, j) <= 2n && X[i][3] == X[j][3]
+    end
+    @test length(rims) == 2n
+    for ratio in (0.125, 12.0, 16.0)
+        w = ratio * ev.base.size
+        legacy, profile = decide(ev.base, w), decide(ev, w)
+        @test !any(==(:seam), profile.decision[rims])
+        @test profile.ray[rims] == (legacy.label[rims] .=== :crease)
+        @test all(i -> profile.decision[i] !== :undecided || profile.reason[i] !== :none, rims)
+    end
+end
+
 contacts()
 shared()
 unaligned()

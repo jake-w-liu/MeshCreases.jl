@@ -51,6 +51,7 @@ One entry per edge is stored in each of the first five fields.
   The mask includes a guess wherever `decision` is `:undecided`.
 - `reason` describes a withheld label. In addition to the reasons in
   [`CreaseSelection`](@ref), `:errors` denotes an uncertain bend estimate.
+  A `:weak` decision can also indicate a fitted crease dropped at this wavelength.
 - `ruling` indicates a line between parallel rims where an unresolved wall
   profile led to abstention. Other sources of uncertainty can occur elsewhere.
 - `sides` and `vertex` give the same input maps as [`CreaseSelection`](@ref).
@@ -91,6 +92,8 @@ end
 For a previously analyzed mesh, compute geometric decisions and a separate
 ray mask. A coherent fitted profile can change a ray guess and withdraw a
 mark. A fitted profile alone never promotes a guess to a decided label.
+If the local model fits a crease but omits it from the rays solely because
+of the wavelength, the geometric decision remains `:undecided`.
 """
 function decide(evidence::ProfileEvidence, wavelength::Real)
     wave = check_wavelength(wavelength)
@@ -108,6 +111,7 @@ function decide(evidence::ProfileEvidence, wavelength::Real)
     jump, add, drop = falses(n), trues(n), trues(n)
     turn, smooth = falses(n), falses(n)
     uncertain, ruling, resolved = falses(n), falses(n), falses(n)
+    weak = falses(n)  # a fitted crease suppressed in the local ray mask
     for (i, e) in base.parts
         if !is_inner(base.mesh, e) || !isnan(base.joints[e]) || base.partial_contact[e]
             valid[i] = false
@@ -117,6 +121,8 @@ function decide(evidence::ProfileEvidence, wavelength::Real)
             radial[i] = false
             quadric[i] &= !q.smooth[e]
         else
+            # Dropping a crease for the wavelength does not establish a smooth wall.
+            weak[i] |= base.creases[e] && !prior[i] && !iszero(base.excess[e])
             # A crease can be visible in the fitted normals yet weak
             # in the sampled facets. Require both ends of an edge.
             jump[i] |= q.angle[e] > upper
@@ -161,6 +167,9 @@ function decide(evidence::ProfileEvidence, wavelength::Real)
             elseif resolved[i] && reason[i] === :wave
                 reason[i] = :facets
             end
+        elseif weak[i]
+            decision[i] = :undecided
+            reason[i] = :weak
         end
     end
     for i in evidence.internal

@@ -83,6 +83,11 @@ the longitudinal edges undecided. Its ray mask takes the smooth cylinder as
 the working model. If the wall is a physical prism, that choice can omit
 real diffraction edges. Use design information when available.
 
+A fitted crease may be too weak for the chosen wavelength. In that case
+the profile method can return `:undecided` with reason `:weak` while omitting
+the edge from the ray mask. The local `select_edges` interface retains its
+wavelength-dependent marks.
+
 ## Tests
 
 ```julia
