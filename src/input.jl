@@ -1,0 +1,78 @@
+# Points and triangles in the usual forms.
+
+"""
+    select_edges(points, triangles, wavelength; settings=Settings()) -> CreaseSelection
+
+Label every edge of a triangle mesh as crease or seam, and mark the labels that the mesh proves.
+
+- `points`: a vector of points with three coordinates each, or a 3 x N matrix. Every real number
+  type is accepted and converted to `Float64`.
+- `triangles`: a vector of triples of vertex numbers, or a 3 x M matrix. The numbers start at 1.
+- `wavelength`: in the unit of the points.
+
+The triangles need not share their vertices, and they need not have the same orientation. At a
+crease, the outward normals of two smooth walls differ, and a wave is diffracted. Free edges of open
+surfaces are creases, too. For several wavelengths, use [`Evidence`](@ref) and [`decide`](@ref).
+
+```julia
+points = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
+triangles = [(1, 3, 2), (1, 2, 4), (2, 3, 4), (1, 4, 3)]
+result = select_edges(points, triangles, 0.1)
+result.label                                    # six times :crease
+result.proven                                   # which of them the mesh proves
+```
+"""
+select_edges(points, triangles, wavelength::Real; settings::Settings=Settings()) =
+    decide(Evidence(points, triangles; settings), wavelength)
+
+Evidence(points, triangles; settings::Settings=Settings()) =
+    collect_evidence(check_mesh(points, triangles)..., settings)
+
+"Points and triangles in the form that the program uses, or an error that says what is wrong."
+function check_mesh(points, triangles)
+    x = to_points(points)
+    t = to_triangles(triangles)
+    isempty(x) && throw(ArgumentError("the mesh has no points"))
+    isempty(t) && throw(ArgumentError("the mesh has no triangles"))
+    for (i, p) in enumerate(x)
+        all(isfinite, p) || throw(ArgumentError("point $i has a coordinate that is not finite: $(Tuple(p))"))
+    end
+    for (i, q) in enumerate(t), v in q
+        1 <= v <= length(x) ||
+            throw(ArgumentError("triangle $i refers to vertex $v, but the vertices have the numbers 1 to $(length(x))"))
+    end
+    return x, t
+end
+
+function check_wavelength(wavelength::Real)
+    isfinite(wavelength) && wavelength > 0 ||
+        throw(ArgumentError("the wavelength must be positive and finite, got $wavelength"))
+    return Float64(wavelength)
+end
+
+function to_points(points::AbstractMatrix{<:Real})
+    size(points, 1) == 3 ||
+        throw(ArgumentError("a matrix of points needs 3 rows, got $(size(points, 1)) x $(size(points, 2))"))
+    return [Vec3(points[1, j], points[2, j], points[3, j]) for j in axes(points, 2)]
+end
+function to_points(points)
+    return map(enumerate(points)) do (i, p)
+        length(p) == 3 || throw(ArgumentError("point $i has $(length(p)) coordinates instead of 3"))
+        all(c -> c isa Real, p) || throw(ArgumentError("point $i has a coordinate that is no real number"))
+        Vec3(p[1], p[2], p[3])
+    end
+end
+
+function to_triangles(triangles::AbstractMatrix{<:Integer})
+    size(triangles, 1) == 3 ||
+        throw(ArgumentError("a matrix of triangles needs 3 rows, got $(size(triangles, 1)) x $(size(triangles, 2))"))
+    return Triangle[(triangles[1, j], triangles[2, j], triangles[3, j]) for j in axes(triangles, 2)]
+end
+function to_triangles(triangles)
+    return Triangle[to_triangle(i, t) for (i, t) in enumerate(triangles)]
+end
+function to_triangle(i, t)
+    length(t) == 3 || throw(ArgumentError("triangle $i has $(length(t)) corners instead of 3"))
+    all(v -> v isa Integer, t) || throw(ArgumentError("triangle $i has a vertex number that is no integer"))
+    return (Int(t[1]), Int(t[2]), Int(t[3]))
+end

@@ -1,0 +1,648 @@
+# Which facets belong together?
+#
+# A mesh can share its vertices. It can also hold three vertices of its own for every facet, as
+# every STL file does, or copies of the vertices along the borders of surfaces that were meshed one
+# by one. So the numbers of the vertices do not show the connections. What counts is which sides of
+# the facets belong together. Sides with the same two vertices are paired first. Only the sides that
+# remain open are compared by position. A vertex is then what the paired sides connect, and two
+# boxes that touch in a face, an edge or a corner stay two boxes.
+#
+# Side `s` of facet `f` has the number `side_number(f, s)`.
+@inline side_number(f, s) = 3f - 3 + s
+@inline facet_of(side) = (side + 2) ÷ 3
+@inline position_of(side) = mod1(side, 3)
+
+"Start, end and opposite corner of a side."
+function side_corners(facets, side)
+    t = facets[facet_of(side)]
+    s = position_of(side)
+    return t[s], t[next_side(s)], t[next_side(next_side(s))]
+end
+
+"Partner of each side by the numbers of its vertices, or 0 if a side has none or more than one."
+function pair_by_number(facets::Vector{Triangle})
+    mate = zeros(Int, 3length(facets))
+    first_with = Dict{NTuple{2,Int},Int}()
+    sizehint!(first_with, 2length(facets))
+    for f in eachindex(facets), s in 1:3
+        side = side_number(f, s)
+        ends = minmax(facets[f][s], facets[f][next_side(s)])
+        other = get!(first_with, ends, side)
+        (other == side || other < 0) && continue
+        if mate[other] == 0
+            mate[other] = side
+            mate[side] = other
+        else                                                # a third facet: none of them has a partner
+            mate[mate[other]] = 0
+            mate[other] = 0
+            first_with[ends] = -other
+        end
+    end
+    return mate
+end
+
+"""
+Unit of the last digit of the largest coordinate, if the numbers were printed with six or seven digits, or
+zero. Few digits alone do not show that numbers were rounded. Of rounded numbers nine tenths use the last
+digit, so at least three quarters must do it.
+"""
+function printed_unit(points, largest)
+    values = unique(abs(c) for x in points for c in x if c != 0)
+    for digits in 6:7
+        all(c -> round(c; sigdigits=digits) == c, values) || continue
+        use_all = count(c -> round(c; sigdigits=digits - 1) != c, values)
+        return 4use_all >= 3length(values) ? 10.0^(floor(log10(largest)) + 1 - digits) : 0.0
+    end
+    return 0.0
+end
+largest_coordinate(points) = maximum(x -> maximum(abs, x), points)
+in_single_precision(points) = all(x -> all(c -> Float64(Float32(c)) == c, x), points)
+
+"How far the rounding of the numbers can move a point: a few units in the last place of the number format."
+function rounding_error(points)
+    largest = largest_coordinate(points)
+    unit = printed_unit(points, largest)
+    unit > 0 && return sqrt(3) * unit
+    return in_single_precision(points) ? 2sqrt(3) * 2.0^-23 * largest : 4sqrt(3) * eps(largest)
+end
+
+"""
+Distances up to which two points can be copies of one, the largest first. They are the rounding
+errors of the usual number formats, in all three coordinates and for the largest coordinate: two
+units in the last place of single and of double precision, and one unit of the last digit if the
+numbers were printed with six or seven digits.
+
+If the numbers are not in single precision, a body far from the origin would get a large radius
+without a reason. The radius is then at most a millionth of the size of the body, the usual
+tolerance of CAD programs.
+"""
+function copy_radii(points)
+    largest = largest_coordinate(points)
+    extent = maximum(i -> maximum(x -> x[i], points) - minimum(x -> x[i], points), 1:3)
+    single = 2sqrt(3) * 2.0^-23 * largest
+    radii = [in_single_precision(points) ? single : min(single, 1e-6extent), 2sqrt(3) * 2.0^-52 * largest]
+    unit = printed_unit(points, largest)
+    unit > 0 && push!(radii, sqrt(3) * unit)
+    return sort!(radii; rev=true)
+end
+
+find_root(parent, i) = (while parent[i] != i; i = parent[i]; end; i)
+function unite!(parent, i, j)
+    a, b = find_root(parent, i), find_root(parent, j)
+    a == b || (parent[max(a, b)] = min(a, b))
+    return nothing
+end
+
+@inline cell_of(x, size) = (floor(Int, x[1] / size), floor(Int, x[2] / size), floor(Int, x[3] / size))
+const NEIGHBOR_CELLS = [(i, j, k) for i in -1:1 for j in -1:1 for k in -1:1]
+
+"""
+For each vertex the first of its copies among the vertices `candidates`, and the number of points
+that could not be assigned. All points of a group must lie within the radius of one another, and no
+facet may lose a side. A chain, in which `a` is near `b` and `b` near `c` but `a` not near `c`, is
+therefore not joined. It is tried again with the next smaller radius.
+"""
+function find_copies(points, facets, candidates, radii)
+    first_copy = collect(1:length(points))
+    same = Dict{Vec3,Int}()
+    left = Int[]
+    for v in candidates
+        first_copy[v] = get!(same, points[v] .+ 0.0, v)             # + 0.0 makes -0.0 and 0.0 equal
+        first_copy[v] == v && push!(left, v)
+    end
+    parent = collect(1:length(points))
+    cells = Dict{NTuple{3,Int},Vector{Int}}()
+    groups = Dict{Int,Vector{Int}}()
+    refused = 0
+    for (level, radius) in enumerate(radii)
+        isempty(left) && break
+        empty!(cells)
+        empty!(groups)
+        for v in left
+            push!(get!(Vector{Int}, cells, cell_of(points[v], radius)), v)
+            parent[v] = v
+        end
+        for v in left
+            c = cell_of(points[v], radius)
+            for d in NEIGHBOR_CELLS, w in get(cells, c .+ d, ())
+                w > v && norm(points[w] - points[v]) <= radius && unite!(parent, v, w)
+            end
+        end
+        for v in left
+            push!(get!(Vector{Int}, groups, find_root(parent, v)), v)
+        end
+        collapsed = Set{Int}()                                      # groups that hold both ends of a side
+        active = Set(left)
+        for t in facets, s in 1:3
+            a, b = first_copy[t[s]], first_copy[t[next_side(s)]]
+            a in active && b in active && a != b || continue
+            find_root(parent, a) == find_root(parent, b) && push!(collapsed, find_root(parent, a))
+        end
+        later = Int[]
+        for (g, group) in groups
+            length(group) == 1 && continue
+            # The extent is a quick test. It rules out most chains before all pairs are compared.
+            extent = maximum(i -> maximum(v -> points[v][i], group) - minimum(v -> points[v][i], group), 1:3)
+            if g in collapsed || extent > radius ||
+               any(v -> any(w -> norm(points[v] - points[w]) > radius, group), group)
+                append!(later, group)
+            else
+                m = minimum(group)
+                for v in group
+                    first_copy[v] = m
+                end
+            end
+        end
+        level == 1 && (refused = length(later))
+        left = later
+    end
+    for v in candidates
+        first_copy[v] = first_copy[first_copy[v]]
+    end
+    return first_copy, refused
+end
+
+"The vertices `open_vertices` and all others that lie within the radius of one of them."
+function with_neighbors(points, facets, open_vertices, radius)
+    cells = Dict{NTuple{3,Int},Vector{Int}}()
+    for v in open_vertices
+        push!(get!(Vector{Int}, cells, cell_of(points[v], radius)), v)
+    end
+    known = falses(length(points))
+    known[open_vertices] .= true
+    found = copy(open_vertices)
+    for t in facets, v in t
+        known[v] && continue
+        known[v] = true
+        c = cell_of(points[v], radius)
+        near(d) = any(w -> norm(points[w] - points[v]) <= radius, get(cells, c .+ d, ()))
+        any(near, NEIGHBOR_CELLS) && push!(found, v)
+    end
+    return found
+end
+
+"""
+Hanging vertices: the vertices of neighbors that lie on an open side, up to the rounding error
+`radius`, in their order. They are found by a walk along open sides that leads from one end to the
+other, or, if two borders are divided in different ways, as points on the line. Points on the line
+that are nearer to each other than `SMALL_PART` of the side could also be copies. Such a side stays
+open. If the points lie beside the line, as on a curved border, there is a gap (see `find_gaps`).
+
+`open_sides` maps the number of each open side to its two vertices.
+"""
+function hanging_vertices(points, open_sides, radius)
+    found = Dict{Int,Vector{Int}}()
+    linked = Dict{Int,Vector{Int}}()                                # open sides at each vertex, by their other end
+    for (a, b) in values(open_sides)
+        push!(get!(Vector{Int}, linked, a), b)
+        push!(get!(Vector{Int}, linked, b), a)
+    end
+    for (side, (a, b)) in open_sides
+        line = walk_along(points, linked, a, b, radius)
+        isempty(line) || (found[side] = line)
+    end
+    rest = [side for side in keys(open_sides) if !haskey(found, side)]
+    isempty(rest) && return found
+
+    lengths = sort!([norm(points[b] - points[a]) for (a, b) in values(open_sides)])
+    size = lengths[(length(lengths)+1)÷2]
+    cells = Dict{NTuple{3,Int},Vector{Int}}()
+    for v in keys(linked)
+        push!(get!(Vector{Int}, cells, cell_of(points[v], size)), v)
+    end
+    on_line = Dict{Int,Vector{Int}}()
+    for side in rest
+        a, b = open_sides[side]
+        l = norm(points[b] - points[a])
+        d = (points[b] - points[a]) / l
+        lo = cell_of(min.(points[a], points[b]) .- radius, size)
+        hi = cell_of(max.(points[a], points[b]) .+ radius, size)
+        prod(hi .- lo .+ 1) <= 100_000 || continue                  # a side much longer than all others stays open
+        hits = Tuple{Float64,Int}[]
+        for i in lo[1]:hi[1], j in lo[2]:hi[2], k in lo[3]:hi[3], v in get(cells, (i, j, k), ())
+            t = dot(points[v] - points[a], d)
+            v != a && v != b && radius < t < l - radius || continue
+            norm(points[v] - points[a] - t * d) <= radius && push!(hits, (t, v))
+        end
+        sort!(hits)
+        places = [0.0; first.(hits); l]
+        too_close = any(i -> places[i+1] - places[i] < SMALL_PART * l, 1:length(places)-1)
+        on_line[side] = too_close ? Int[] : last.(hits)
+    end
+    # A side is divided only if one of its parts then finds a partner.
+    parts(a, line, b) = (w = [a; line; b]; [minmax(w[i], w[i+1]) for i in 1:length(w)-1])
+    times = Dict{NTuple{2,Int},Int}()
+    for (side, line) in on_line, part in parts(open_sides[side][1], line, open_sides[side][2])
+        times[part] = get(times, part, 0) + 1
+    end
+    for (side, line) in on_line
+        isempty(line) && continue
+        any(part -> times[part] > 1, parts(open_sides[side][1], line, open_sides[side][2])) && (found[side] = line)
+    end
+    return found
+end
+
+"""
+Vertices on the way from `a` to `b` along other open sides, if all of them lie on the line.
+Otherwise none.
+"""
+function walk_along(points, linked, a, b, radius)
+    l = norm(points[b] - points[a])
+    d = (points[b] - points[a]) / l
+    here = a
+    place = 0.0
+    line = Int[]
+    while length(line) <= 64
+        best = 0
+        straightest = 0.7
+        for n in linked[here]
+            (n == a || here == a && n == b) && continue
+            step = points[n] - points[here]
+            cosine = dot(step, d) / norm(step)
+            cosine > straightest && ((best, straightest) = (n, cosine))
+        end
+        best == 0 && return Int[]
+        best == b && return line
+        t = dot(points[best] - points[a], d)
+        place < t < l && norm(points[best] - points[a] - t * d) <= radius || return Int[]
+        push!(line, best)
+        here = best
+        place = t
+    end
+    return Int[]
+end
+
+"""
+Pairs of facets around an edge that belongs to more than two. Seen along the edge from `a` to `b`,
+the facets of solid bodies enter and leave the material in turn, and the two facets around the same
+piece of material belong together. Of facets back to back, the one that leaves comes first, so that
+they are not paired with each other. Returns nothing if the facets do not alternate, as at a fin or
+where sheets cross.
+
+`sides` holds for each facet the number of its side, its opposite corner, and whether it passes the
+edge from `a` to `b`.
+"""
+function pairs_around_edge(points, a, b, sides, radius)
+    isodd(length(sides)) && return nothing
+    axis = normalize(points[b] - points[a])
+    u = normalize(cross(axis, abs(axis[1]) < 0.6 ? Vec3(1, 0, 0) : Vec3(0, 1, 0)))
+    v = cross(axis, u)
+    around = map(sides) do (side, corner, along)
+        w = points[corner] - points[a]
+        x, y = dot(w, u), dot(w, v)
+        (atan(y, x), along, side, 2radius / hypot(x, y))            # angle, sense, side, error of the angle
+    end
+    sort!(around; by=x -> (x[1], !x[2]))
+    n = length(around)
+    back_to_back(x, y) = abs(rem2pi(x[1] - y[1], RoundNearest)) <= x[4] + y[4] + 1e-9
+    for i in 1:n
+        j = mod1(i + 1, n)
+        if back_to_back(around[i], around[j]) && !around[i][2] && around[j][2]
+            around[i], around[j] = around[j], around[i]
+        end
+    end
+    all(i -> around[i][2] != around[mod1(i + 1, n)][2], 1:n) || return nothing
+    return [(around[i][3], around[mod1(i + 1, n)][3]) for i in 1:n if !around[i][2]]
+end
+
+"""
+Open sides with a gap to another open side, where the mesh does not say whether the wall goes on: an
+accident of the mesh, two different divisions of one border, or a narrow slot. A mesh resolves a
+slot only if it is at least as wide as the facets beside it. So a gap in the wall counts if it is
+narrower than these facets. In any other direction it counts below `SMALL_PART` of their size plus
+the height of the arc of a curved border over its chord. If the two walls would turn by more than
+`steepest` where they are joined, the edge is a crease with or without the gap.
+
+`vertex` numbers the vertices, with a number for each surface that ends at a point. Returns for each such side
+the nearest side beyond the gap.
+"""
+function find_gaps(points, facets, open_sides, vertex, steepest)
+    found = Dict{Int,Int}()
+    width = Dict{Int,Float64}()
+    length(open_sides) < 2 && return found
+    corners = Dict(c => map(v -> points[v], side_corners(facets, c)) for c in open_sides)
+    directions = Dict{Int,Vector{Vec3}}()                           # of the open sides at each vertex, away from it
+    for c in open_sides
+        a, b, _ = side_corners(facets, c)
+        u = normalize(points[b] - points[a])
+        push!(get!(Vector{Vec3}, directions, vertex[a]), u)
+        push!(get!(Vector{Vec3}, directions, vertex[b]), -u)
+    end
+    function border_turn(v)
+        d = directions[vertex[v]]
+        length(d) == 2 || return 0.0
+        turn = acos(clamp(-dot(d[1], d[2]), -1, 1))
+        return turn <= steepest ? turn : 0.0                        # a larger one is a corner of the border
+    end
+    across(x, t) = x - dot(x, t) * t
+    side_length(c) = norm(corners[c][2] - corners[c][1])
+    inward = Dict(c => (q = corners[c]; across(q[3] - q[1], normalize(q[2] - q[1]))) for c in open_sides)
+    facet_size = Dict(c => min(side_length(c), norm(inward[c])) for c in open_sides)
+    arc_height = Dict(map(open_sides) do c
+        a, b, _ = side_corners(facets, c)
+        c => 1.1side_length(c) * tan(max(border_turn(a), border_turn(b)) / 4) / 2
+    end)
+
+    lengths = sort!([side_length(c) for c in open_sides])
+    size = lengths[(length(lengths)+1)÷2]
+    cells = Dict{NTuple{3,Int},Vector{Int}}()
+    for c in open_sides
+        p, q, _ = corners[c]
+        reach = max(facet_size[c], arc_height[c])
+        lo = cell_of(min.(p, q) .- reach, size)
+        hi = cell_of(max.(p, q) .+ reach, size)
+        prod(hi .- lo .+ 1) <= 10_000 || (hi = lo)
+        for i in lo[1]:hi[1], j in lo[2]:hi[2], k in lo[3]:hi[3]
+            push!(get!(Vector{Int}, cells, (i, j, k)), c)
+        end
+    end
+
+    "Width of the gap between the sides `c` and `d` if they overlap by half of the shorter one and the gap counts, or `Inf`."
+    function beside(c, d)
+        p, q, _ = corners[c]
+        a, b, _ = corners[d]
+        l = norm(q - p)
+        t = (q - p) / l
+        s, e = dot(a - p, t), dot(b - p, t)                         # both ends of d along c
+        abs(e - s) > 1e-9l || return Inf
+        lo, hi = max(0.0, min(s, e)), min(l, max(s, e))
+        hi - lo >= min(l, norm(b - a)) / 2 || return Inf
+        u = normalize(inward[c])
+        v = across(inward[d], t)
+        norm(v) > 0 || return Inf
+        v = normalize(v)
+        -dot(u, v) > cos(steepest) || return Inf
+        size = min(facet_size[c], facet_size[d]) * (1 + TIE)
+        gaps = map(z -> across(a + (z - s) / (e - s) * (b - a) - (p + z * t), t), (lo, hi))         # from c to d
+        slack = SMALL_PART * size + max(arc_height[c], arc_height[d])
+        # Does the gap lead out of the facet, in a direction in which a smooth wall can go on?
+        function ahead(gap, u)
+            out = -dot(gap, u)
+            return -slack <= out <= size && norm(gap + out * u) <= tan(steepest / 2) * max(out, 0.0) + slack
+        end
+        return all(gap -> norm(gap) <= slack || ahead(gap, u) && ahead(-gap, v), gaps) ? maximum(norm, gaps) : Inf
+    end
+    for group in values(cells), i in eachindex(group), j in i+1:length(group)
+        c, d = group[i], group[j]
+        facet_of(c) == facet_of(d) && continue
+        gap = min(beside(c, d), beside(d, c))
+        for (x, y) in ((c, d), (d, c))
+            if gap < (1 - TIE) * get(width, x, Inf)
+                found[x], width[x] = y, gap
+            end
+        end
+    end
+    return found
+end
+
+"How the facets of a `Surface` belong to the facets, sides and vertices of the input."
+struct Connection
+    facet::Vector{Int}                  # facet of the input that each facet belongs to
+    side::Vector{NTuple{3,Int}}         # its side that each side belongs to, 0 for a side that divides it
+    vertex::Vector{Int}                 # the copy that stands for each vertex of the input
+    joined::Int                         # vertices that were joined to another copy
+    refused::Int                        # points that lie close together, but could not be joined without a guess
+end
+
+"""
+Surface with paired sides and one orientation, without repeated facets, facets without area and open
+slits. `rounding` is the rounding error of the coordinates, `steepest` the largest turn of a smooth
+wall at one edge. The third result holds the pairs of edges that lie on both sides of a gap.
+"""
+function connect(input_points, input_facets, rounding, steepest)
+    points = copy(input_points)
+    longest_side(t) = maximum(s -> norm(points[t[next_side(s)]] - points[t[s]]), 1:3)
+    has_area(t) = norm(area_vector(points, t)) > 2rounding * longest_side(t)
+    keep = map(has_area, input_facets)
+    any(keep) || throw(ArgumentError("all triangles have the area zero"))
+    from = findall(keep)
+    lost = input_facets[.!keep]
+    facets = input_facets[from]
+    sides = fill((1, 2, 3), length(facets))
+    copy_of = collect(1:length(points))
+    refused = 0
+    radius = 0.0
+    parent = collect(1:length(points))
+    mate = pair_by_number(facets)
+    if any(==(0), mate)
+        is_open(side) = mate[side] == 0
+        ends = Int[]
+        for side in eachindex(mate)
+            is_open(side) && append!(ends, side_corners(facets, side)[1:2])
+        end
+        radii = copy_radii(points)
+        radius = radii[1]
+        candidates = with_neighbors(points, facets, sort!(unique(ends)), radius)
+        copy_of, refused = find_copies(points, facets, candidates, radii)
+        near_border = falses(length(points))
+        near_border[candidates] .= true
+
+        keep = keep_once(facets, copy_of, near_border, parent)
+        facets, from, sides = facets[keep], from[keep], sides[keep]
+        mate = pair_by_number(facets)
+
+        times = Dict{NTuple{2,Int},Int}()
+        ends_of(side) = (c = side_corners(facets, side); (copy_of[c[1]], copy_of[c[2]]))
+        for side in eachindex(mate)
+            is_open(side) && (k = minmax(ends_of(side)...); times[k] = get(times, k, 0) + 1)
+        end
+        open_sides = Dict{Int,NTuple{2,Int}}()
+        for side in eachindex(mate)
+            is_open(side) && times[minmax(ends_of(side)...)] == 1 && (open_sides[side] = ends_of(side))
+        end
+        hanging = isempty(open_sides) ? Dict{Int,Vector{Int}}() : hanging_vertices(points, open_sides, radius)
+        if !isempty(hanging)
+            divide!(facets, from, sides, hanging)
+            mate = pair_by_number(facets)
+        end
+    end
+
+    corner(side, k) = copy_of[side_corners(facets, side)[k]]
+    groups = pair_by_position!(mate, points, corner, radius)
+    turned, twisted = orient!(parent, facets, mate, corner)
+
+    # One number and one place for all copies that the paired sides connect.
+    vertex = [find_root(parent, v) for v in eachindex(points)]
+    members = Dict{Int,Vector{Int}}()
+    for v in eachindex(points)
+        vertex[v] == v || push!(get!(() -> [vertex[v]], members, vertex[v]), v)
+    end
+    for (v, group) in members
+        place = points[v]
+        all(w -> points[w] == place, group) || (place = sum(points[w] for w in group) / length(group))
+        for w in group
+            points[w] = place
+        end
+    end
+
+    key(side) = minmax(corner(side, 1), corner(side, 2))
+    lost_sides = Set{NTuple{2,Int}}(minmax(copy_of[t[s]], copy_of[t[next_side(s)]]) for t in lost for s in 1:3)
+    free = [side for side in eachindex(mate) if mate[side] == 0 && !(key(side) in lost_sides)]
+    gaps = find_gaps(points, facets, free, vertex, steepest)
+
+    edges = NTuple{2,Int}[]
+    neighbors = NTuple{2,Int}[]
+    edge_of = zeros(Int, length(mate))
+    sizehint!(edges, 3length(facets) ÷ 2)
+    sizehint!(neighbors, 3length(facets) ÷ 2)
+    for side in eachindex(mate)
+        edge_of[side] == 0 || continue
+        f = facet_of(side)
+        other = mate[side]
+        a, b, _ = side_corners(facets, side)
+        push!(edges, turned[f] ? (vertex[b], vertex[a]) : (vertex[a], vertex[b]))
+        second = other < 0 ? JUNCTION :
+                 other > 0 ? (min(side, other) in twisted ? TWISTED : facet_of(other)) :
+                 haskey(gaps, side) ? GAP : key(side) in lost_sides ? HOLE : BORDER
+        push!(neighbors, (f, second))
+        edge_of[side] = length(edges)
+        other > 0 && (edge_of[other] = length(edges))
+        if other < 0
+            for q in groups[key(side)]
+                edge_of[q] = length(edges)
+            end
+        end
+    end
+    oriented_sides(f, x) = turned[f] ? (x[3], x[2], x[1]) : x
+    function oriented_corners(f)
+        t = map(v -> vertex[v], facets[f])
+        return turned[f] ? (t[1], t[3], t[2]) : t
+    end
+    facet_edges = [oriented_sides(f, ntuple(s -> edge_of[side_number(f, s)], 3)) for f in eachindex(facets)]
+    surface = Surface(points, oriented_corners.(eachindex(facets)), edges, neighbors, facet_edges)
+    joined = count(v -> vertex[v] != v, eachindex(points))
+    connection = Connection(from, [oriented_sides(f, sides[f]) for f in eachindex(facets)], vertex, joined, refused)
+    return surface, connection, [(edge_of[side], edge_of[other]) for (side, other) in gaps]
+end
+
+"""
+Which facets stay if repeated ones count once? Two facets are the same if they have the same corners
+in the same sense. Facets back to back are the two sides of a thin sheet, or belong to two bodies,
+and both stay.
+"""
+function keep_once(facets, copy_of, near_border, parent)
+    seen = Dict{Tuple{Triangle,Bool},Int}()
+    keep = trues(length(facets))
+    for f in eachindex(facets)
+        all(v -> near_border[v], facets[f]) || continue
+        q = map(v -> copy_of[v], facets[f])
+        i = argmin(q)
+        a, b, c = q[i], q[next_side(i)], q[next_side(next_side(i))]
+        g = get!(seen, ((a, min(b, c), max(b, c)), b < c), f)
+        g == f && continue
+        keep[f] = false
+        for v in facets[f], w in facets[g]
+            copy_of[v] == copy_of[w] && unite!(parent, v, w)
+        end
+    end
+    return keep
+end
+
+"Divides the facets with hanging vertices. The new facets lie in the plane of the old one."
+function divide!(facets, from, sides, hanging)
+    for f in sort!(unique(facet_of(side) for side in keys(hanging)))
+        pieces = [(facets[f], sides[f])]
+        for s in 1:3
+            line = get(hanging, side_number(f, s), nothing)
+            line === nothing && continue
+            k = findfirst(piece -> s in piece[2], pieces)
+            t, g = pieces[k]
+            j = findfirst(==(s), g)
+            a, b, o = t[j], t[next_side(j)], t[next_side(next_side(j))]
+            w = [a; line; b]
+            m = length(w) - 1
+            deleteat!(pieces, k)
+            for i in 1:m
+                tags = (s, i == m ? g[next_side(j)] : 0, i == 1 ? g[next_side(next_side(j))] : 0)
+                push!(pieces, ((w[i], w[i+1], o), tags))
+            end
+        end
+        facets[f], sides[f] = pieces[1]
+        for (t, g) in pieces[2:end]
+            push!(facets, t)
+            push!(sides, g)
+            push!(from, from[f])
+        end
+    end
+    return nothing
+end
+
+"""
+Pairs the open sides that lie at the same place. An open side can also lie on an edge that two other
+facets share, for example if a fin was meshed by itself. Then more than two walls meet there. The
+sides of such a junction get the negative number of its first side. Returns the sides at each place.
+"""
+function pair_by_position!(mate, points, corner, radius)
+    groups = Dict{NTuple{2,Int},Vector{Int}}()
+    key(side) = minmax(corner(side, 1), corner(side, 2))
+    for side in eachindex(mate)
+        mate[side] == 0 && push!(get!(Vector{Int}, groups, key(side)), side)
+    end
+    isempty(groups) && return groups
+    for side in eachindex(mate)
+        other = mate[side]
+        other > side || continue
+        group = get(groups, key(side), nothing)
+        group === nothing && continue
+        push!(group, side, other)
+        mate[side] = mate[other] = 0
+    end
+    for ((a, b), group) in groups
+        length(group) == 1 && continue
+        around() = [(side, corner(side, 3), corner(side, 1) == a) for side in group]
+        matched = length(group) == 2 ? [(group[1], group[2])] : pairs_around_edge(points, a, b, around(), radius)
+        if matched === nothing
+            for side in group
+                mate[side] = -group[1]
+            end
+        else
+            for (c, d) in matched
+                mate[c] = d
+                mate[d] = c
+            end
+        end
+    end
+    return groups
+end
+
+"""
+Gives the facets of each connected part one orientation and unites the copies of the vertices that
+paired sides connect. Returns the facets that must be turned over and the pairs of sides whose
+facets cannot agree.
+"""
+function orient!(parent, facets, mate, corner)
+    turned = falses(length(facets))
+    seen = falses(length(facets))
+    twisted = Set{Int}()
+    queue = Int[]
+    for start in eachindex(facets)
+        seen[start] && continue
+        seen[start] = true
+        push!(empty!(queue), start)
+        head = 1
+        while head <= length(queue)
+            f = queue[head]
+            head += 1
+            for s in 1:3
+                side = side_number(f, s)
+                other = mate[side]
+                other > 0 || continue
+                g = facet_of(other)
+                same_sense = corner(side, 1) == corner(other, 1)
+                if !seen[g]
+                    seen[g] = true
+                    turned[g] = turned[f] ⊻ same_sense
+                    push!(queue, g)
+                elseif turned[g] != turned[f] ⊻ same_sense
+                    push!(twisted, min(side, other))
+                end
+                a, b, _ = side_corners(facets, side)
+                c, d, _ = side_corners(facets, other)
+                same_sense || ((c, d) = (d, c))
+                a == c || unite!(parent, a, c)
+                b == d || unite!(parent, b, d)
+            end
+        end
+    end
+    return turned, twisted
+end

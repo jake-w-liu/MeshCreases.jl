@@ -1,0 +1,57 @@
+@testset "forms of the input" begin
+    body = lens(0.5, 1.0, 12, 4)
+    expected = select_edges(body.points, body.triangles, 0.2)
+    matrix = reduce(hcat, body.points)
+    corners = [t[k] for k in 1:3, t in body.triangles]
+    same(r) = r.edges == expected.edges && r.label == expected.label && r.proven == expected.proven && r.reason == expected.reason && r.angle == expected.angle
+    @test same(select_edges(matrix, corners, 0.2))
+    @test same(select_edges(Tuple.(body.points), [collect(t) for t in body.triangles], 0.2))
+    @test same(select_edges(big.(matrix), Int32.(corners), big"0.2"))
+    @test same(select_edges(collect.(body.points), SVector{3,Int}.(body.triangles), 1 // 5))
+    # In single precision the points themselves differ, but not enough to change a label.
+    single = select_edges(Float32.(matrix), corners, 0.2f0)
+    @test single.edges == expected.edges
+    @test single.label == expected.label
+    # The points and triangles of the user are not changed.
+    copy_ = deepcopy(body.points)
+    select_edges(body.points, body.triangles, 0.2)
+    @test body.points == copy_
+    # Several wavelengths from one evidence.
+    evidence = Evidence(body.points, body.triangles)
+    for w in (0.05, 0.2, 1)
+        a, b = decide(evidence, w), select_edges(body.points, body.triangles, w)
+        @test all(f -> isequal(getfield(a, f), getfield(b, f)), fieldnames(CreaseSelection))
+    end
+    # A stricter tolerance proves less.
+    strict = select_edges(body.points, body.triangles, 0.2; settings=Settings(tolerance=1 / 64))
+    @test count(strict.proven) <= count(expected.proven)
+    @test occursin("proven", sprint(show, expected))
+end
+
+@testset "errors in the input" begin
+    points = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    triangles = [(1, 3, 2), (1, 2, 4), (2, 3, 4), (1, 4, 3)]
+    message(f) = try
+        f()
+        ""
+    catch err
+        @test err isa ArgumentError
+        err.msg
+    end
+    @test occursin("no triangles", message(() -> select_edges(points, NTuple{3,Int}[], 1)))
+    @test occursin("no points", message(() -> select_edges(NTuple{3,Float64}[], triangles, 1)))
+    @test occursin("triangle 2 refers to vertex 5", message(() -> select_edges(points, [(1, 3, 2), (1, 2, 5)], 1)))
+    @test occursin("vertex 0", message(() -> select_edges(points, [(0, 1, 2)], 1)))
+    @test occursin("point 3", message(() -> select_edges([points[1:2]; (NaN, 1, 0); points[4:4]], triangles, 1)))
+    @test occursin("point 1", message(() -> select_edges([(Inf, 0, 0); points[2:4]], triangles, 1)))
+    @test occursin("point 2 has 2 coordinates", message(() -> select_edges(Any[(0, 0, 0), (1, 0), (0, 1, 0)], [(1, 2, 3)], 1)))
+    @test occursin("triangle 1 has 4 corners", message(() -> select_edges(points, [(1, 2, 3, 4)], 1)))
+    @test occursin("no integer", message(() -> select_edges(points, [(1, 2, 3.5)], 1)))
+    @test occursin("3 rows", message(() -> select_edges(zeros(4, 3), triangles, 1)))
+    @test occursin("3 rows", message(() -> select_edges(points, ones(Int, 2, 3), 1)))
+    @test occursin("area", message(() -> select_edges(points, [(1, 1, 2)], 1)))
+    for w in (0, -1, NaN, Inf)
+        @test occursin("wavelength", message(() -> select_edges(points, triangles, w)))
+        @test occursin("wavelength", message(() -> decide(Evidence(points, triangles), w)))
+    end
+end

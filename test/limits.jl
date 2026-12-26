@@ -1,0 +1,188 @@
+# Bodies just inside and just outside a limit. These tests fail if an allowance is dropped.
+
+@testset "distance between the wall and the facets" begin
+    R, n = 1.0, 32
+    body = tube(R, 1.6, n, 8)
+    distance = R * (1 - cospi(1 / n))
+    # Within 10% of lambda/32, the facets may be plane walls. Farther below, both bodies are the same for the wave.
+    @test all(==((:seam, false, :facets)), chosen(body, 32distance / 0.95, along_axis))
+    @test all(==((:seam, true, :none)), chosen(body, 32distance / 0.85, along_axis))
+    # The facets are flat rectangles. Their diagonals are seams of both bodies at any wavelength.
+    diagonal(p, q) = !along_axis(p, q) && abs(p[3] - q[3]) > 1e-9
+    @test all(==((:seam, true, :none)), chosen(body, distance, diagonal))
+end
+
+@testset "radius of the wall" begin
+    R = 1.0
+    body = tube(R, 1.0, 64, 10)
+    @test all(==((:seam, false, :wave)), chosen(body, R / 1.05, along_axis))
+    @test all(==((:seam, true, :none)), chosen(body, R / 1.2, along_axis))
+end
+
+@testset "sharpest bend of a smooth wall" begin
+    # Between two flat walls, all curvature lies within one cell of the line x = 0, and it falls from the line
+    # to a fifth at the next row. The first row then shows much less than the line itself. A smooth wall can
+    # still explain the turn, so there is no proof of a crease.
+    cell = 0.2
+    for degrees in (5, 20, 40)
+        k = deg2rad(degrees) / (2cell * 0.6)                          # the wall turns by this angle in total
+        slope = 0.6k * cell                                           # beyond the bend
+        inside(x) = k * (x^2 / 2 - 0.8 * x^3 / 6cell)
+        f(x, y) = abs(x) <= cell ? -inside(abs(x)) : -inside(cell) - slope * (abs(x) - cell)
+        found = chosen(sheet(f, [-1, 1], [10], 8), 0.05, on_line)
+        @test length(found) == 8
+        @test all(((label, proven, reason),) -> !(proven && label === :crease) && reason !== :hidden, found)
+    end
+end
+
+@testset "place of a crease" begin
+    # A crease of 40 degrees between flat walls that runs beside the mesh line x = 0, by a part of the width of a cell.
+    cell = 0.2
+    roof(shift) = sheet((x, y) -> -tan(deg2rad(20)) * abs(x - shift * cell), [-1, 0, 1], [5, 5], 8)
+    @test all(==((:crease, true, :none)), chosen(roof(0.0), 0.5, on_line))
+    @test all(==((:crease, true, :none)), chosen(roof(0.01), 0.5, on_line))
+    @test all(==((:crease, false, :hidden)), chosen(roof(0.08), 0.5, on_line))
+    # For a long wave, the distance between the two lines does not matter, but the place in the cell still does.
+    @test all(==((:crease, false, :hidden)), chosen(roof(0.08), 5.0, on_line))
+    @test all(==((:crease, true, :none)), chosen(roof(0.01), 5.0, on_line))
+    @test !any(l -> l[2] && l[1] === :crease, chosen(roof(0.5), 0.5, on_line))
+    # On an irregular mesh, the first row shows less than the part of the turn that is missing at the line.
+    uneven = sheet((x, y) -> -tand(10) * abs(x - 0.055 / 7), [-1, 0, 1], [7, 7], 4; irregular=Dice(85))
+    @test !any(l -> l[2] && l[1] === :crease, chosen(uneven, 1.0, on_line))
+    # A round edge that ends within 1% of a cell on both sides of the line. For long waves it is the same
+    # as a crease. For short ones, the small turn of the next row must be seen.
+    a = 0.01cell
+    radius = a / sin(deg2rad(20))
+    f(x, y) = abs(x) >= a ? -tan(deg2rad(20)) * (abs(x) - a) - (radius - sqrt(radius^2 - a^2)) : sqrt(radius^2 - x^2) - radius
+    bend = sheet(f, [-1, 0, 1], [5, 5], 8)
+    distance = maximum(x -> abs(f(x, 0) - (f(0, 0) + x / cell * (f(cell, 0) - f(0, 0)))), range(0, cell; length=2001))
+    @test all(==((:crease, true, :none)), chosen(bend, 8 * 32distance, on_line))
+    @test all(==((:crease, false, :hidden)), chosen(bend, 0.95 * 32distance, on_line))
+    @test all(==((:crease, false, :hidden)), chosen(bend, 0.1 * 32distance, on_line))
+end
+
+@testset "round edges" begin
+    # Two flat walls and a round edge between them, meshed with a few cells. The lines at its feet turn by half
+    # as much as those on it. With one cell, the mesh is also that of a chamfer with two creases. No line may be
+    # a proven crease, even if a single cell turns by 128 degrees.
+    for (degrees, cells) in ((90, 1), (90, 2), (90, 3), (90, 4), (128, 1), (128, 2), (128, 3))
+        r, a = 0.2, deg2rad(degrees)
+        body = Body(((1, 2), (2, 3)))
+        seen = Dict{Point,Int}()
+        wall!(body, seen, 1, (t, y) -> Point(0.8t - 0.8, y, 0), steps(0, 1, 5), steps(-1, 1, 8))
+        wall!(body, seen, 2, (t, y) -> Point(r * sin(a * t), y, r * cos(a * t) - r), steps(0, 1, cells), steps(-1, 1, 8))
+        wall!(body, seen, 3, (t, y) -> Point(r * sin(a) + 0.8t * cos(a), y, r * cos(a) - r - 0.8t * sin(a)), steps(0, 1, 5), steps(-1, 1, 8))
+        check(body, (0.02, 0.1, 0.5, 2.0); labels=false)
+    end
+end
+
+@testset "weakest crease" begin
+    # A crease of the angle d that is a proven seam must be harmless. On an accurate mesh it is below
+    # lambda/(8 D) for the size D of the body. Errors of the points can hide more. The wall that spreads the
+    # turn evenly over the strips of the width 1 on both sides must then still be within lambda/32.
+    D = sqrt(8.0)
+    limit(wavelength, errors) = errors == 0 ? wavelength / 8D : wavelength / 4
+    found = 0
+    for degrees in (0.1, 0.4, 1.6), irregular in (nothing, Dice(12)), errors in (0.0, 5e-4)
+        d = deg2rad(degrees)
+        rng = Xoshiro(13)
+        body = sheet((x, y) -> -0.15x^2 - 0.1y^2 - tan(d / 2) * abs(x), [-1, 0, 1], [12, 12], 24; irregular)
+        body = moved(body, x -> x + errors * (2rand(rng, Point) .- 1))
+        evidence = Evidence(body.points, body.triangles)
+        truth = true_creases(body)
+        for wavelength in (0.1, 0.2, 0.4, 0.8, 1.6, 3.2)
+            result = decide(evidence, wavelength)
+            missed = count(((e, l, p),) -> p && l === :seam && truth[minmax(e...)], collect(zip(result.edges, result.label, result.proven)))
+            @test missed == 0 || d <= limit(wavelength, errors)
+            found += missed
+            @test !any(((e, l, p),) -> p && l === :crease && !truth[minmax(e...)], zip(result.edges, result.label, result.proven))
+        end
+    end
+    @test found > 0                                     # some creases are hidden in this test
+end
+
+@testset "waves with few cells" begin
+    # A smooth wave that is meshed with four cells for each period has the same mesh as a zigzag. The edges on its
+    # crests turn by 77 degrees, and the edges between them do not turn. There is no proof of a crease.
+    period, height = 1.0, 0.2
+    wave = sheet((x, y) -> height * cospi(2x / period), [-1, 1], [8], 8)
+    crest(p, q) = p[1] == q[1] && abs(p[3]) > 0.9height && abs(p[1]) < 0.9
+    found = chosen(wave, 0.05, crest)
+    @test length(found) == 3 * 8 && !any(l -> l[2] && l[1] === :crease, found)
+end
+
+@testset "creases that are too weak for the wave" begin
+    # A crease below lambda/(2 pi D) does not matter for a body with the diameter D, so it gets the label of a seam, even between plane walls. This is
+    # proven with an allowance of 10%.
+    ridge = sheet((x, y) -> -tan(deg2rad(0.5)) * abs(x), [-1, 0, 1], [5, 5], 8)      # one degree
+    limit = deg2rad(1) * 2pi * sqrt(8.0)                                            # wavelength for which this is lambda/(2 pi D)
+    @test all(==((:crease, true, :none)), chosen(ridge, limit / 1.05, on_line))
+    @test all_open(chosen(ridge, limit * 1.05, on_line), :seam, :weak)
+    @test all(==((:seam, true, :none)), chosen(ridge, limit * 1.15, on_line))
+end
+
+@testset "rounding of the numbers" begin
+    # One corner of a flat plate is off by less than the rounding of single precision. Its edges turn a little, and all others
+    # not at all. This is no crease, however short the wave is.
+    plate = sheet((x, y) -> 0.0, [-1, 1], [8], 8)
+    k = findfirst(x -> x[1] == 0.25 && x[2] == 0.25, plate.points)
+    plate.points[k] = Point(0.25, 0.25, Float64(2f-7))
+    check(plate, (1e-6, 1e-3, 0.1))
+    turned = maximum(abs, Evidence(plate.points, plate.triangles).mesh.turns)
+    @test 1e-7 < turned < 1e-5
+end
+
+@testset "a crease that cancels the bend" begin
+    # A flat wall meets a round one. The crease between them turns the other way than the round wall bends, so its edges hardly
+    # turn, and one smooth wall over both sides fits nearly as well. The first rows still show the crease.
+    cells, R = 5, 1.2
+    cell = 0.8 / cells
+    slope = 1.1 * cell / 2R
+    f(x, y) = x <= 0 ? 0.0 : sqrt(R^2 - x^2) - R + tan(slope) * x
+    for seed in (3, 21, 36, 43)
+        body = sheet(f, [-0.8, 0, 0.8], [cells, cells], round(Int, 2 / cell); irregular=Dice(seed))
+        limit = 4slope * Evidence(body.points, body.triangles).size             # for a longer wave, the crease does not matter
+        check(body, (0.95limit, 0.7limit, 0.5limit); labels=false)
+    end
+end
+
+@testset "a long line on narrow walls" begin
+    # The walls are only a few cells wide, so the nearest triangles reach far along the line of a crease. All edges of this line show
+    # the crease, and none of them may count as a part of the smooth wall.
+    w, d = 0.043, deg2rad(1.5)
+    f(x, y) = x < -w ? tan(d) * (x + w) - 0.02(x + w)^2 : x > w ? tand(12) * (x - w) : 0.0
+    body = sheet(f, [-1, -w, w, 1], [2, 1, 6], 9)
+    evidence = Evidence(body.points, body.triangles)
+    line = [e for (i, e) in evidence.parts if all(v -> abs(body.points[v][1] + w) < 1e-9, evidence.edges[i])]
+    @test length(line) == 9
+    @test all(e -> evidence.hidden[e] > 0.9d, line)
+end
+
+@testset "two facets in one plane" begin
+    # The diagonals of a round tube divide plane rectangles, so they are no edges of its surface. They are proven seams, however coarse
+    # the mesh is, unless the rounding of the numbers could hide a crease that matters.
+    coarse = tube(1.0, 2.0, 7, 2)
+    slanted(p, q) = abs(p[3] - q[3]) > 1e-9 && norm(p[SOneTo(2)] - q[SOneTo(2)]) > 1e-9
+    for wavelength in (0.01, 1.0, 100.0)
+        @test all(==((:seam, true, :none)), chosen(coarse, wavelength, slanted))
+    end
+    far = moved(coarse, x -> Point(Float32.(x .+ 1e4)))
+    @test !any(l -> l[2], chosen(far, 0.01, slanted))
+end
+
+@testset "a crease that the rounding hides" begin
+    # A flat wall meets a round one at a crease that cancels the bend of the round wall. The edges turn by a millionth, which is less
+    # than the rounding of single precision. The facets seem to lie in one plane, but this proves nothing.
+    cells, R = 5, 1.2
+    cell = 0.8 / cells
+    drop = R - sqrt(R^2 - cell^2)
+    slope = drop / cell + 1e-6
+    f(x, y) = x <= 0 ? 0.0 : sqrt(R^2 - x^2) - R + slope * x
+    body = sheet(f, [-0.8, 0, 0.8], [cells, cells], 8)
+    for copy in (body, moved(body, x -> Point(Float32.(x)))), wavelength in (0.05, 0.2)
+        evidence = Evidence(copy.points, copy.triangles)
+        line = [e for (i, e) in evidence.parts if all(v -> abs(copy.points[v][1]) < 1e-9, evidence.edges[i])]
+        @test length(line) == 8 && all(e -> abs(evidence.mesh.turns[e]) < 1e-5, line)
+        @test !any(l -> l[2] && l[1] === :seam, chosen(copy, wavelength, on_line))
+    end
+end

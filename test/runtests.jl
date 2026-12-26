@@ -1,0 +1,35 @@
+using MeshCreases
+using LinearAlgebra, Random, StaticArrays, Test
+
+include("bodies.jl")
+const MC = MeshCreases
+
+"""
+No wrong label and no wrong proof at any wavelength, and at least the part `proven` of all edges is proven. With
+`labels=false`, only the proofs have to be right.
+"""
+function check(body, wavelengths; proven=0.0, labels=true)
+    @test steepest_seam(body) < 1.1 * pi / 3            # the mesh is not folded
+    evidence = Evidence(body.points, body.triangles)
+    for w in wavelengths
+        c = compare(body, decide(evidence, w))
+        @test c.wrong_proofs == 0
+        labels && @test c.missed == 0
+        labels && @test c.false_ == 0
+        @test c.proven >= proven * c.all
+    end
+end
+labels(result) = Dict(minmax(e...) => (l, p) for (e, l, p) in zip(result.edges, result.label, result.proven))
+
+@testset "MeshCreases" begin
+    include("relation.jl")
+    include("known_bodies.jl")
+    include("reasons.jl")
+    include("limits.jl")
+    include("simplest_body.jl")
+    include("estimates.jl")
+    include("loose_meshes.jl")
+    include("touching_bodies.jl")
+    include("invariance.jl")
+    include("input.jl")
+end
