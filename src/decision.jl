@@ -274,13 +274,20 @@ end
 function continuation(mesh::Surface, v, lines, crease, settings)
     direction(e) = normalize(mesh.points[sum(mesh.edges[e])-v] - mesh.points[v])
     line = direction(lines[findfirst(e -> crease[e], lines)])
-    best, straightest = 0, settings.alignment
+    # A branch can have two equally straight continuations. Retain
+    # neither on the basis of traversal order. Compare the best two
+    # scores after the search to make near ties independent of order.
+    best, first, second = 0, -Inf, -Inf
     for e in lines
         crease[e] && continue
         straight = -dot(direction(e), line)
-        straight > straightest + TIE && ((best, straightest) = (e, straight))
+        if straight > first
+            best, first, second = e, straight, first
+        elseif straight > second
+            second = straight
+        end
     end
-    return best
+    return first > max(settings.alignment, second) + TIE ? best : 0
 end
 
 """

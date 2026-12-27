@@ -222,6 +222,7 @@ function AnalysisGroup(profile,power,mapping,original,unit)
         end
     end
     sections = profile_turns(E,normals,unit,planes)
+    joint .|= (sections .== JOINED_RIM) .| (sections .== EXPOSED_RIM)
     traced = traced_ridges(E,fit,angle,alternative,joint,q,a)
     return AnalysisGroup(profile,power,mapping,original,fit,angle,alternative,joint,sections,traced)
 end
@@ -240,7 +241,8 @@ function wall_choices(group::AnalysisGroup,wave)
     for (i,e) in E.parts
         joint = group.joint[e]
         if joint
-            group.sections[e] == CUT_SIDE && (s.ray[i] = true)
+            group.sections[e] in (CUT_SIDE,EXPOSED_RIM) && (s.ray[i] = true)
+            group.sections[e] == JOINED_RIM && (s.ray[i] = false)
             why[i] = :joint
             continue
         end

@@ -79,11 +79,14 @@ tolerance of CAD programs.
 function copy_radii(points, supplied=0.0)
     largest = largest_coordinate(points)
     extent = maximum(i -> maximum(x -> x[i], points) - minimum(x -> x[i], points), 1:3)
+    # The assembly method already accounted for decimal export and
+    # for single precision in a frame independent of the box corners.
+    # Retain a tighter radius for copies that agree to roundoff.
+    supplied > 0 && return [supplied, min(supplied,2sqrt(3)*eps(largest))]
     single = 2sqrt(3) * 2.0^-23 * largest
     radii = [in_single_precision(points) ? single : min(single, 1e-6extent), 2sqrt(3) * 2.0^-52 * largest]
     unit = printed_unit(points, largest)
     unit > 0 && push!(radii, sqrt(3) * unit)
-    supplied > 0 && !(supplied in radii) && push!(radii,supplied)
     return sort!(radii; rev=true)
 end
 
@@ -347,7 +350,7 @@ the height of the arc of a curved border over its chord. If the two walls would 
 `vertex` numbers the vertices, with a number for each surface that ends at a point. Returns for each such side
 the nearest side beyond the gap.
 """
-function find_gaps(points, facets, open_sides, vertex, steepest)
+function find_gaps(points, facets, open_sides, vertex, steepest; prefer_parallel=true)
     found = Dict{Int,Int}()
     width = Dict{Int,Float64}()
     length(open_sides) < 2 && return found
@@ -440,7 +443,7 @@ function find_gaps(points, facets, open_sides, vertex, steepest)
             best = get(width, x, Inf)
             if gap < (1 - TIE) * best
                 found[x], width[x] = y, gap
-            elseif gap <= (1 + TIE) * best && y != found[x]
+            elseif prefer_parallel && gap <= (1 + TIE) * best && y != found[x]
                 alignment(x,y) > alignment(x,found[x]) && (found[x] = y)
                 width[x] = min(gap,best)
             end
@@ -483,7 +486,7 @@ slits. `rounding` is the rounding error of the coordinates, `steepest` the large
 wall at one edge. The third result holds the pairs of edges that lie on both sides of a gap.
 """
 function connect(input_points, input_facets, rounding, steepest, used=used_indices(input_points, input_facets);
-                 supplied=0.0, valid_faces=nothing)
+                 supplied=0.0, valid_faces=nothing, prefer_parallel=true)
     points = copy(input_points)
     has_area(t) = norm(area_vector(points, t)) > 2rounding * longest_side(points, t)
     keep = [(isnothing(valid_faces) || valid_faces[i]) && has_area(t) for (i,t) in enumerate(input_facets)]
@@ -551,7 +554,7 @@ function connect(input_points, input_facets, rounding, steepest, used=used_indic
     key(side) = minmax(corner(side, 1), corner(side, 2))
     lost_sides = Set{NTuple{2,Int}}(minmax(copy_of[t[s]], copy_of[t[next_side(s)]]) for t in lost for s in 1:3)
     free = [side for side in eachindex(mate) if mate[side] == 0 && !(key(side) in lost_sides)]
-    gaps = find_gaps(points, facets, free, vertex, steepest)
+    gaps = find_gaps(points, facets, free, vertex, steepest; prefer_parallel)
 
     edges = NTuple{2,Int}[]
     neighbors = NTuple{2,Int}[]

@@ -294,7 +294,9 @@ triangle within the position tolerance. A transverse panel that
 meets the line at just one point supplies no wall along it. For two
 gaps of equal width the method prefers the side closer to parallel,
 then the more nearly opposed pair of inward directions.
-These rules do not repair a self-intersecting model. Check the exact pairs from `mesh_issues`
+When an inferred crease has two equally straight continuations, the
+method leaves the branch unresolved. These rules do not repair a
+self-intersecting model. Check the exact pairs from `mesh_issues`
 before tracing a field.
 
 ```julia
@@ -336,6 +338,19 @@ since been rotated in double precision. This convention can hide a fine
 feature. Inspect `kind` and `turn` to see the actual folds. Groups far
 apart have separate length scales. A small part attached to a much larger
 part can still be unresolved.
+
+The assembly method also checks open tubes meshed in separate bands.
+At a suspected gap it looks for two simple circular rims per band,
+a common axis, and a radius that varies linearly with axial position.
+The triangles must cover a full turn with consistent orientation when
+mapped into angle and axial position. The bands must have disjoint axial
+interiors. When both circles and the slopes agree, a shared sample
+supports omitting the rays on the two facing rims. Distinct end planes,
+a radial step or a change of slope retain rays. These comparisons use
+roundoff in the working coordinates. The corresponding guesses remain
+undecided. A hole, slit or bent axis can defeat this check. The local
+gap test then applies. An actual opening can be indistinguishable from
+a meshing error. Use a mask when the design specifies the gap.
 
 A candidate swept wall must have connected straight generators or closed
 rings, with a consistent sequence of neighboring levels. The section can

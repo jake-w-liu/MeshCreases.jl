@@ -33,6 +33,7 @@ include("intersections.jl") # component boxes and contact search
 include("issues.jl")        # exact optional checks across panels
 include("profiles.jl")      # optional wall profiles and the separate ray mask
 include("tangents.jl")
+include("bands.jl")
 include("sections.jl")
 include("walls.jl")
 include("analysis.jl")

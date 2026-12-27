@@ -117,6 +117,9 @@ commit affect the result. Its original evaluation does not validate the current 
 turn analysis. Its `label` is a binary guess. The historical `proven`
 field records a heuristic mark. `decisions(result)` reports undecided
 edges. `Evidence` reuses this calculation at several wavelengths.
+At a tie between gap partners this earlier interface keeps the first
+partner it finds. `MeshAnalysis` also checks the border directions and
+the geometry of complete round bands.
 
 The optional profile method checks for extruded walls, bodies of revolution
 and neighboring surfaces that fit different quadrics. It can withdraw a

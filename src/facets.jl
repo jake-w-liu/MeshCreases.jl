@@ -74,6 +74,11 @@ function resolves_height(a, b, c, limit)
 end
 
 function panel_hinge(a, b, c, d)
+    # Reversing a triangle or visiting its neighbor first must not
+    # break a tie between equal turns. Fix the subtraction order
+    # geometrically, independently of mesh numbering and winding.
+    a,b = minmax(a,b)
+    c,d = minmax(c,d)
     u, v, w = b-a, c-a, d-a
     scale = max(maximum(abs, u), maximum(abs, v), maximum(abs, w))
     if floatmin(Float64) <= scale < Inf

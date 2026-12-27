@@ -189,3 +189,34 @@ end
         end
     end
 end
+
+@testset "Panel turns are independent of winding and face order" begin
+    rng = Xoshiro(6891)
+    setprecision(256) do
+        for exponent in (-260,0,260), δ in (0.,1e-11,.03,1.), _ in 1:8
+            a,b,c,d = [ldexp.(randn(rng,Point),exponent) for _ in 1:4]
+            d = 2a-c+δ*(d-b)
+            x,y,z,w = map(p -> BigFloat.(p), (a,b,c,d))
+            u = y-x
+            n = cross(u,z-x)
+            angle = atan(abs(dot(n,w-x))*norm(u),-dot(n,cross(u,w-x)))
+            hinges = [MC.panel_hinge(i,j,k,l) for (i,j) in ((a,b),(b,a))
+                       for (k,l) in ((c,d),(d,c))]
+            @test allequal(hinges)
+            @test abs(last(first(hinges))-angle) <= 128eps()
+        end
+    end
+end
+
+@testset "A fork with two equally good continuations" begin
+    for y in (.25,.26)
+        X = Point[(0,0,0),(1,0,0),(-1,.25,.125),(-1,-y,.125)]
+        m = Evidence(X,[(1,2,3),(1,2,4)]).mesh
+        lines = findall(t -> 1 in t,m.edges)
+        crease = BitVector(minmax(e...)==(1,2) for e in m.edges)
+        for order in (lines,reverse(lines),circshift(lines,1))
+            e = MC.continuation(m,1,order,crease,Settings())
+            @test y==.25 ? e==0 : e>0 && minmax(m.edges[e]...)==(1,3)
+        end
+    end
+end

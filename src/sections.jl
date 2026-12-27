@@ -251,7 +251,10 @@ function profile_turns(E,normals,unit,planes)
     center = sum(i -> X[i],ids)/length(ids)
     tol = max(4E.resolution, sqrt(eps())*E.size)
     screw_turns!(turn,E,ids,planes,min(tol,8eps(Float32)*E.size)) && return turn
-    any(n -> n[2]==GAP,m.neighbors) && return turn
+    if any(n -> n[2]==GAP,m.neighbors)
+        joined_rims!(turn,E)
+        return turn
+    end
     # For a translation each facet contains the axis direction. For a
     # revolution the second moments in its perpendicular plane agree.
     N = sum(n -> n*n',normals)/length(normals)

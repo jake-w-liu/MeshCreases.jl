@@ -62,7 +62,7 @@ function look_at_both_sides!(walls::Walls, edges)
     end
 end
 
-function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, settings::Settings; supplied=0.0)
+function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, settings::Settings; supplied=0.0, prefer_parallel=true)
     # A zero-area face cannot set the working scale of the other faces.
     # Keep its original index for the side map and hole checks in connect.
     # The largest coordinate is at least half the span of every face.
@@ -96,12 +96,15 @@ function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, set
         power = 0
     end
     mesh, connection, across = connect(points, triangles, 4sqrt(3) * eps(largest_coordinate(coordinates)),
-                                       ALLOWANCE * settings.steepest_turn, used; supplied, valid_faces)
+                                       ALLOWANCE * settings.steepest_turn, used; supplied, valid_faces, prefer_parallel)
     n = length(mesh.edges)
     inner = [e for e in 1:n if is_inner(mesh, e)]
     sensitivities = [is_inner(mesh, e) ? sensitivity(mesh, e) : 0.0 for e in 1:n]
     # The positions are known up to the rounding of the numbers and up to the distance of joined copies.
-    resolution = max(supplied,rounding_error(coordinates))
+    # A caller that already measured the precision before changing the
+    # frame supplies it in these units. Testing the shifted coordinates
+    # for Float32 a second time makes that estimate depend on rotation.
+    resolution = supplied > 0 ? supplied : rounding_error(coordinates)
     rounding = max(resolution, maximum(norm(x - points[v]) for (x, v) in zip(points, connection.vertex)))
     roundoff = rounding .* sensitivities .+ 1e-9
     flat = BitVector([is_inner(mesh, e) && abs(mesh.turns[e]) <= roundoff[e] for e in 1:n])

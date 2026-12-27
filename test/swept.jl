@@ -250,3 +250,60 @@ end
         end
     end
 end
+
+@testset "Rounding after changes of frame" begin
+    rng = Xoshiro(6129)
+    for δ in (0.,.023,-.025)
+        b = sheet((x,y) -> .11x^2+.05y^2+δ*abs(x), [-1.,0.,1.],(8,8),16)
+        X = [Point(Float32.(p)) for p in b.points]
+        U = random_rotation(rng)
+        Y = [U*p for p in X]
+        # All local coordinates in the first frame fit a Float32.
+        # After rotation this indication of prior precision is lost.
+        a = MeshAnalysis(X,b.triangles)
+        c = MeshAnalysis(Y,b.triangles)
+        center = sum(X)/length(X)
+        expected = 2sqrt(3)*eps(Float32)*maximum(p->norm(p-center),X)
+        for g in (only(a.groups),only(c.groups))
+            @test ldexp(g.profile.base.resolution,-g.power) ≈ expected
+        end
+        for w in (.03,1.,3.)
+            s,t = decide(a,w),decide(c,w)
+            @test s.edges == t.edges
+            @test s.ray == t.ray
+            @test s.decision == t.decision
+            @test s.reason == t.reason
+        end
+    end
+end
+
+@testset "Facing rims on circular bands with unequal mesh counts" begin
+    rng = Xoshiro(5322)
+    for (m,n,k,seed) in ((17,6,2,798821),(15,22,4,650914)), mode in (:join,:step,:cone,:gap,:close)
+        dice = Dice(seed)
+        band(j,a,b) = revolved([(line(a,b),k)],j;irregular=dice)
+        dz = mode===:gap ? .001 : mode===:close ? 1e-12 : 0.
+        r = mode===:step ? 1.02 : 1.
+        a = band(m,(1.,0.),(1.,1.))
+        b = band(n,(r,1. + dz),(mode===:cone ? .95 : r,2. + dz))
+        X,F = together(a,b)
+        U = random_rotation(rng)
+        for (Y,T) in ((X,F),([U*p .+ 1. for p in X],reverse(reverse.(F))))
+            A = MeshAnalysis(Y,T)
+            for w in (.02,2.)
+                s = decide(A,w)
+                at(levels) = findall(e -> X[e[1]][3]==X[e[2]][3] &&
+                                     X[e[1]][3] in levels, s.edges)
+                ends = at((0.,2. + dz))
+                rim = at((1.,1. + dz))
+                @test length(ends)==length(rim)==m+n
+                @test all(s.ray[ends])
+                @test all(==(mode!==:join),s.ray[rim])
+                if mode===:join
+                    @test all(==(:undecided),s.decision[rim])
+                    @test all(==(:joint),s.reason[rim])
+                end
+            end
+        end
+    end
+end

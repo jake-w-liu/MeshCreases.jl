@@ -32,7 +32,9 @@ end
 
 function Evidence(points, triangles; settings::Settings=Settings())
     check_settings(settings)
-    return collect_evidence(check_mesh(points, triangles)..., settings)
+    # The original method keeps the first partner at a tied gap.
+    # MeshAnalysis uses the direction of both borders to break the tie.
+    return collect_evidence(check_mesh(points, triangles)..., settings; prefer_parallel=false)
 end
 
 "Points and triangles in the form that the program uses, or an error that says what is wrong."
