@@ -140,8 +140,14 @@ function MeshAnalysis(points, triangles; settings=Settings())
         # information. Infer the unit of the last printed digit on
         # the actual inputs and carry its length into this frame.
         source = view(X,original)
+        # Subtracting even an exactly stored origin from single-precision
+        # coordinates can give a difference with more than 24 bits. Keep
+        # the input radius, bounded in local units for remote assemblies.
         unit = printed_unit(source,largest_coordinate(source))
         supplied = sqrt(3)*ldexp(unit,power)
+        if iszero(unit) && in_single_precision(source)
+            supplied = min(ldexp(rounding_error(source),power), 1e-6*largest_coordinate(Y))
+        end
         profile = ProfileEvidence(collect_evidence(Y,faces,settings;supplied))
         b = profile.base
         # Preserve every input side even when stitching created a many-to-one

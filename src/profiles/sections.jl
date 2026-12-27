@@ -84,8 +84,8 @@ end
 # A full elliptical section is a simpler alternative when all side
 # vertices lie on a single ellipse. Unlike a general conic this excludes
 # pairs of intersecting lines and open or unbounded curves.
-function ellipse(P, t, tol)
-    distinct(P, tol, 6) || return false
+function ellipse_model(P, t, tol)
+    distinct(P, tol, 6) || return nothing
     o = sum(P)/length(P)
     v = argmax(q -> norm(q-o), P)-o
     u = normalize(v)
@@ -99,18 +99,20 @@ function ellipse(P, t, tol)
         A[i, :] .= (a*a, rt*a*b, b*b, rt*a, rt*b, 1.0)
     end
     F = svd!(A)
-    F.S[6] <= 2v0*F.S[1] && F.S[5] > 100v0*F.S[1] || return false
+    F.S[6] <= 2v0*F.S[1] && F.S[5] > 100v0*F.S[1] || return nothing
     a, b, c, d, e, f = F.Vt[6, :]
     B = @SMatrix [a b/rt; b/rt c]
-    det(B) > max(1e-6, 100v0)*norm(B)^2 || return false
+    det(B) > max(1e-6, 100v0)*norm(B)^2 || return nothing
     l = XY(d/rt, e/rt)
     for x in P
         y = XY(dot(x-o, u)/r, dot(x-o, w)/r)
         v = B*y+l
-        norm(v) > sqrt(v0) && abs(dot(y, v+l)+f) <= 2v0*norm(v) || return false
+        norm(v) > sqrt(v0) && abs(dot(y, v+l)+f) <= 2v0*norm(v) || return nothing
     end
-    return true
+    return (;o,u,w,r,B,l)
 end
+
+ellipse(P,t,tol) = !isnothing(ellipse_model(P,t,tol))
 
 # The walls are the connected components after cutting the mesh along
 # all cap-to-cap generators. Every component must span two generators.

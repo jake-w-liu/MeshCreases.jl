@@ -82,7 +82,30 @@ end
 function profile_tangent(P, normal, tol, limit)
     length(P) >= 3 || return zero(Vec3)
     if length(P) >= 5
-        return first(SurfaceModels.enddirection(P,normal,tol,limit))
+        direction,support = SurfaceModels.enddirection(P,normal,tol,limit)
+        support > 0 && return direction
+        length(P) >= 7 || return zero(Vec3)
+        # An extended elliptical lip can meet a circular or conical
+        # wall. Require an overdetermined ellipse and a consistent
+        # direction of traversal throughout the observed arc.
+        ellipse = SurfaceModels.ellipse_model(P,normal,tol)
+        isnothing(ellipse) && return zero(Vec3)
+        o,u,w,r,B,l = ellipse
+        start = zero(Vec3)
+        orientation = 0.0
+        for i in eachindex(P)
+            x = P[i]-o
+            g = B*Vec2(dot(x,u)/r,dot(x,w)/r)+l
+            tangent = normalize(g[2]*u-g[1]*w)
+            if i == 1
+                orientation = sign(dot(tangent,P[2]-P[1]))
+                start = orientation*tangent
+            end
+            tangent *= orientation
+            i == 1 || dot(tangent,P[i]-P[i-1]) > 0 || return zero(Vec3)
+            i == length(P) || dot(tangent,P[i+1]-P[i]) > 0 || return zero(Vec3)
+        end
+        return start
     end
     fit = SurfaceModels.primitive(P[1:3],normal,tol)
     if fit.kind == 1
@@ -109,7 +132,7 @@ function profile_angles!(turn, E, ids, axis, center, tol, radial)
     angles = fill(NaN,n)
     for (i,k) in enumerate(order)
         function samples(sign)
-            return [P[order[mod1(j,n)]] for j in i:sign:(i+4sign) if closed || 1<=j<=n]
+            return [P[order[mod1(j,n)]] for j in i:sign:(i+min(n-1,6)*sign) if closed || 1<=j<=n]
         end
         left,right = samples(-1),samples(1)
         a = profile_tangent(left,normal,tol,E.settings.steepest_turn)
@@ -142,7 +165,7 @@ function profile_turns(E,normals)
     ids = findall(mask)
     X = m.points
     center = sum(i -> X[i],ids)/length(ids)
-    tol = max(4E.resolution, 1e-9*E.size)
+    tol = max(4E.resolution, sqrt(eps())*E.size)
     # For a translation each facet contains the axis direction. For a
     # revolution the second moments in its perpendicular plane agree.
     N = sum(n -> n*n',normals)/length(normals)
