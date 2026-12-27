@@ -81,6 +81,17 @@
                 @test r.sides[2] == (0,0,0)
             end
         end
+        # Dropping the sliver can remove the only point at the origin.
+        # In the second case only the group crosses the power-of-two
+        # threshold, so the face is resolved in isolation.
+        for (x,h) in ((1.,2e-14), (2-1e-9,4e-14))
+            X = Point[(x,0,0),(x+1e-8,0,0),(x,1e-8,0),(0,0,0),(x,h,0)]
+            for f in ((1,4,5),(5,1,4),(4,5,1))
+                s = analyze_edges(X,[(1,2,3),f],1e-9)
+                @test s.decision[1:3] == fill(:crease,3)
+                @test s.reason[4:end] == fill(:errors,3)
+            end
+        end
         # Floating-point overflow in a box width must not make its
         # clearance infinite and join these widely separated triangles.
         a = floatmax()

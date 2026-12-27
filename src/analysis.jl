@@ -61,6 +61,12 @@ function local_frame(X)
     return Y, q - half
 end
 
+function resolved_in_frame(a,b,c)
+    area = norm(cross(b-a,c-a))
+    width = max(norm(a-b),norm(a-c),norm(b-c))
+    return area > 128eps()*width
+end
+
 function MeshAnalysis(points, triangles; settings=Settings())
     check_settings(settings)
     X, raw = check_mesh(points,triangles)
@@ -72,19 +78,23 @@ function MeshAnalysis(points, triangles; settings=Settings())
     groups = AnalysisGroup[]
     # A zero-area triangle can connect remote bodies by a stray vertex.
     # Keep all its reported sides without letting it set the physical scale.
-    # A group's scaled span is in [1,2). An altitude at or below
-    # 64 eps of the individual span cannot clear the 128 eps test.
+    # Near the resolution limit use the same ordering and frame as a
+    # one-face group. A face already unresolved there cannot set a scale.
     for (i,(a,b,c)) in enumerate(F)
         valid_faces[i] || continue
-        resolves_height(X[a],X[b],X[c],64eps()) && continue
+        resolves_height(X[a],X[b],X[c],256eps()) && continue
+        ordered = sort!([X[a],X[b],X[c]]; by=x -> Tuple(x .+ 0.0))
+        Y, _ = local_frame(ordered)
+        resolved_in_frame(Y...) && continue
         valid_faces[i] = false
         for e in panels.sides[i]
             reason[e] === :joint || (reason[e] = :errors)
         end
     end
     active = findall(valid_faces)
-    for group in face_groups(X,view(F,active))
-        indices = active[group]
+    pending = [active[group] for group in face_groups(X,view(F,active))]
+    while !isempty(pending)
+        indices = pop!(pending)
         # Reproducible traversal independent of face order, winding and
         # the numbering of identical copies in an STL file.
         original = unique!(collect(v for i in indices for v in F[i]))
@@ -94,10 +104,8 @@ function MeshAnalysis(points, triangles; settings=Settings())
         faces = Triangle[]
         for i in indices
             t = Tuple(sort(SVector(map(v -> number[v],F[i]))))
-            a,b,c = Y[t[1]], Y[t[2]], Y[t[3]]
-            area = norm(cross(b-a,c-a))
-            width = max(norm(a-b),norm(a-c),norm(b-c))
-            if area <= 128eps()*width
+            if !resolved_in_frame(Y[t[1]],Y[t[2]],Y[t[3]])
+                valid_faces[i] = false
                 for e in panels.sides[i]
                     e == 0 || reason[e] === :joint || (reason[e] = :errors)
                 end
@@ -106,6 +114,16 @@ function MeshAnalysis(points, triangles; settings=Settings())
             push!(faces, t)
         end
         isempty(faces) && continue
+        if length(faces) < length(indices)
+            # A discarded face may be the sole bridge between components
+            # or contain the coordinate origin. Rebuild the smaller groups
+            # before comparing welded positions in their own local frames.
+            filter!(i -> valid_faces[i], indices)
+            for group in face_groups(Y,faces)
+                push!(pending, indices[group])
+            end
+            continue
+        end
         sort!(faces)
         unique!(faces)
         index(a,b) = get(edge, minmax(original[a],original[b]), 0)
