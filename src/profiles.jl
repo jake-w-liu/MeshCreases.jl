@@ -101,6 +101,7 @@ function decide(evidence::ProfileEvidence, wavelength::Real)
     local_result = decide(base, wave)
     prior = local_result.label .=== :crease
     n = length(prior)
+    wave = working_wave(base, wave)
     threshold = 16 * base.settings.tolerance * wave / (pi * base.size)
     lower, upper = threshold / ALLOWANCE, threshold * ALLOWANCE
 

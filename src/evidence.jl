@@ -28,6 +28,7 @@ struct Evidence
     sides_of_input::Vector{NTuple{3,Int}}   # edge of the input at each side of its triangles, 0 if there is none
     parts::Vector{NTuple{2,Int}}            # (edge of the input, edge of the mesh) for all parts of it
     settings::Settings
+    power::Int    # coordinates in this workspace are scaled by 2^power
 end
 
 used_points(e::Evidence) = used_points(e.mesh.points, e.connection.used)
@@ -63,6 +64,21 @@ end
 function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, settings::Settings)
     used = used_indices(points, triangles)
     coordinates = used_points(points, used)
+    # Areas, products of normals and least-squares moments can underflow
+    # even though every individual length is representable. Change units
+    # before the first subtraction. An unused vertex must neither determine
+    # the exponent nor overflow during the conversion.
+    magnitude = largest_coordinate(coordinates)
+    power = iszero(magnitude) ? 0 : -exponent(magnitude)
+    if abs(power) > 48
+        points = copy(points)
+        coordinates = used_points(points, used)
+        for i in eachindex(coordinates)
+            coordinates[i] = ldexp.(coordinates[i], power)
+        end
+    else
+        power = 0
+    end
     mesh, connection, across = connect(points, triangles, 4sqrt(3) * eps(largest_coordinate(coordinates)),
                                        ALLOWANCE * settings.steepest_turn, used)
     n = length(mesh.edges)
@@ -98,7 +114,7 @@ function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, set
     joints, joint_bends, partial_contact = turns_at_joints(walls, across, copy_radii(coordinates)[1])
     surface_points = mesh.points[sort!(unique(v for t in mesh.facets for v in t))]
     return Evidence(mesh, roundoff, flat, rows, hidden, distances, curvatures, likely_curvatures, walls.stops, excess, errors, joints, joint_bends, partial_contact,
-        enclosing_diameter(surface_points), connection, edges_of_input(triangles, mesh, connection)..., settings)
+        enclosing_diameter(surface_points), connection, edges_of_input(triangles, mesh, connection)..., settings, power)
 end
 
 """

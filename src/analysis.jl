@@ -1,0 +1,164 @@
+"""
+    MeshAnalysis(points, triangles; settings=Settings())
+
+Analyze an assembly once for reuse across wavelengths. Points are welded
+by exact stored position for reporting. Separate distant components before
+estimating any physical length, and use a local coordinate system in each
+group. Triangles with unresolved area remain in the side map. Their
+physical edges receive no mark. See [`analyze_edges`](@ref).
+"""
+struct MeshAnalysis
+    panels::FacetEdges
+    reason::Vector{Symbol}
+    groups::Vector{AnalysisGroup}
+end
+
+struct EdgeAnalysis
+    edges::Vector{NTuple{2,Int}}
+    kind::Vector{Symbol}
+    turn::Vector{Float64}
+    decision::Vector{Symbol}
+    ray::BitVector
+    reason::Vector{Symbol}
+    sides::Vector{NTuple{3,Int}}
+    vertex::Vector{Int}
+end
+decisions(x::EdgeAnalysis) = copy(x.decision)
+function Base.show(io::IO, s::EdgeAnalysis)
+    print(io, "EdgeAnalysis with ", length(s.edges), " sides, ",
+          count(==(:undecided), s.decision), " undecided and ", count(s.ray), " selected for rays")
+end
+
+function face_groups(X, F)
+    parent = collect(eachindex(X))
+    for (a,b,c) in F
+        unite!(parent,a,b)
+        unite!(parent,a,c)
+    end
+    # Keep nearby loose facets together for gaps, contacts and T junctions.
+    if any(t -> find_root(parent,t[1]) != find_root(parent,F[1][1]), F)
+        box_pairs(X,F,1/16) do i,j
+            unite!(parent,F[i][1],F[j][1])
+        end
+    end
+    groups = Dict{Int,Vector{Int}}()
+    for i in eachindex(F)
+        push!(get!(Vector{Int},groups,find_root(parent,F[i][1])),i)
+    end
+    return values(groups)
+end
+
+# Translate after power-of-two rescaling to avoid overflow between
+# opposite endpoints. Bring each group to a diameter of order one.
+function local_frame(X)
+    a = largest_coordinate(X)
+    p = iszero(a) ? 0 : -exponent(a)
+    Y = [ldexp.(x,p) for x in X]
+    origin = reduce((u,v) -> min.(u,v), Y)
+    radius = maximum(x -> maximum(x-origin),Y)
+    q = iszero(radius) ? 0 : -exponent(radius)
+    for i in eachindex(Y)
+        Y[i] = ldexp.(Y[i]-origin,q)
+    end
+    return Y, p+q
+end
+
+function MeshAnalysis(points, triangles; settings=Settings())
+    check_settings(settings)
+    X, raw = check_mesh(points,triangles)
+    panels = panel_incidence(X,raw)
+    F = [map(v -> panels.vertex[v], t) for t in raw]
+    edge = Dict(e=>i for (i,e) in enumerate(panels.edges))
+    reason = [k in (:crease,:seam,:boundary) ? :none : :joint for k in panels.kind]
+    groups = AnalysisGroup[]
+    for indices in face_groups(X,F)
+        # Reproducible traversal independent of face order, winding and
+        # the numbering of identical copies in an STL file.
+        original = unique!(collect(v for i in indices for v in F[i]))
+        sort!(original; by=v -> Tuple(X[v] .+ 0.0))
+        number = Dict(v=>i for (i,v) in enumerate(original))
+        Y, power = local_frame(X[original])
+        faces = Triangle[]
+        for i in indices
+            t = Tuple(sort(SVector(map(v -> number[v],F[i]))))
+            a,b,c = Y[t[1]], Y[t[2]], Y[t[3]]
+            area = norm(cross(b-a,c-a))
+            width = max(norm(a-b),norm(a-c),norm(b-c))
+            if area <= 128eps()*width
+                for e in panels.sides[i]
+                    e == 0 || reason[e] === :joint || (reason[e] = :errors)
+                end
+                continue
+            end
+            push!(faces, t)
+        end
+        isempty(faces) && continue
+        sort!(faces)
+        unique!(faces)
+        index(a,b) = get(edge, minmax(original[a],original[b]), 0)
+        contact = contact_faces(Y, faces, 128eps())
+        for i in eachindex(faces)
+            t = faces[i]
+            contact[i] || continue
+            for k in 1:3
+                reason[index(t[k],t[next_side(k)])] = :joint
+            end
+        end
+        profile = ProfileEvidence(Y,faces; settings)
+        b = profile.base
+        # Preserve every input side even when stitching created a many-to-one
+        # correspondence. Conflicting incidences must not inherit a mark.
+        mapping = Tuple{Int,Int}[]
+        for (j,t) in enumerate(faces), k in 1:3
+            a,c = t[k],t[next_side(k)]
+            i = index(a,c)
+            e = b.sides_of_input[j][k]
+            if iszero(e)
+                reason[i] = :errors
+                continue
+            end
+            if minmax(b.edges[e]...) != minmax(a,c) || Y[a] != b.mesh.points[a] || Y[c] != b.mesh.points[c]
+                reason[i] = :joint
+            end
+            push!(mapping,(i,e))
+        end
+        unique!(mapping)
+        push!(groups, AnalysisGroup(profile,power,mapping))
+    end
+    return MeshAnalysis(panels,reason,groups)
+end
+
+"""
+    analyze_edges(points, triangles, wavelength; settings=Settings()) -> EdgeAnalysis
+    decide(analysis::MeshAnalysis, wavelength) -> EdgeAnalysis
+
+Return the exact local panel classification `kind`, the inferred wall
+`decision` (:crease, :seam or :undecided), the reason for abstention and
+a Boolean `ray` guess on every nonzero geometric side. The physical
+decision and the ray guess are model estimates. See [`facet_edges`](@ref)
+for the incidence conventions and the original vertex and side maps.
+"""
+function analyze_edges(points, triangles, wavelength::Real; settings=Settings())
+    w = check_wavelength(wavelength)
+    return decide(MeshAnalysis(points,triangles;settings),w)
+end
+
+function decide(analysis::MeshAnalysis, wavelength::Real)
+    w = check_wavelength(wavelength)
+    p = analysis.panels
+    n = length(p.edges)
+    decision = fill(:undecided,n)
+    reason = copy(analysis.reason)
+    ray = BitVector(k in (:boundary,:crease,:junction) for k in p.kind)
+    for group in analysis.groups
+        wave = clamp(ldexp(w,group.power),0x1p-970,0x1p970)
+        s = wall_choices(group,wave)
+        for (i,e) in group.mapping
+            ray[i] = s.ray[e]
+            reason[i] === :none || continue
+            decision[i] = s.decision[e]
+            reason[i] = s.reason[e]
+        end
+    end
+    return EdgeAnalysis(copy(p.edges),copy(p.kind),copy(p.turn),decision,ray,reason,copy(p.sides),copy(p.vertex))
+end

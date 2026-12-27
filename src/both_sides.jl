@@ -63,9 +63,10 @@ struct Fit
     corners::Vector{NTuple{3,Vec2}}
     left_out::Vector{Bool}
     weights::Vector{Float64}
+    trust::Vector{Float64}
     equations::Vector{NamedTuple{(:turn,:size),Tuple{Float64,Float64}}}
 end
-Fit() = Fit(Quadratic[], Float64[], Link[], NTuple{3,Vec2}[], Bool[], Float64[], NamedTuple{(:turn,:size),Tuple{Float64,Float64}}[])
+Fit() = Fit(Quadratic[], Float64[], Link[], NTuple{3,Vec2}[], Bool[], Float64[], Float64[], NamedTuple{(:turn,:size),Tuple{Float64,Float64}}[])
 
 "Writes the equations of all edges that the search has found."
 function set_up!(fit::Fit, patch::Patch, mesh::Surface)
@@ -141,7 +142,7 @@ end
 "The view with `K` unknowns, or nothing if the edges nearby do not determine them."
 function one_view(::Val{K}, fit::Fit, n, used, wanted, size, turn, unit, ta, tb, scale) where {K}
     used >= 2K || return nothing
-    wall = fit_wall(Val(K), n, fit.rows, fit.weights, fit.equations, wanted, turn)
+    wall = fit_wall(Val(K), n, fit.rows, fit.weights, fit.equations, wanted, turn, fit.trust)
     wall === nothing && return nothing
     wall.gain <= 4size || K == 3 || return nothing
     distances = map(t -> unit * distance_from_wall(wall.x, t, scale), (ta, tb))
@@ -150,11 +151,11 @@ function one_view(::Val{K}, fit::Fit, n, used, wanted, size, turn, unit, ta, tb,
 end
 
 "Least squares that set outliers aside: least absolute deviations by repeated weighting."
-function fit_wall(::Val{K}, n, rows, weights, neighbors, wanted_row, turn) where {K}
+function fit_wall(::Val{K}, n, rows, weights, neighbors, wanted_row, turn, buffer=Float64[]) where {K}
     first_K = SOneTo(K)
     wanted = wanted_row[first_K]
     size(j) = neighbors[j].size
-    trust = ones(n)
+    trust = fill!(resize!(buffer,n),1.0)
     largest = maximum(j -> weights[j] > 0 ? abs(neighbors[j].turn) / size(j) : 0.0, 1:n)
     function normal_equations()
         G = zero(SMatrix{K,K,Float64,K * K})

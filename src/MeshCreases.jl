@@ -11,6 +11,8 @@ using LinearAlgebra
 using StaticArrays
 
 export select_edges, Evidence, decide, decisions, CreaseSelection, Settings
+export analyze_edges, MeshAnalysis, EdgeAnalysis
+export facet_edges, FacetEdges
 export profile_edges, ProfileEvidence, ProfileSelection
 
 include("settings.jl")
@@ -24,6 +26,11 @@ include("simplest_body.jl") # the creases of the simplest body
 include("touching.jl")      # walls that touch an edge
 include("decision.jl")      # the labels for one wavelength
 include("input.jl")         # points and triangles in the usual forms
+include("facets.jl")        # local incidence and exact coplanarity
+include("intersections.jl") # component boxes and contact search
 include("profiles.jl")      # optional wall profiles and the separate ray mask
+include("tangents.jl")
+include("walls.jl")
+include("analysis.jl")
 
 end

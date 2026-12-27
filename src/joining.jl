@@ -217,12 +217,20 @@ function hanging_vertices(points, open_sides, radius)
         d = (points[b] - points[a]) / l
         lo = cell_of(min.(points[a], points[b]) .- radius, size)
         hi = cell_of(max.(points[a], points[b]) .+ radius, size)
-        prod(hi .- lo .+ 1) <= 100_000 || continue                  # a side much longer than all others stays open
         hits = Tuple{Float64,Int}[]
-        for i in lo[1]:hi[1], j in lo[2]:hi[2], k in lo[3]:hi[3], v in get(cells, (i, j, k), ())
+        function inspect(v)
             t = dot(points[v] - points[a], d)
-            v != a && v != b && radius < t < l - radius || continue
+            v != a && v != b && radius < t < l - radius || return
             norm(points[v] - points[a] - t * d) <= radius && push!(hits, (t, v))
+        end
+        # Check the sparse list if the box of a long diagonal spans
+        # many empty cells. Integer products of cell counts can overflow.
+        if prod(Float64.(hi .- lo .+ 1)) > length(linked)
+            foreach(inspect, keys(linked))
+        else
+            for i in lo[1]:hi[1], j in lo[2]:hi[2], k in lo[3]:hi[3]
+                foreach(inspect, get(cells, (i, j, k), ()))
+            end
         end
         sort!(hits)
         places = [0.0; first.(hits); l]
@@ -346,12 +354,16 @@ function find_gaps(points, facets, open_sides, vertex, steepest)
     lengths = sort!([side_length(c) for c in open_sides])
     size = lengths[(length(lengths)+1)÷2]
     cells = Dict{NTuple{3,Int},Vector{Int}}()
+    large = Int[]
     for c in open_sides
         p, q, _ = corners[c]
         reach = max(facet_size[c], arc_height[c])
         lo = cell_of(min.(p, q) .- reach, size)
         hi = cell_of(max.(p, q) .+ reach, size)
-        prod(hi .- lo .+ 1) <= 10_000 || (hi = lo)
+        if prod(Float64.(hi .- lo .+ 1)) > 10_000
+            push!(large, c)
+            continue
+        end
         for i in lo[1]:hi[1], j in lo[2]:hi[2], k in lo[3]:hi[3]
             push!(get!(Vector{Int}, cells, (i, j, k)), c)
         end
@@ -374,6 +386,13 @@ function find_gaps(points, facets, open_sides, vertex, steepest)
         -dot(u, v) > cos(steepest) || return Inf
         size = min(facet_size[c], facet_size[d]) * (1 + TIE)
         gaps = map(z -> across(a + (z - s) / (e - s) * (b - a) - (p + z * t), t), (lo, hi))         # from c to d
+        # Two borders can be the opposite ends of the same short sheet.
+        # The inwards directions then point at each other through rows
+        # of material. Sag of a coarse border in its own plane cannot
+        # justify counting this width as an open slit.
+        if all(gap -> min(dot(gap,u), -dot(gap,v)) > max(size,0.99norm(gap)), gaps)
+            return Inf
+        end
         slack = SMALL_PART * size + max(arc_height[c], arc_height[d])
         # Does the gap lead out of the facet, in a direction in which a smooth wall can go on?
         function ahead(gap, u)
@@ -382,15 +401,21 @@ function find_gaps(points, facets, open_sides, vertex, steepest)
         end
         return all(gap -> norm(gap) <= slack || ahead(gap, u) && ahead(-gap, v), gaps) ? maximum(norm, gaps) : Inf
     end
-    for group in values(cells), i in eachindex(group), j in i+1:length(group)
-        c, d = group[i], group[j]
-        facet_of(c) == facet_of(d) && continue
+    function compare_gap(c, d)
+        facet_of(c) == facet_of(d) && return
         gap = min(beside(c, d), beside(d, c))
         for (x, y) in ((c, d), (d, c))
             if gap < (1 - TIE) * get(width, x, Inf)
                 found[x], width[x] = y, gap
             end
         end
+    end
+    for group in values(cells), i in eachindex(group), j in i+1:length(group)
+        compare_gap(group[i], group[j])
+    end
+    # A large side can meet a short one anywhere along its length.
+    for c in large, d in open_sides
+        compare_gap(c, d)
     end
     return found
 end

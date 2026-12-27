@@ -57,6 +57,12 @@ function Base.show(io::IO, s::CreaseSelection)
         "$(count(s.proven)) marked (proven flag)")
 end
 
+# Conversion can overflow for extreme ratios even with finite input.
+# The limits keep products and divisions by the normalized size finite.
+function working_wave(e::Evidence, w::Float64)
+    return e.power == 0 ? w : clamp(ldexp(w, e.power), 0x1p-970, 0x1p970)
+end
+
 """
     decide(evidence, wavelength) -> CreaseSelection
 
@@ -64,7 +70,7 @@ Labels for one wavelength from the [`Evidence`](@ref) of a mesh. The wavelength 
 points.
 """
 function decide(evidence::Evidence, wavelength::Real)
-    wave = check_wavelength(wavelength)
+    wave = working_wave(evidence, check_wavelength(wavelength))
     mesh, settings = evidence.mesh, evidence.settings
     # Two surfaces that are nearer to each other than this are one body for the wave.
     tolerance = settings.tolerance * wave
