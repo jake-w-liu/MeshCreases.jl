@@ -68,6 +68,15 @@ function resolved_in_frame(a,b,c)
     return area > 128eps()*width
 end
 
+# An axis with no variation carries no information about the precision
+# of distances. On a planar patch its offset can exceed every length
+# by orders of magnitude, even in a file with six significant digits.
+function printed_length_unit(source)
+    varying = ntuple(k -> any(x -> x[k] != first(source)[k], source), 3)
+    coordinates = (ifelse.(varying,x,0.0) for x in source)
+    return printed_unit(coordinates,largest_coordinate(coordinates))
+end
+
 function MeshAnalysis(points, triangles; settings=Settings())
     check_settings(settings)
     X, raw = check_mesh(points,triangles)
@@ -128,7 +137,16 @@ function MeshAnalysis(points, triangles; settings=Settings())
         sort!(faces)
         unique!(faces)
         index(a,b) = get(edge, minmax(original[a],original[b]), 0)
-        contact = contact_faces(Y, faces, 128eps())
+        source = view(X,original)
+        # Reuse the exact incidence test. Only at a junction or a side
+        # with discarded neighbors do we need to check individual pairs.
+        function same_side(a,b,c,d)
+            kind = panels.kind[index(a,b)]
+            kind === :overlap && return true
+            kind in (:junction,:degenerate) || return false
+            return panel_kind(source[a],source[b],source[c],source[d]) === :overlap
+        end
+        contact = contact_faces(Y, faces, 128eps(), same_side)
         for i in eachindex(faces)
             t = faces[i]
             contact[i] || continue
@@ -139,8 +157,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
         # A translation or a change of units erases decimal grid
         # information. Infer the unit of the last printed digit on
         # the actual inputs and carry its length into this frame.
-        source = view(X,original)
-        unit = printed_unit(source,largest_coordinate(source))
+        unit = printed_length_unit(source)
         supplied = sqrt(3)*ldexp(unit,power)
         profile = ProfileEvidence(collect_evidence(Y,faces,settings;supplied))
         b = profile.base
@@ -163,7 +180,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
         unique!(mapping)
         push!(groups, AnalysisGroup(profile,power,mapping))
     end
-    return MeshAnalysis(panels,reason,groups,flat_contacts(X,F,panels))
+    return MeshAnalysis(panels,reason,groups,flat_contacts(X,F,panels,valid_faces))
 end
 
 """
