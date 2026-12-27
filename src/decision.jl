@@ -24,7 +24,8 @@ The input may hold several copies of a vertex. The other fields say how they wer
 
 - `vertex`: for each vertex of the input the copy that stands for it in `edges`.
 - `sides`: for each triangle the numbers of its three edges, from corner 1 to 2, 2 to 3 and 3 to 1.
-  The number is 0 at a side that belongs to no edge. This happens only at triangles without area.
+  The number is 0 if no edge survives at this side. A triangle can have positive area and
+  still be too thin to resolve. A side it shares with a surviving triangle keeps its number.
 - `joined`: number of vertices that were joined to another copy.
 - `refused`: number of points that lie within the rounding error of one another, but could not be
   joined without a guess.

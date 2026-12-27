@@ -41,8 +41,14 @@ If several copies of a point were joined, these fields say how.
 | Field | Content |
 |---|---|
 | `vertex` | for each point of the input the copy that stands for it in `edges` |
-| `sides` | for each triangle the numbers of its three edges, or 0 at a side of a triangle without area |
+| `sides` | three edge numbers per triangle, with 0 for a side that has no surviving edge |
 | `joined`, `refused`, `gaps` | points that were joined, points that could not be joined without a guess, open edges with another one close beside them |
+
+A triangle with positive area can be too thin to resolve at the scale of
+the coordinates. A discarded triangle keeps the numbers of sides it shares
+with surviving triangles. If no triangle survives, `select_edges` and
+`profile_edges` raise an `ArgumentError`. Use `facet_edges` to examine
+the stored geometry even in that case.
 
 ## 4. What to do with the marks
 

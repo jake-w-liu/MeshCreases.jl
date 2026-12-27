@@ -69,7 +69,7 @@ function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, set
     # Thus 8√3 ulps of that coordinate are at least 2√3 eps of the span.
     valid_faces = [has_span(points[a],points[b],points[c]) &&
                    resolves_height(points[a],points[b],points[c],2sqrt(3)*eps()) for (a,b,c) in triangles]
-    any(valid_faces) || throw(ArgumentError("all triangles have the area zero"))
+    any(valid_faces) || throw(ArgumentError("no triangle has resolvable area"))
     used = used_indices(points, view(triangles, findall(valid_faces)))
     coordinates = used_points(points, used)
     # Areas, products of normals and least-squares moments can underflow

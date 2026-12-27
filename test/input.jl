@@ -50,6 +50,17 @@ end
     @test occursin("3 rows", message(() -> select_edges(zeros(4, 3), triangles, 1)))
     @test occursin("3 rows", message(() -> select_edges(points, ones(Int, 2, 3), 1)))
     @test occursin("area", message(() -> select_edges(points, [(1, 1, 2)], 1)))
+    # One sliver fails the local height test. The other passes it but
+    # falls below the resolution of the coordinates during joining.
+    for h in (2.0^-54, 2.0^-50)
+        X = [(0.,0.,0.), (1.,0.,0.), (.5,h,0.)]
+        @test facet_edges(X, [(1,2,3)]).kind == fill(:boundary,3)
+        for f in (select_edges, profile_edges)
+            @test message(() -> f(X, [(1,2,3)], .2)) == "no triangle has resolvable area"
+            s = f(vcat(X, [(0.,-1.,0.)]), [(2,1,4),(1,2,3)], .2)
+            @test s.sides[2] == (s.sides[1][1],0,0)
+        end
+    end
     for w in (0, -1, NaN, Inf)
         @test occursin("wavelength", message(() -> select_edges(points, triangles, w)))
         @test occursin("wavelength", message(() -> decide(Evidence(points, triangles), w)))

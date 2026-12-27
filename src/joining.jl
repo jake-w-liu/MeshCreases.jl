@@ -481,7 +481,7 @@ end
 used_points(points, indices) = isnothing(indices) ? points : view(points, indices)
 
 """
-Surface with paired sides and one orientation, without repeated facets, facets without area and open
+Surface with paired sides and one orientation, without repeated facets, unresolved facets and open
 slits. `rounding` is the rounding error of the coordinates, `steepest` the largest turn of a smooth
 wall at one edge. The third result holds the pairs of edges that lie on both sides of a gap.
 """
@@ -490,7 +490,7 @@ function connect(input_points, input_facets, rounding, steepest, used=used_indic
     points = copy(input_points)
     has_area(t) = norm(area_vector(points, t)) > 2rounding * longest_side(points, t)
     keep = [(isnothing(valid_faces) || valid_faces[i]) && has_area(t) for (i,t) in enumerate(input_facets)]
-    any(keep) || throw(ArgumentError("all triangles have the area zero"))
+    any(keep) || throw(ArgumentError("no triangle has resolvable area"))
     from = findall(keep)
     lost = input_facets[.!keep]
     facets = input_facets[from]
