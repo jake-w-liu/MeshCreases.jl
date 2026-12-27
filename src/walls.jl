@@ -53,6 +53,7 @@ struct AnalysisGroup
     angle::Vector{Float64}
     alternative::BitVector
     joint::BitVector
+    sections::Vector{Float64}
 end
 
 function AnalysisGroup(profile,power,mapping)
@@ -127,7 +128,7 @@ function AnalysisGroup(profile,power,mapping)
             end
         end
     end
-    return AnalysisGroup(profile,power,mapping,fit,angle,alternative,joint)
+    return AnalysisGroup(profile,power,mapping,fit,angle,alternative,joint,profile_turns(E,normals))
 end
 
 function wall_choices(group::AnalysisGroup,wave)
@@ -186,6 +187,15 @@ function wall_choices(group::AnalysisGroup,wave)
         elseif !candidate && E.creases[e] && !iszero(E.excess[e])
             evidence = false
             reason = :weak
+        end
+        theta = group.sections[e]
+        if isfinite(theta) && !a.elliptic[e] && fit !== :boundary
+            suggested = theta > weak
+            if suggested != candidate
+                candidate = suggested
+                reason = theta > 0 && !suggested ? :weak : :facets
+                evidence = false
+            end
         end
         # An isolated pair of narrow facets limits what the new
         # section fit can infer. A continuous unsupported ruling

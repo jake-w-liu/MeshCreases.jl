@@ -30,6 +30,7 @@ include("facets.jl")        # local incidence and exact coplanarity
 include("intersections.jl") # component boxes and contact search
 include("profiles.jl")      # optional wall profiles and the separate ray mask
 include("tangents.jl")
+include("sections.jl")
 include("walls.jl")
 include("analysis.jl")
 
