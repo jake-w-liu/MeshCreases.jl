@@ -401,7 +401,7 @@ function find_gaps(points, facets, open_sides, vertex, steepest)
         s, e = dot(a - p, t), dot(b - p, t)                         # both ends of d along c
         abs(e - s) > 1e-9l || return Inf
         lo, hi = max(0.0, min(s, e)), min(l, max(s, e))
-        hi - lo >= min(l, norm(b - a)) / 2 || return Inf
+        hi - lo >= (1 - TIE) * min(l, norm(b - a)) / 2 || return Inf
         u = normalize(inward[c])
         v = across(inward[d], t)
         norm(v) > 0 || return Inf

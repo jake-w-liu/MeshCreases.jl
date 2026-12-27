@@ -43,7 +43,17 @@ function separates(u, P, Q, ::Nothing)
     return min(a,b,c)>max(d,e,f) || min(d,e,f)>max(a,b,c)
 end
 
-function extra_contact(X,a,b)
+# A strict intersection reaches the relative interior of each face.
+# An axis perpendicular to both faces gives a point for each projection.
+# Except for this case the open projection intervals must overlap.
+function separates(u, P, Q, ::Val{:interior})
+    a,b,c = dot(u,P[1]),dot(u,P[2]),dot(u,P[3])
+    d,e,f = dot(u,Q[1]),dot(u,Q[2]),dot(u,Q[3])
+    a == b == c == d == e == f && return false
+    return min(a,b,c)>=max(d,e,f) || min(d,e,f)>=max(a,b,c)
+end
+
+function extra_contact(X,a,b; interior=false)
     shared = count(i -> i in b,a)
     shared == 3 && return true
     if shared == 2
@@ -54,6 +64,7 @@ function extra_contact(X,a,b)
     end
     p,q,r,s,t,u = integer_frame(X[a[1]],X[a[2]],X[a[3]],X[b[1]],X[b[2]],X[b[3]])
     P,Q = (p,q,r),(s,t,u)
+    interior && return possible_contact(P,Q,Val(:interior))
     shared == 0 && return possible_contact(P,Q,nothing)
     # Starting at the common vertex, an intersection beyond that
     # vertex must reach the opposite edge of at least one triangle.
@@ -81,6 +92,9 @@ surface. The result contains
 - `intersections`, pairs of input triangle numbers whose intersection
   extends beyond a shared vertex or whole shared side. This includes
   duplicates, hanging nodes and contacts between unconnected triangles.
+- `interior_intersections`, the subset of those pairs with a common
+  point strictly inside both triangles. This includes crossing sheets
+  and coplanar overlaps of positive area, including duplicates.
 
 Coordinates are compared after conversion to Float64, with equal vertices
 identified. Degenerate triangles are excluded from both the fan and pair
@@ -96,11 +110,39 @@ function mesh_issues(points, triangles)
     F = [map(v -> panels.vertex[v], f) for f in raw]
     split = disconnected_vertices(F,panels,valid)
     hits = Tuple{Int,Int}[]
+    interiors = Tuple{Int,Int}[]
     ids = findall(valid)
     box_pairs(X,view(F,ids),0.0) do i,j
         a,b = minmax(ids[i],ids[j])
-        extra_contact(X,F[a],F[b]) && push!(hits,(a,b))
+        extra_contact(X,F[a],F[b]) || return
+        push!(hits,(a,b))
+        extra_contact(X,F[a],F[b];interior=true) && push!(interiors,(a,b))
     end
     return (;panels, degenerate_faces=findall(!,valid), disconnected_vertices=split,
-            intersections=sort!(hits))
+            intersections=sort!(hits), interior_intersections=sort!(interiors))
+end
+
+# As in half_planes, the outer thousandth of a facet is a rim for
+# deciding which walls meet. Remove that fraction of each altitude by
+# shifting the supporting lines inward. The common denominator cancels.
+# mesh_issues still reports every contact, including points on the rim.
+function crosses_cores(X,a,b)
+    p,q,r,s,t,u = integer_frame(X[a[1]],X[a[2]],X[a[3]],X[b[1]],X[b[2]],X[b[3]])
+    core(T) = map(v -> 997v + sum(T),T)
+    return possible_contact(core((p,q,r)),core((s,t,u)),Val(:interior))
+end
+
+# Only inspect panels already implicated by the contact search.
+function crossed_vertices(X,F,contact)
+    crossed = falses(length(X))
+    ids = findall(contact)
+    box_pairs(X,view(F,ids),0.0) do i,j
+        a,b = F[ids[i]],F[ids[j]]
+        all(v -> crossed[v],a) && all(v -> crossed[v],b) && return
+        crosses_cores(X,a,b) || return
+        for v in (a...,b...)
+            crossed[v] = true
+        end
+    end
+    return crossed
 end

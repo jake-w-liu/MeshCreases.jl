@@ -51,6 +51,7 @@ h = mesh_issues(points, triangles)
 h.degenerate_faces                   # zero area, including collapsed triangles
 h.disconnected_vertices              # triangle fans meeting only at a point
 h.intersections                      # pairs of original face numbers
+h.interior_intersections             # pairs sharing a point inside both faces
 h.panels.edges[h.panels.kind .== :junction]
 ```
 

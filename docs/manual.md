@@ -242,7 +242,11 @@ For an unfamiliar mesh, `h = mesh_issues(points, triangles)` also checks
 pairs of triangles, including those with no vertices in common.
 `h.intersections` gives input triangle pairs whose intersection extends
 beyond a shared point or side. A point in the interior of a longer
-side counts as contact. `h.disconnected_vertices` identifies points
+side counts as contact. Use `h.interior_intersections` to isolate the
+pairs with a point strictly inside both faces. A duplicated triangle
+passes this test. A point or a side of one face resting on another
+does not. Even a small overlap from rounding counts.
+`h.disconnected_vertices` identifies points
 where two or more fans of triangles meet without a connecting side.
 `h.degenerate_faces` includes every zero-area triangle, even when all
 three corners coincide. The pair and fan checks exclude those faces.
@@ -273,6 +277,20 @@ away from edge midpoints. The method checks whole sides for incidence
 and uses the stitched geometry to evaluate the surrounding wall. Several
 reported sides can map to one stitched side. Count a physical ray only
 once.
+
+The assembly method allows for rounding at a joint. When checking
+whether two triangles cross, it moves each side inward by one
+thousandth of the corresponding altitude. If the interiors still
+intersect, the outer walls can be ambiguous. On input sides flagged
+as joints at a vertex of either triangle, the method uses the panel
+boundaries, folds and junctions for the ray guess. Their labels stay
+undecided. A verified flat continuation still suppresses an internal
+ray. A grazing intersection can fall inside the rounding allowance.
+A triangle tip resting on the midpoint of a side contributes a wall
+there only if the side's line also reaches the opposite edge of the
+triangle within the position tolerance. These rules do not repair a
+self-intersecting model. Check the exact pairs from `mesh_issues`
+before tracing a field.
 
 ```julia
 segments = ray_segments(a, wavelength)

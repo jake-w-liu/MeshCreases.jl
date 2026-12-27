@@ -12,6 +12,7 @@ struct MeshAnalysis
     reason::Vector{Symbol}
     groups::Vector{AnalysisGroup}
     flat_joints::Vector{Int}
+    crossed::BitVector
     points::Vector{Vec3}
 end
 
@@ -133,6 +134,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
     edge = Dict(e=>i for (i,e) in enumerate(panels.edges))
     reason = [k in (:crease,:seam,:boundary) ? :none : :joint for k in panels.kind]
     groups = AnalysisGroup[]
+    crossed = falses(length(X))
     # A zero-area triangle can connect remote bodies by a stray vertex.
     # Keep all its reported sides without letting it set the physical scale.
     # Near the resolution limit use the same ordering and frame as a
@@ -211,6 +213,12 @@ function MeshAnalysis(points, triangles; settings=Settings())
         end
         contact = isnothing(shell) ? contact_faces(Y,faces,128eps(),same_side) :
                                      contact_faces(b.mesh.points,shell,128eps())
+        if isnothing(shell) && any(contact)
+            bad = crossed_vertices(source,faces,contact)
+            for i in findall(bad)
+                crossed[original[i]] = true
+            end
+        end
         for i in eachindex(faces)
             t = faces[i]
             contact[i] || continue
@@ -237,7 +245,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
         unique!(mapping)
         push!(groups, AnalysisGroup(profile,power,mapping,original,ldexp(ulp,power)))
     end
-    return MeshAnalysis(panels,reason,groups,flat_contacts(X,F,panels,valid_faces),X)
+    return MeshAnalysis(panels,reason,groups,flat_contacts(X,F,panels,valid_faces),crossed,X)
 end
 
 """
@@ -270,6 +278,15 @@ function decide(analysis::MeshAnalysis, wavelength::Real)
         s = wall_choices(group,wave)
         for (i,e) in group.mapping
             ray[i] = s.ray[e]
+            if reason[i] === :joint
+                # An intersected fan has no reliable exterior ordering.
+                # Use the observed panel folds and exposed sides as
+                # guesses at these joints. No physical mark is implied.
+                u,v = p.edges[i]
+                if analysis.crossed[u] || analysis.crossed[v]
+                    ray[i] = p.kind[i] in (:boundary,:crease,:junction)
+                end
+            end
             reason[i] === :none || continue
             decision[i] = s.decision[e]
             reason[i] = s.reason[e]

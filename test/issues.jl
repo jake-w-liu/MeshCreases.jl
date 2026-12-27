@@ -73,3 +73,72 @@ end
     @test all(s.ray)
     @test Set(ray_segments(a,s.ray).edges) == Set(s.edges)
 end
+
+@testset "Distinguish crossings from boundary contact" begin
+    P = Point[(0,0,0),(4,0,0),(0,4,0)]
+    for (Q,inside) in (([(1,1,0),(1,2,0),(2,1,0)],true),
+                       ([(1,1,0),(2,2,1),(3,1,1)],false),
+                       ([(2,-1,0),(2,1,0),(2,1,1)],false),
+                       ([(2,-1,0),(2,1,0),(2,-1,-1)],false),
+                       ([(1,1,-1),(1,1,1),(2,1,0)],true))
+        X = vcat(P,Point.(Q))
+        @test MC.extra_contact(X,(1,2,3),(4,5,6))
+        @test MC.extra_contact(X,(1,2,3),(4,5,6);interior=true) == inside
+    end
+    # The first sheet crosses both neighbors. Reorienting these
+    # open panels cannot define a new exterior through the overlap.
+    X = Point[(2,-2,0),(0,1,0),(-2,2,0),(2,0,0),(1,0,0),(0,-2,0),
+              (-2,0,0),(-2,-2,0),(-1,0,0),(0,0,0)]
+    F = [(1,2,3),(4,5,6),(6,6,7),(4,4,7),(8,9,10)]
+    r = analyze_edges(X,F,1.)
+    @test length(mesh_issues(X,F).intersections)==2
+    @test all(r.ray[r.kind.===:boundary])
+    for q in (-1074,0,1020)
+        Y = [ldexp.(Point(x[2],-x[3],-x[1]),q) for x in X]
+        s = analyze_edges(Y,F,ldexp(1.,q))
+        @test s.decision == r.decision
+        @test s.ray == r.ray
+        @test s.reason == r.reason
+    end
+end
+
+@testset "The exact input check retains contacts within the rim allowance" begin
+    F = [(1,2,3),(4,5,6)]
+    for d in (1,2,3), q in (-1074,0,1010)
+        P = Point[(0,0,0),(1000,0,0),(0,1000,0),(0,d,0),(1000,d,0),(0,d-1000,0)]
+        X = [ldexp.(x,q) for x in P]
+        r = mesh_issues(X,F)
+        @test r.intersections == r.interior_intersections == [(1,2)]
+        @test MC.crosses_cores(X,F...) == (d>2)
+        @test all(==(d>2), MeshAnalysis(X,F).crossed)
+    end
+    X = Point[(0,0,0),(4,0,0),(0,4,0),(2,0,0),(1,-1,0),(3,-1,0)]
+    h = mesh_issues(X,[F;reverse(F[1])])
+    @test h.intersections == [(1,2),(1,3),(2,3)]
+    @test h.interior_intersections == [(1,3)]
+end
+
+@testset "A tip touching the midpoint leaves the side exposed" begin
+    X = Point[(-1,1,0),(1,1,0),(-2,2,0),(-1,0,0),(0,1,0),(2,0,0)]
+    F = [(1,2,3),(4,5,6)]
+    for e in (-1,1), s in (-1,1), k in 1:3
+        Y = [circshift(x .* Point(e,s,e*s),k) for x in X]
+        r = analyze_edges(Y,F,1.)
+        i = r.sides[1][1]
+        @test r.kind[i] == :boundary
+        @test r.decision[i] == :undecided && r.reason[i] == :joint
+        @test r.ray[i]
+        @test isempty(mesh_issues(Y,F).interior_intersections)
+    end
+end
+
+@testset "A half-side projection stays a gap after rotations" begin
+    X = Point[(1,0,0),(2,-1,0),(2,0,0),(1,-1,0),(0,2,0),(-2,0,0)]
+    for e in (-1,1), s in (-1,1), k in 1:3
+        Y = [circshift(x .* Point(e,s,e*s),k) for x in X]
+        for F in ([(1,2,3),(4,5,6)],[(2,1,3),(5,4,6)],[(1,2,3),(5,4,6)],[(2,1,3),(4,5,6)])
+            gaps = MC.find_gaps(Y, F, collect(1:6), collect(1:6), MC.ALLOWANCE*pi/3)
+            @test get(gaps,1,0) == 4
+        end
+    end
+end

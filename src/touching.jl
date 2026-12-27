@@ -73,6 +73,19 @@ function half_planes(mesh::Surface, e, facets, radius)
     for f in facets
         t = mesh.facets[f]
         c = map(i -> mesh.points[i] - middle, t)
+        # A tip at the midpoint can give a spurious wall in this
+        # section even if the facet touches the edge at just one point.
+        # A line entering the triangle at a corner must also meet its
+        # opposite side. Test this in the plane normal to the edge.
+        k = findfirst(x -> norm(x) <= 3radius, c)
+        if k !== nothing
+            project(x) = x - dot(x, axis) * axis
+            a = project(c[next_side(k)])
+            d = project(c[next_side(next_side(k))]) - a
+            h = dot(d,d)
+            tmin = iszero(h) ? 0.0 : clamp(-dot(a,d)/h,0.0,1.0)
+            norm(a + tmin*d) <= 3radius || continue
+        end
         n = normalize(cross(c[2] - c[1], c[3] - c[1]))
         along = map(x -> dot(x, axis), c)
         cuts = Vec3[]                                               # of the sides with the plane across the edge
