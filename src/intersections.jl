@@ -7,7 +7,9 @@ end
 function panel_box(X, f, gap)
     a, b, c = X[f[1]], X[f[2]], X[f[3]]
     lo, hi = min.(a,b,c), max.(a,b,c)
-    pad = iszero(gap) ? 0.0 : gap * maximum(hi-lo)
+    # The padded distance can be finite when the unscaled span overflows.
+    span = maximum(hi-lo)
+    pad = isfinite(span) ? gap * span : maximum(gap*hi - gap*lo)
     return PanelBox(lo .- pad, hi .+ pad)
 end
 overlaps(a::PanelBox, b::PanelBox) = all(a.lo .<= b.hi) && all(b.lo .<= a.hi)

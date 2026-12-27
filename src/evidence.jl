@@ -63,7 +63,14 @@ function look_at_both_sides!(walls::Walls, edges)
 end
 
 function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, settings::Settings; supplied=0.0)
-    used = used_indices(points, triangles)
+    # A zero-area face cannot set the working scale of the other faces.
+    # Keep its original index for the side map and hole checks in connect.
+    # The largest coordinate is at least half the span of every face.
+    # Thus 8√3 ulps of that coordinate are at least 2√3 eps of the span.
+    valid_faces = [has_span(points[a],points[b],points[c]) &&
+                   resolves_height(points[a],points[b],points[c],2sqrt(3)*eps()) for (a,b,c) in triangles]
+    any(valid_faces) || throw(ArgumentError("all triangles have the area zero"))
+    used = used_indices(points, view(triangles, findall(valid_faces)))
     coordinates = used_points(points, used)
     # Areas, products of normals and least-squares moments can underflow
     # even though every individual length is representable. Change units
@@ -71,7 +78,15 @@ function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, set
     # the exponent nor overflow during the conversion.
     magnitude = largest_coordinate(coordinates)
     power = iszero(magnitude) ? 0 : -exponent(magnitude)
-    if abs(power) > 48
+    extent = maximum(i -> maximum(x -> x[i], coordinates) - minimum(x -> x[i], coordinates), 1:3)
+    if 2sqrt(3) * 2.0^-23 * magnitude >= extent
+        # A nominal single-precision rounding radius can cover the whole
+        # object when a coordinate has a large common offset.
+        local_points, power = local_frame(coordinates)
+        points = copy(points)
+        coordinates = used_points(points, used)
+        copyto!(coordinates, local_points)
+    elseif abs(power) > 48
         points = copy(points)
         coordinates = used_points(points, used)
         for i in eachindex(coordinates)
@@ -81,7 +96,7 @@ function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, set
         power = 0
     end
     mesh, connection, across = connect(points, triangles, 4sqrt(3) * eps(largest_coordinate(coordinates)),
-                                       ALLOWANCE * settings.steepest_turn, used; supplied)
+                                       ALLOWANCE * settings.steepest_turn, used; supplied, valid_faces)
     n = length(mesh.edges)
     inner = [e for e in 1:n if is_inner(mesh, e)]
     sensitivities = [is_inner(mesh, e) ? sensitivity(mesh, e) : 0.0 for e in 1:n]

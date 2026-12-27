@@ -1,0 +1,92 @@
+@testset "Stable panel data across geometry scales" begin
+    @testset "Real matrix entries and index validation" begin
+        X = Any[0.0 1 0f0; 0//1 0 1; 0 0 0]
+        F = reshape(Any[1, UInt32(2), big(3)], 3, 1)
+        @test facet_edges(X,F).kind == fill(:boundary,3)
+        for f in (select_edges, profile_edges, analyze_edges)
+            s = f(X,F,1//4)
+            @test decisions(s) == fill(:crease,3)
+            @test s.sides == [(1,2,3)]
+            @test_throws ArgumentError f(X, [(1,2,typemax(UInt64))], 0.1)
+            @test_throws ArgumentError f(X, [(1,2,big(10)^100)], 0.1)
+            @test_throws ArgumentError f(X, [missing], 0.1)
+            @test_throws ArgumentError f([nothing], F, 0.1)
+        end
+        @test_throws ArgumentError facet_edges(X, reshape(Any[1,2,3.5],3,1))
+        X[2,1] = missing
+        @test_throws ArgumentError facet_edges(X,F)
+    end
+
+    @testset "Turn of a narrow fold" begin
+        for z in (nextfloat(0.), 1.23e-20, 1.23e-9, -1.23e-7, floatmax())
+            X = Point[(0,0,0),(1,0,0),(0,1,0),(.3,-1,z)]
+            for bits in (8, 256)
+                s = setprecision(BigFloat, bits) do
+                    facet_edges(X,[(1,2,3),(1,2,4)])
+                end
+                @test s.kind[1] === :crease
+                @test s.turn[1] ≈ atan(abs(z)) rtol=4eps()
+            end
+        end
+    end
+
+    @testset "An opposite corner is not a hanging vertex" begin
+        for h in (1e-6,1e-7,1e-12), f in ((1,2,3),(1,3,2),(3,1,2))
+            X = Point[(0,0,0),(1,0,0),(.5,h,0)]
+            m = Evidence(X,[f]).mesh
+            @test length(m.facets) == 1
+            @test all(>(0),only(m.heights))
+            @test all(isfinite,only(m.heights))
+            @test all(==(0) ∘ last, m.neighbors)
+            s = analyze_edges(X,[f],0.2)
+            @test s.decision == fill(:crease,3)
+            @test all(s.ray)
+        end
+        # Joining these two apexes would flatten both sides.
+        X = Point[(0,0,0),(1,0,0),(.5,1e-7,0),(.5,-1e-7,0)]
+        m = Evidence(X,[(1,2,3),(2,1,4)]).mesh
+        @test length(m.facets) == 2
+        @test length(m.edges) == 5
+        @test all(h -> all(>(0), h), m.heights)
+        # A real split remains possible. Both parts of the long side
+        # are paired, and their areas add to the original area.
+        X = Point[(0,0,0),(1,0,0),(0,1,0),(.5,0,0),(.5,-1,0)]
+        e = Evidence(X,[(1,2,3),(1,4,5),(4,2,5)])
+        side = e.sides_of_input[1][1]
+        parts = [i for (j,i) in e.parts if j == side]
+        @test length(parts) == 2
+        @test all(i -> MC.is_inner(e.mesh,i), parts)
+        @test sum(t -> norm(MC.area_vector(e.mesh.points,t)), e.mesh.facets) ≈ 2.0
+    end
+
+    @testset "Offsets and inactive facets" begin
+        for d in (nextfloat(0.), 1e-200, 1.0), z in (0., floatmax())
+            X = Point[(0,0,z),(d,0,z),(0,d,z)]
+            for f in (select_edges, profile_edges, analyze_edges)
+                @test decisions(f(X,[(1,2,3)],d)) == fill(:crease,3)
+            end
+        end
+        for large in (2.0^52, floatmax()), h in (0., 1.)
+            X = Point[(0,0,0),(1,0,0),(0,1,0),(large,0,0),(large,h,0)]
+            F = [(1,2,3),(1,4,5)]
+            s = analyze_edges(X,F,.2)
+            @test s.decision[1:3] == fill(:crease,3)
+            @test all(==(:undecided), s.decision[4:end])
+            @test length(s.sides) == 2
+            @test (s.sides[2][2] == 0) == iszero(h)
+            @test all(==(iszero(h) ? :degenerate : :boundary), s.kind[4:end])
+            for f in (select_edges, profile_edges)
+                r = f(X,F,.2)
+                @test decisions(r) == fill(:crease,3)
+                @test r.sides[2] == (0,0,0)
+            end
+        end
+        # Floating-point overflow in a box width must not make its
+        # clearance infinite and join these widely separated triangles.
+        a = floatmax()
+        X = Point[(-a,0,0),(a,0,0),(0,a/4,0),(0,0,a/2),(1,0,a/2),(0,1,a/2)]
+        b = MeshAnalysis(X,[(1,2,3),(4,5,6)])
+        @test length(b.groups) == 2
+        @test decisions(decide(b,.2)) == fill(:crease,6)
+    end
+end

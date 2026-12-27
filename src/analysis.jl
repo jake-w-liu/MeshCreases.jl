@@ -49,30 +49,43 @@ function face_groups(X, F)
     return values(groups)
 end
 
-# Translate after power-of-two rescaling to avoid overflow between
-# opposite endpoints. Bring each group to a diameter of order one.
+# Remove common offsets before changing units. Scaling the largest
+# coordinate first can underflow lengths in either other direction.
+# Opposite endpoints can overflow a subtraction. Halve only in that case.
 function local_frame(X)
-    a = largest_coordinate(X)
-    p = iszero(a) ? 0 : -exponent(a)
-    Y = [ldexp.(x,p) for x in X]
-    origin = reduce((u,v) -> min.(u,v), Y)
-    radius = maximum(x -> maximum(x-origin),Y)
+    lo = reduce((u,v) -> min.(u,v), X)
+    hi = reduce((u,v) -> max.(u,v), X)
+    half = !all(isfinite, hi-lo)
+    radius = maximum(half ? hi/2-lo/2 : hi-lo)
     q = iszero(radius) ? 0 : -exponent(radius)
-    for i in eachindex(Y)
-        Y[i] = ldexp.(Y[i]-origin,q)
-    end
-    return Y, p+q
+    Y = [ldexp.(half ? x/2-lo/2 : x-lo, q) for x in X]
+    return Y, q - half
 end
 
 function MeshAnalysis(points, triangles; settings=Settings())
     check_settings(settings)
     X, raw = check_mesh(points,triangles)
-    panels = panel_incidence(X,raw)
+    valid_faces = falses(length(raw))
+    panels = panel_incidence(X,raw,valid_faces)
     F = [map(v -> panels.vertex[v], t) for t in raw]
     edge = Dict(e=>i for (i,e) in enumerate(panels.edges))
     reason = [k in (:crease,:seam,:boundary) ? :none : :joint for k in panels.kind]
     groups = AnalysisGroup[]
-    for indices in face_groups(X,F)
+    # A zero-area triangle can connect remote bodies by a stray vertex.
+    # Keep all its reported sides without letting it set the physical scale.
+    # A group's scaled span is in [1,2). An altitude at or below
+    # 64 eps of the individual span cannot clear the 128 eps test.
+    for (i,(a,b,c)) in enumerate(F)
+        valid_faces[i] || continue
+        resolves_height(X[a],X[b],X[c],64eps()) && continue
+        valid_faces[i] = false
+        for e in panels.sides[i]
+            reason[e] === :joint || (reason[e] = :errors)
+        end
+    end
+    active = findall(valid_faces)
+    for group in face_groups(X,view(F,active))
+        indices = active[group]
         # Reproducible traversal independent of face order, winding and
         # the numbering of identical copies in an STL file.
         original = unique!(collect(v for i in indices for v in F[i]))
