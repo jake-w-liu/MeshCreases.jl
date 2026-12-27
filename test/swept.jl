@@ -201,3 +201,25 @@ end
     full = merge(short,Dict((2,3)=>[3]))
     @test MC.split_ray_overlaps(full,V) == full
 end
+
+# The cubic term changes the bend across the sheet. The slope still
+# jumps by exactly 2δ along u = 0 even when this line curves in space.
+@testset "Weak slope on a curved sheet" begin
+    rng = Xoshiro(1246)
+    for δ in (0., .025, -.025), warped in (false,true), irregular in (nothing,Dice(6784))
+        b = sheet((u,v) -> δ*abs(u) + .09*(u^2+.35u*v-.23v^2+.1u^3),
+                  [-1.,0.,1.], (12,12), 24; irregular)
+        iszero(δ) && push!(b.smooth,(1,2))
+        R = random_rotation(rng)
+        P = [R*Point(u+warped*.1v^2,v,z) for (u,v,z) in b.points]
+        a = MeshAnalysis(P,b.triangles)
+        truth = true_creases(b)
+        for w in (.07,3.)
+            s = decide(a,w)
+            expected = BitVector(truth[minmax(e...)] for e in s.edges)
+            @test s.ray == expected
+            @test all(i -> s.decision[i] == :undecided ||
+                           (s.decision[i] == :crease) == expected[i], eachindex(expected))
+        end
+    end
+end

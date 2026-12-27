@@ -302,6 +302,17 @@ corresponding decision stays undecided. For a weak fold the new method
 can retain a ray when independent estimates from the quadrics and the
 local turn balance agree on the jump.
 
+The assembly method also traces a weak ridge across a sequence of
+edges. Each edge needs its own slope estimate above noise. Two edges
+can continue one another when their signed jumps agree to within a
+quarter of the larger magnitude, the deviation from straight travel
+is below a third of the steepest allowed smooth turn and there is no
+branch. The method requires at least three consecutive edges. It
+checks the first row of neighboring facets for a competing bend when
+no independent slope fit is available. This test may retain a ray on
+an undecided side. It cannot establish a physical mark. An unresolved
+corner between mesh lines can still produce an extra ray.
+
 The physical labels are estimates. Two different walls can have the same
 samples, and a crease can run between sample lines. The method cannot
 recover that missing geometry. Inspect design information at critical

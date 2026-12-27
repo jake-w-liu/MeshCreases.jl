@@ -1,3 +1,69 @@
+# Repeating evidence of a weak slope on a chain of mesh edges.
+# A large chord turn may itself come from curvature. Here we compare
+# the residual jump, after the two adjacent wall fits. Each participating
+# side must have a measured jump of its own.
+function traced_ridges(E, fit, fitted, other, joint, q, a)
+    m = E.mesh
+    support = falses(length(m.edges))
+    ends = Dict{Int,Vector{Int}}()
+    for (e,(i,j)) in enumerate(m.edges)
+        is_inner(m,e) && E.creases[e] && !E.flat[e] && !joint[e] && !other[e] &&
+            !q.smooth[e] && !a.elliptic[e] && !isfinite(a.radial[e]) &&
+            fit[e] in (:panel,:possible,:jump,:unresolved) || continue
+        angle = abs(E.excess[e])
+        angle > max(SIMILAR*E.errors[e],E.settings.certain*E.roundoff[e]) || continue
+        for k in (i,j)
+            push!(get!(Vector{Int},ends,k), e)
+        end
+    end
+    isempty(ends) && return support
+    next = zeros(Int,2,length(m.edges))
+    function outward(e,i)
+        v,w = m.edges[e]
+        return normalize(m.points[v==i ? w : v]-m.points[i])
+    end
+    # An edge fixed in the first pass retains its raw turn in
+    # E.excess. When the neighboring chords bend differently the
+    # one-sided fits give a second comparison of the two jumps.
+    function corrected(e)
+        x = E.excess[e]
+        E.errors[e] == 0 && fit[e] === :possible || return x
+        return copysign(fitted[e],x)
+    end
+    consistent(x,y) = abs(x-y) <= max(abs(x),abs(y))/4
+    alignment = cos(E.settings.steepest_turn/3)
+    for (i,edges) in ends
+        # A branch gives no unique continuation of the ridge.
+        length(edges) == 2 || continue
+        e,f = edges
+        dot(outward(e,i),outward(f,i)) < -alignment || continue
+        consistent(E.excess[e],E.excess[f]) ||
+            consistent(corrected(e),corrected(f)) || continue
+        next[i==m.edges[e][1] ? 1 : 2,e] = f
+        next[i==m.edges[f][1] ? 1 : 2,f] = e
+    end
+    for e in eachindex(support)
+        f,g = next[1,e],next[2,e]
+        if f>0 && g>0
+            support[e] = support[f] = support[g] = true
+        end
+    end
+    # With no independent fit the first row can itself explain
+    # the jump. Withhold that vote after tracing the entire graph.
+    # Removing it earlier could turn a fork into a simple path.
+    for e in eachindex(support)
+        support[e] && fit[e] === :unresolved || continue
+        # At a concave transition the measured chord turn can be
+        # *smaller* than the repeated residual. Removing the local
+        # curvature exposes the corner instead of explaining it.
+        turn = abs(m.turns[e])
+        turn > ALLOWANCE*E.settings.steepest_turn && continue
+        abs(E.excess[e]) > ALLOWANCE*turn && continue
+        support[e] = all(r -> r.bound < abs(E.excess[e]), E.rows[e])
+    end
+    return support
+end
+
 # A row of triangles bounded by two rails can fit many different
 # cross sections. A sampled face interior, on the other hand, supports
 # a plane independently of the turn at its perimeter.
@@ -55,6 +121,7 @@ struct AnalysisGroup
     alternative::BitVector
     joint::BitVector
     sections::Vector{Float64}
+    traced::BitVector
 end
 
 function AnalysisGroup(profile,power,mapping,original,unit)
@@ -129,7 +196,9 @@ function AnalysisGroup(profile,power,mapping,original,unit)
             end
         end
     end
-    return AnalysisGroup(profile,power,mapping,original,fit,angle,alternative,joint,profile_turns(E,normals,unit))
+    sections = profile_turns(E,normals,unit)
+    traced = traced_ridges(E,fit,angle,alternative,joint,q,a)
+    return AnalysisGroup(profile,power,mapping,original,fit,angle,alternative,joint,sections,traced)
 end
 
 function wall_choices(group::AnalysisGroup,wave)
@@ -202,6 +271,30 @@ function wall_choices(group::AnalysisGroup,wave)
                 reason = :weak
                 evidence = false
             end
+        end
+        # A weak measured ridge may have been dropped because two
+        # candidate walls differ by less than the wavelength allowance.
+        # Retain a ray hypothesis only where the two independent fits
+        # agree on the turn, or both walls are locally straight.
+        if !candidate && !evidence && !group.alternative[e] && !s.ruling[i] &&
+           E.creases[e] && !E.flat[e] && !profile.quadrics.smooth[e] && !a.elliptic[e] &&
+           fit in (:panel,:jump,:possible,:unresolved)
+            angle = abs(E.excess[e])
+            measured = abs(E.mesh.turns[e])
+            support = if fit === :unresolved
+                E.errors[e] == 0 && abs(angle-measured) <= E.settings.straight*angle &&
+                    all(r -> r.behind < measured/SIMILAR && r.bound < E.settings.straight*angle,E.rows[e])
+            else
+                abs(angle-group.angle[e]) <= E.settings.straight*angle
+            end
+            if support && 0 < angle <= ALLOWANCE*weak && angle > E.settings.certain*E.errors[e]
+                candidate = true
+                reason = :weak
+            end
+        end
+        if !candidate && !evidence && group.traced[e] && !s.ruling[i]
+            candidate = true
+            reason = abs(E.excess[e]) <= ALLOWANCE*weak ? :weak : :hidden
         end
         theta = group.sections[e]
         if isfinite(theta) && !a.elliptic[e] && fit !== :boundary
