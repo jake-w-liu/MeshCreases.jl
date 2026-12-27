@@ -37,8 +37,12 @@ longest_side(points, t) = maximum(s -> norm(points[t[next_side(s)]] - points[t[s
     return sides[1] == e ? 1 : sides[2] == e ? 2 : 3
 end
 @inline height_over(mesh, facet, e) = mesh.heights[facet][side_of(mesh, facet, e)]
-@inline other_facet(mesh, e, facet) =
-    mesh.neighbors[e][1] == facet ? mesh.neighbors[e][2] : mesh.neighbors[e][1]
+@inline function other_facet(mesh, e, facet)
+    f,g=mesh.neighbors[e]
+    # A junction can have many incident facets but has no unique
+    # opposite one. Every approach must see the same sentinel.
+    return g<=0 || facet==f ? g : f
+end
 
 function Surface(points::Vector{Vec3}, facets::Vector{Triangle}, edges, neighbors, facet_edges)
     side_lengths = Vector{NTuple{3,Float64}}(undef, length(facets))

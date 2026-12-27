@@ -1,0 +1,362 @@
+# A triangulator may insert an extra vertex inside a side cell. The
+# two cap fans can then identify complete stations without assuming
+# that all vertices lie on their rims. Work only on closed components.
+function fan_stations(E)
+    m=E.mesh
+    length(m.facets)>=126 && all(h->h[2]>0,m.neighbors) || return nothing
+    X=m.points
+    adj=[Int[] for _ in X]
+    for (a,b) in m.edges
+        push!(adj[a],b)
+        push!(adj[b],a)
+    end
+    n=maximum(length,adj)
+    n>=9 || return nothing
+    hubs=findall(t->length(t)==n,adj)
+    length(hubs)==2 || return nothing
+    u,v=hubs
+    isempty(intersect(adj[u],adj[v])) && !(u in adj[v]) || return nothing
+    # Estimate the common normal of both fans. Allow measured
+    # departures from planarity only well below the band spacing.
+    mean(row)=sum(i->X[i],row)/length(row)
+    centers=mean.(adj[hubs])
+    cov(t,c)=sum(i->(X[i]-c)*(X[i]-c)',t)
+    vals,V=eigen(Symmetric(Matrix(cov(adj[u],centers[1])+cov(adj[v],centers[2]))))
+    vals[2]>1e-6*vals[3] || return nothing
+    axis=Vec3(V[:,1])
+    sigma=sqrt(max(0.,vals[1])/(2n))
+    sigma<=sqrt(eps(Float32))*E.size || return nothing
+    tol=max(4E.resolution,sigma,sqrt(eps())*E.size)
+    height(i)=dot(X[i],axis)
+    # Four neighbors do not distinguish the center of a cell
+    # from a corner of a band. Require two neighbors in the plane
+    # before accepting the station, then verify its single cycle.
+    on_ring(i)=count(j->!(j in hubs) && abs(height(i)-height(j))<=12tol,adj[i])==2
+    rows=[i for i in eachindex(X) if i!=u && i!=v && on_ring(i)]
+    r,left=divrem(length(rows),n)
+    left==0 && r>=7 || return nothing
+    sort!(rows;by=height)
+    rings=[rows[j-n+1:j] for j in n:n:length(rows)]
+    labels=zeros(Int,length(X))
+    for (k,ring) in enumerate(rings)
+        labels[ring].=k
+    end
+    z=[sum(height,row)/n for row in rings]
+    minimum(diff(z))>100tol || return nothing
+    all(i->abs(height(i)-z[labels[i]])<=6tol,rows) || return nothing
+    for i in hubs
+        k=labels[first(adj[i])]
+        k in (1,r) && all(j->labels[j]==k,adj[i]) && abs(height(i)-z[k])<=6tol || return nothing
+    end
+    for i in eachindex(adj)
+        (i in hubs || isempty(adj[i])) && continue
+        k=labels[i]
+        if k==0
+            length(adj[i])==4 || return nothing
+            a,b,c,d=sort(labels[adj[i]])
+            1<=a==b && c==d==b+1 && z[a]+tol<height(i)<z[c]-tol || return nothing
+        else
+            all(j->labels[j]==0 || abs(labels[j]-k)<=1,adj[i]) || return nothing
+            k==1 || any(j->labels[j]==k-1,adj[i]) || return nothing
+            k==r || any(j->labels[j]==k+1,adj[i]) || return nothing
+        end
+    end
+    edges=[NTuple{2,Int}[] for _ in rings]
+    for (a,b) in m.edges
+        k=labels[a]
+        k>0 && k==labels[b] && push!(edges[k],(a,b))
+    end
+    for k in 1:r
+        ring=SurfaceModels.simplecycle(edges[k])
+        length(ring)==n || return nothing
+        center=mean(ring)
+        area=sum(i->cross(X[ring[i]]-center,X[ring[mod1(i+1,n)]]-center),1:n)
+        dot(axis,area)<0 && reverse!(ring)
+        rings[k]=ring
+    end
+    return (;rings,labels,z,axis,adj,tol)
+end
+
+# The second divided difference of a piecewise quadratic with a
+# common curvature is constant except directly at its slope changes.
+# A change in one height can affect three consecutive differences.
+# Only use separated outliers to a majority curvature, and check the
+# entire fitted radius law against the input coordinates.
+function fan_jumps(z,radius,tol)
+    n=length(z)
+    s=(z.-z[1])/(z[end]-z[1])
+    ds=diff(s)
+    B=diff(diff(radius)./ds)./(s[3:end]-s[1:end-2])
+    bend=upper_median(copy(B))
+    dev=abs.(B.-bend).*ds[1:end-1].*ds[2:end]
+    at=findall(>(6tol),dev).+1
+    2length(at)<n-2 && length(at)<=8 || return nothing
+    isempty(at) || (first(at)>=3 && last(at)<=n-2 && all(>(1),diff(at))) || return nothing
+    # Reversing the stations only permutes the columns of the fit.
+    A=hcat((1 .- s).^2,2s.*(1 .- s),s.^2,abs.(s .- s[at]')/2)
+    cond(A)<1e4 || return nothing
+    c=A\radius
+    r=A*c
+    maximum(abs,r-radius)<=2tol && minimum(r)>100tol || return nothing
+    # On each interval the quadratic differs from its chord by
+    # -b*h*(width-h), where h is the offset from the left endpoint.
+    b=c[1]-2c[2]+c[3]
+    if b>0
+        for i in 1:n-1
+            slope=(r[i+1]-r[i])/ds[i]-b*ds[i]
+            h=clamp(-slope/(2b),0.,ds[i])
+            r[i]+h*(slope+b*h)>100tol || return nothing
+        end
+    end
+    return at
+end
+
+# A concentrated but smooth bend can admit a sparse approximation.
+# Compare it with a polynomial of equal dimension and with one regular
+# branch of a conic. These fits can veto a proposed corner, never add one.
+function smooth_competitor(s,radius,d,limit)
+    P=[binomial(d,j)*t^j*(1-t)^(d-j) for t in s,j in 0:d]
+    if cond(P)<1e5
+        c=P\radius
+        minimum(c)>0 && norm(P*c-radius)<=limit && return true
+    end
+    # Write the conic as (y - a - b*x)^2 = u + v*x + w*x^2.
+    x=2s .- 1
+    center=sum(radius)/length(s)
+    scale=maximum(abs,radius .- center)
+    scale>0 || return true
+    y=(radius .- center)/scale
+    A=hcat(ones(length(s)),x,x.^2,y,x.*y)
+    cond(A)<1e5 || return false
+    e,f,g,m,h=A\(y.^2)
+    a,b=m/2,h/2
+    u,v,w=e+a^2,f+2a*b,g+b^2
+    D(t)=u+t*(v+t*w)
+    values=(D(-1.),D(1.),D(iszero(w) ? 0. : clamp(-v/(2w),-1.,1.)))
+    low,high=extrema(values)
+    low>TIE*max(1,high) || return false
+    for sign in (-1.,1.)
+        bound=a-abs(b)+(sign>0 ? sqrt(low) : -sqrt(high))
+        center+scale*bound>0 || continue
+        norm(a .+ b.*x .+ sign.*sqrt.(max.(0.,D.(x))) .- y)*scale<=limit && return true
+    end
+    return false
+end
+
+# A varying curvature can mimic several changes of slope. Test the
+# simplest fit that predicts both the radii and the changes of secant
+# slope. Reserve three residual degrees of freedom. A sparse fit must
+# also beat the next set of stations by a resolved margin.
+function varying_bend(s,radius,tol,settings)
+    n=length(s)
+    9<=n<=min(48,settings.view_facets) || return nothing
+    d=min(6,n-4)
+    B=[binomial(d,j)*x^j*(1-x)^(d-j) for x in s,j in 0:d]
+    cond(B)<1e4 || return nothing
+    ds=diff(s)
+    delta(y)=diff(diff(y)./ds)
+    change=delta(radius)
+    floor=n*tol^2
+    ranks=rank_hinges(s,radius,B,floor)
+    isnothing(ranks) && return nothing
+    for k in 0:min(3,n-d-4)
+        at=Int[]
+        if k>0
+            gain=ranks.best[k]
+            gain>max(floor,TIE*ranks.base) || continue
+            gain-ranks.second[k]>max(floor,SIMILAR*(ranks.base-gain)) || continue
+            at=[ranks.target[k][j]+1 for j in 1:k]
+            all(>(1),diff(at)) || continue
+        end
+        A=hcat(B,abs.(s .- s[at]')/2)
+        cond(A)<1e4 || continue
+        c=A\radius
+        # Bound the radius between samples by the convex hull of
+        # the Bernstein coefficients and the worst hinge excursion.
+        bound=minimum(c[1:d+1])
+        for (j,i) in enumerate(at)
+            bound+=min(0.,c[d+1+j])*max(s[i],1-s[i])/2
+        end
+        bound>100tol || continue
+        err=A*c-radius
+        e=delta(err)
+        norm(e)<=settings.straight*norm(change) || continue
+        maximum(abs,e)<=settings.straight*maximum(abs,change) || continue
+        maximum(abs,err)<=max(2tol,settings.straight*minimum(ds)*minimum(radius)) || continue
+        k>0 && smooth_competitor(s,radius,d+k,max(sqrt(floor),2norm(err))) && return nothing
+        return at
+    end
+    return nothing
+end
+
+# Verify a common section shape, constant angular velocity and
+# quadratic drift. An off-center sample centroid moves with the
+# section, so include its rotated and scaled offset in the drift fit.
+function fan_corners!(mask,generators,E)
+    rows=fan_stations(E)
+    isnothing(rows) && return
+    rings,labels,z,axis,adj,tol=rows
+    m=E.mesh
+    n=length(first(rings))
+    origin(ring)=sum(i->m.points[i],ring)/n
+    centers=origin.(rings)
+    u=SurfaceModels.project(m.points[first(first(rings))]-centers[1],axis)
+    norm(u)>100tol || return
+    u=normalize(u)
+    v=cross(axis,u)
+    point(p)=complex(dot(p,u),dot(p,v))
+    P=[[point(m.points[i]-centers[k]) for i in ring] for (k,ring) in enumerate(rings)]
+    radius=[norm(U)/sqrt(n) for U in P]
+    minimum(radius)>100tol || return
+    jumps=fan_jumps(z,radius,tol)
+    phi=zeros(length(z))
+    shift=zeros(Int,length(z))
+    dirs=zeros(ComplexF64,length(m.points))
+    for k in 1:length(rings)-1
+        r,t=rings[k],rings[k+1]
+        U,V=P[k],P[k+1]
+        # Only actual edges can register the two sets of samples.
+        # Refuse multiple registrations even on a perfectly regular grid.
+        choice=0
+        candidates=filter(j->labels[j]==k+1,adj[r[1]])
+        1<=length(candidates)<=3 || return
+        for j in candidates
+            d=findfirst(==(j),t)
+            isnothing(d) && return
+            idx(i)=mod1(i+d-1,n)
+            all(i->t[idx(i)] in adj[r[i]],1:n) || continue
+            rot=sum(i->conj(U[i])*V[idx(i)],1:n)
+            abs(rot)>0 || continue
+            w=radius[k+1]/radius[k]*rot/abs(rot)
+            all(i->abs(V[idx(i)]-w*U[i])<=6tol*(1+abs(w)),1:n) || continue
+            choice==0 || return
+            choice=d
+            phi[k+1]=phi[k]+angle(rot)
+        end
+        choice!=0 || return
+        shift[k+1]=mod(shift[k]+choice-1,n)
+    end
+    s=(z.-z[1])/(z[end]-z[1])
+    omega=phi[end]
+    maximum(abs,(phi.-omega.*s).*radius)<=12tol || return
+    maximum(abs,diff(phi))<E.settings.steepest_turn || return
+    # Small changes in shape between successive rings can accumulate
+    # into a fold at constant RMS radius. Check all correspondences
+    # against one least squares section before replacing a local ray.
+    model=radius.*cis.(omega.*s)
+    mass=sum(abs2,model)
+    elliptic=fan_ellipses(E,rows,P)
+    for i in 1:n
+        point_at(k)=P[k][mod1(i+shift[k],n)]
+        common=sum(k->conj(model[k])*point_at(k),eachindex(z))/mass
+        if any(k->abs(point_at(k)-common*model[k])>6tol,eachindex(z))
+            elliptic && changing_shape!(mask,E,rows,shift)
+            return
+        end
+    end
+    # A side cell split about an extra sample can admit interior
+    # edges that are not physical corners. A verified convex ellipse
+    # on each ring and the measured four-corner mean allow a smooth
+    # interpretation between the rings even without a radius law.
+    if elliptic
+        for (e,(i,j)) in enumerate(m.edges)
+            labels[i]==labels[j] && continue
+            # The endpoints of a spoke can include the cap center.
+            (labels[i]==0 && length(adj[i])!=4 || labels[j]==0 && length(adj[j])!=4) && continue
+            abs(m.turns[e])<E.settings.steepest_turn-TIE && (generators[e]=true)
+        end
+    end
+    if isnothing(jumps)
+        elliptic || return
+        jumps=varying_bend(s,radius,tol,E.settings)
+        isnothing(jumps) && return
+    end
+    # Use one length unit for the two transverse distances. The
+    # condition number must not depend on the units of the input.
+    scale=maximum(radius)
+    B=hcat((1 .- s).^2,2s.*(1 .- s),s.^2,model/scale)
+    y=point.(centers)/scale
+    if isempty(jumps) && cond(B)>=1e5
+        B=B[:,1:3]
+    end
+    cond(B)<1e5 || return
+    c=B\y
+    maximum(abs,B*c-y)<=6tol/scale || return
+    if elliptic
+        for (e,(i,j)) in enumerate(m.edges)
+            k=labels[i]
+            k==labels[j] && 1<k<length(z) && !(k in jumps) || continue
+            abs(m.turns[e])<E.settings.steepest_turn-TIE && (generators[e]=true)
+        end
+    end
+    for k in jumps, (i,p) in zip(rings[k],P[k])
+        dirs[i]=p/radius[k]+cis(omega*s[k])*c[4]
+    end
+    for (e,(i,j)) in enumerate(m.edges)
+        k=labels[i]
+        k==labels[j] && k in jumps && !E.flat[e] || continue
+        chord=point(m.points[i]-m.points[j])
+        a,b=imag(conj(chord)*dirs[i]),imag(conj(chord)*dirs[j])
+        a*b>0 && min(abs(a),abs(b))>E.settings.straight*abs(chord) && (mask[e]=true)
+    end
+    return nothing
+end
+
+
+# A scalar radius can be nearly constant while a section grows in
+# one direction and shrinks in another. Register the actual points
+# and test their trajectories for a common change of slope. Opposite
+# changes at the ends of a chord may cancel at the midpoint.
+function changing_shape!(mask,E,rows,shift)
+    n=length(first(rows.rings))
+    rings=[circshift(r,-shift[k]) for (k,r) in enumerate(rows.rings)]
+    z=rows.z
+    model=matched_loft(E,(;rings,z,axis=rows.axis),rows.tol)
+    (isnothing(model) || iszero(model.k)) && return
+    k=model.k
+    m=E.mesh
+    ring=rings[k]
+    project(i)=SurfaceModels.project(m.points[i],rows.axis)
+    ellipse=SurfaceModels.ellipse_model(project.(ring),rows.axis,6rows.tol)
+    isnothing(ellipse) && return
+    o,u,v,r,B,l=ellipse
+    step=min(z[k]-z[k-1],z[k+1]-z[k])/(z[end]-z[1])
+    detected=falses(length(rows.labels))
+    for (j,i) in enumerate(ring)
+        # The ellipse gradient gives a normal at each endpoint,
+        # even when the average jump along the chord vanishes.
+        x=(project(i)-o)/r
+        w=B*Vec2(dot(x,u),dot(x,v))+l
+        normal=normalize(w[1]*u+w[2]*v)
+        jump=Vec3(model.jump[3j-2],model.jump[3j-1],model.jump[3j])
+        detected[i]=abs(dot(normal,jump))*step>8rows.tol
+    end
+    for (e,(i,j)) in enumerate(m.edges)
+        detected[i] && detected[j] && (mask[e]=true)
+    end
+    return nothing
+end
+
+function fan_ellipses(E,rows,P)
+    m=E.mesh
+    X=m.points
+    for (k,ring) in enumerate(rows.rings)
+        w=P[k]
+        height(i)=SurfaceModels.project(X[i],rows.axis)
+        SurfaceModels.ellipse(height.(ring),rows.axis,6rows.tol) || return false
+        total=0.0
+        for i in eachindex(w)
+            a,b=w[i],w[mod1(i+1,length(w))]
+            min(abs(a),abs(b))>100rows.tol || return false
+            step=angle(conj(a)*b)
+            TIE<step<pi-TIE || return false
+            total+=step
+        end
+        abs(total-2pi)<=TIE || return false
+    end
+    for (i,neighbors) in enumerate(rows.adj)
+        rows.labels[i]==0 && length(neighbors)==4 || continue
+        norm(X[i]-sum(j->X[j],neighbors)/4)<=8rows.tol || return false
+    end
+    return true
+end

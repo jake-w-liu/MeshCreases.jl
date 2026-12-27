@@ -171,6 +171,7 @@ function profile_angles!(turn, E, ids, axis, center, tol, radial, unit)
     n = length(order)
     angles = fill(NaN,length(P))
     check_hinge = falses(length(P))
+    arc=false
     for (i,k) in enumerate(order)
         function samples(sign)
             return [P[order[mod1(j,n)]] for j in i:sign:(i+min(n-1,6)*sign) if closed || 1<=j<=n]
@@ -193,6 +194,11 @@ function profile_angles!(turn, E, ids, axis, center, tol, radial, unit)
         (iszero(a) || iszero(b)) && continue
         # Screen out jumps indistinguishable from chord-direction error.
         theta = atan(norm(cross(a,b)),-dot(a,b))
+        if !radial && !closed
+            # Two independently supported tangent directions, one on
+            # a curved arc, take precedence over an approximate graph.
+            arc |= max(norm(cross(a,left[2]-left[1])),norm(cross(b,right[2]-right[1])))>16tol
+        end
         chord(A) = min(norm(A[2]-A[1]),norm(A[3]-A[2]))
         error = 8tol/min(chord(left),chord(right))
         # Two independently straight stretches can expose a shallow
@@ -209,6 +215,16 @@ function profile_angles!(turn, E, ids, axis, center, tol, radial, unit)
             check_hinge[k] = theta <= 2error
         elseif theta < error
             angles[k] = 0.0
+        end
+    end
+    if !radial && !closed && !arc
+        proposal=supported_profile(P[order],axis,E,tol)
+        if !isnothing(proposal)
+            for j in 2:(n-1)
+                isfinite(angles[order[j]]) && continue
+                angles[order[j]]=proposal[j]
+                check_hinge[order[j]]=false
+            end
         end
     end
     sampled = radial && any(isfinite,angles)

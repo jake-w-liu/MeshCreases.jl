@@ -443,6 +443,87 @@ This check affects ray guesses on undecided sides. A rounded feature
 narrower than the sample spacing can still look like a crease, and a
 real corner between sampled lines can move the apparent ridge.
 
+### Reading a fitted section
+
+The local turn, the estimated physical crease and the ray choice answer
+different questions. A ray can survive on an undecided side. The following
+fits can change the proposed ray without establishing the physical label.
+
+**Open extrusions.** A section that advances along a chord can have
+a gradual bend and several sharp changes of slope. In a window of 9 to
+48 stations, the method fits a quadratic bend and tests sets of up to
+three changes of slope together. A smaller `view_facets` limits the
+window. On a longer section the method processes overlapping windows
+from both ends. Estimates that disagree leave the local choice in place.
+The fit also checks whether one displaced sample or a close pair can
+explain the apparent corners. The residual penalty is a heuristic.
+Sampling noise can move a guessed corner to a neighboring station.
+
+Two changes of slope in the same direction at consecutive samples
+give exactly the same heights as one corner between them. At integer
+positions the functions `max(0, x - 0.25)` and
+`0.75max(0, x) + 0.25max(0, x - 1)` agree. The model cannot locate
+the corner in that interval. The section fit then leaves the local ray
+choice in place. No mesh edge follows the interior corner exactly.
+
+**Swept sections.** When a sequence of parallel rings has a consistent
+triangulation, the method compares the paths of corresponding vertices.
+It tests quadratic motion with zero or one common change of slope, and
+motion with rotation, scale and drift. It checks individual sample
+residuals, fitted chord lengths and the oriented area between stations.
+These tests reject collapses that can escape a check on the sampled
+rings alone. Use `mesh_issues` to check the triangles for intersections.
+The fits give no guarantee that an interpolated surface is embedded.
+
+A smooth polar section must wind once, keep a positive radius and have
+enough samples to resolve the fitted angular harmonics. A second test
+checks for the same polygonal corner repeated around the section.
+Identical samples can describe a panel joint or a continuous curved
+wall. The method can withhold the label even when it proposes a ray.
+
+Some triangulators split side panels into four triangles. For closed
+bodies with two triangulated caps, each with one central vertex, the
+analysis can recover the rings from their connections in parallel
+planes. It checks successive alignments against one common shape.
+A sequence of small distortions can add up to a real fold. If the
+common shape fails this test, a joint fit to the paths of the vertices
+can detect a change of slope even at constant mean square radius.
+It measures the jumps along the ellipse normals at both ends of
+the chord. When the sections do have one common shape, the method
+can detect several separated slope changes in the root mean square
+radius if most stations support the same quadratic bend. Incomplete
+rings, large errors in vertex positions and changes in cross-section
+shape can defeat this check. A smooth interpretation of the side cells
+also requires agreement with an ellipse at each ring and with the
+positions of the inserted panel centers. If the quadratic bend fails,
+the method can also fit a polynomial radius of degree five or six
+and up to three separated slope changes. This test uses 9 to 48 rings.
+It checks the changes of secant slope as well as the radii and requires
+at least three residual degrees of freedom. A regular conic or a
+smooth polynomial with comparable accuracy can veto the proposed
+change of slope. Near a cap or on a short
+sequence, a smooth bend can still absorb a real corner.
+
+**Weak ridges.** A smooth bend can mask a jump in the tangent plane.
+An additional fit uses points on both sides of a strip around a candidate
+edge. It predicts the two endpoint heights and the jump in slope using
+an implicit polynomial. Both endpoints stay out of the fit. The frame
+still uses their positions. For a ray to change, neighboring sides
+must identify one another as continuations and give compatible votes.
+One short strip between two such continuations can complete the ridge
+if the local fit also supports it. This step cannot bridge two adjacent
+gaps. An explicit height fit can veto a conflicting prediction. The
+two fits use the same data. Their agreement is a consistency check. Closely
+spaced samples, a narrow rounded shoulder or perturbations near the
+coordinate resolution can change the guess.
+
+**Plate rims and junctions.** A single triangle can give a poor normal
+for a whole plate. The assembly method fits the plane to the plate
+vertices and checks each distance. At a steep rim it looks for more
+samples across the adjoining wall. A narrow strip alone can be part of
+a rounded wall. At a nonmanifold junction a facet search stops because
+the adjoining face is ambiguous.
+
 The physical labels are estimates. Two different walls can have the same
 samples, and a crease can run between sample lines. The method cannot
 recover that missing geometry. Inspect design information at critical

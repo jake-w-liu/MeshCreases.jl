@@ -140,12 +140,10 @@ function section_jump(buf,m,normals,e,noise)
     return (;jump, uncertainty, variation, offset=max(ha,hb))
 end
 
-# Fit the samples on both sides of the edge, holding out the edge and
-# its near continuations. In a frame along the edge a cubic describes
-# the common background. A term in |x| represents a slope jump. Its
-# magnitude may change along the edge and the ridge may curve through
-# the two endpoints. Neither endpoint height enters the fit.
-function ridge_check(E,e)
+# Both estimates use the same coordinate chart. The transverse length
+# is the mean height of the two triangles, bounded by the chord length
+# within a factor of two. Stop if the normals cannot define one graph.
+function ridge_frame(E,e,rings)
     m = E.mesh
     f,g = m.neighbors[e]
     a,b = m.edges[e]
@@ -156,14 +154,14 @@ function ridge_check(E,e)
     h = clamp(depth,width/2,2width)
     u = (q-p)/width
     normal(j) = normalize(area_vector(m.points,m.facets[j]))
-    dot(normal(f),normal(g)) > 0 || return :unresolved
+    dot(normal(f),normal(g)) > TIE || return nothing
     n = normalize(normal(f)+normal(g))
     v = cross(n,u)
     ids = Int[]
     faces = [f,g]
     first = 1
     # Collect complete rings. A partial ring can depend on vertex order.
-    for _ in 1:7
+    for _ in 1:rings
         last = length(faces)
         for i in first:last
             j = faces[i]
@@ -172,11 +170,28 @@ function ridge_check(E,e)
             end
             for l in m.facet_edges[j]
                 other = other_facet(m,l,j)
-                other>0 && !(other in faces) && dot(normal(other),n)>0.5 && push!(faces,other)
+                other>0 && !(other in faces) && dot(normal(other),n)>0.5+TIE && push!(faces,other)
             end
         end
         first = last+1
+        last>512 && return nothing
     end
+    return (;ids,center,u,v,n,width,h)
+end
+
+# Include points on the sampling boundary consistently after rotation.
+in_stencil(x,y) = 0.5-TIE <= abs(x) <= 4+TIE && abs(y) <= 3+TIE
+
+# Fit the samples on both sides of the edge, holding out the edge and
+# its near continuations. In a frame along the edge a cubic describes
+# the common background. A term in |x| represents a slope jump. Its
+# magnitude may change along the edge and the ridge may curve through
+# the two endpoints. Neither endpoint height enters the fit.
+function ridge_check(E,e)
+    frame = ridge_frame(E,e,7)
+    isnothing(frame) && return :unresolved
+    ids,center,u,v,n,width,h = frame
+    m = E.mesh
     # x runs across the ridge and y along the edge. The two endpoints
     # would lie at x=0 and y=±1/2. Exclude the entire central strip.
     A = Matrix{Float64}(undef,length(ids),13)
@@ -185,7 +200,7 @@ function ridge_check(E,e)
     for k in ids
         d = m.points[k]-center
         x,y = dot(d,v)/h,dot(d,u)/width
-        0.5 <= abs(x) <= 4 && abs(y) <= 3 || continue
+        in_stencil(x,y) || continue
         left += x<0
         count += 1
         A[count,:] .= (1.,x,y,x*x,x*y,y*y-.25,x^3,x*x*y,x*y*y,y^3-.25y,abs(x),abs(x)*y,sign(x)*(y*y-.25))

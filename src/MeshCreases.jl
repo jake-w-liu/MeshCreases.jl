@@ -34,7 +34,13 @@ include("issues.jl")        # exact optional checks across panels
 include("profiles.jl")      # optional wall profiles and the separate ray mask
 include("tangents.jl")
 include("bands.jl")
+include("support.jl")
 include("sections.jl")
+include("implicit.jl")
+include("rulings.jl")
+include("polar.jl")
+include("lofts.jl")
+include("stations.jl")
 include("walls.jl")
 include("analysis.jl")
 

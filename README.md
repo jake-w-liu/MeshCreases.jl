@@ -8,6 +8,13 @@ bending of nearby facets and tests which turns remain unexplained at the chosen 
 geometry, even when the algorithm marks a decision. A mesh can describe several bodies
 with different creases. The package estimates geometry and supplies no field error bound.
 
+The assembly interface checks for ridges on curved sheets, nearby folds
+in an extruded wall and changes of slope shared by successive rings.
+It handles some meshes with additional points inside the panels.
+It also checks whether the same vertices admit a smooth wall.
+Read the [section tests and limitations](docs/manual.md#reading-a-fitted-section)
+before interpreting a ray choice on a coarse or noisy mesh.
+
 ## Install
 
 The package needs Julia 1.10 or newer.

@@ -107,15 +107,18 @@ function sampled_plates(E, pl)
         # far from their first tangent plane. Check all coordinates.
         sampled[i] = true
     end
-    seed=zeros(Int,length(sampled))
-    for (f,k) in enumerate(pl.byface)
-        if sampled[k] && seed[k] == 0
-            seed[k]=f
-            normal=normalize(area_vector(m.points,m.facets[f]))
-            origin=m.points[m.facets[f][1]]
-            tol=max(256eps(E.size),4pl.rounding)
-            sampled[k] = all(j -> abs(dot(m.points[j]-origin,normal)) <= tol, pl.vertices[k])
-        end
+    # A skinny first triangle can tilt the plane far enough to
+    # reject a rim after a rotation. Use all of the plate vertices
+    # and require a resolved second direction in the plane.
+    tol=max(256eps(E.size),4pl.rounding)
+    for k in findall(sampled)
+        ids=pl.vertices[k]
+        c=sum(i->m.points[i],ids)/length(ids)
+        G=sum(i->(m.points[i]-c)*(m.points[i]-c)',ids)
+        values,V=eigen(Symmetric(Matrix(G)))
+        n=Vec3(V[:,1])
+        sampled[k]=values[2]>max(tol^2*length(ids),64eps()*values[3]) &&
+                   all(i->abs(dot(m.points[i]-c,n))<=tol,ids)
     end
     return sampled
 end
@@ -134,6 +137,80 @@ function across_plate(E,planes,e,f)
     return !SurfaceModels.strip(m,planes,f,e,delta/l,origin,l,tol)
 end
 
+# Mark the first layer outside every sampled plane. In a trapezoidal
+# strip the far rail can tilt steeply. Following it to a larger height
+# does not give an independent second row across the strip.
+function plate_neighborhood(m,planes,sampled)
+    on_plate=falses(length(m.points))
+    for k in findall(sampled)
+        on_plate[planes.vertices[k]].=true
+    end
+    near=copy(on_plate)
+    for (a,b) in m.edges
+        near[b] |= on_plate[a]
+        near[a] |= on_plate[b]
+    end
+    return near
+end
+
+# A small part of a cut can be nearly vertical even if the wall
+# runs tangentially into most of the rim. Require a distinct edge
+# around the plate before relying on a curved fan for the other wall.
+function supported_border(E,planes,sampled)
+    supported=copy(sampled)
+    for (e,(f,g)) in enumerate(E.mesh.neighbors)
+        g>0 || continue
+        i,j=planes.byface[f],planes.byface[g]
+        i==j && continue
+        if abs(E.mesh.turns[e])<=E.settings.steepest_turn/SIMILAR+TIE
+            supported[i]=supported[j]=false
+        end
+    end
+    return supported
+end
+
+# A curved wall need not provide a second coplanar triangle. Look for
+# a second row across the side, reached by a connected fan of nearby
+# normals. Do not cross a contact or another large turn for support.
+function wall_reach(E,normals,e,f,near)
+    m=E.mesh
+    a,b=m.edges[e]
+    x,y=m.points[a],m.points[b]
+    width=norm(y-x)
+    axis=(y-x)/width
+    mid=(x+y)/2
+    facing=normals[f]
+    across=cross(facing,axis)
+    r=only(k for k in m.facets[f] if k!=a && k!=b)
+    dot(m.points[r]-mid,across)<0 && (across=-across)
+    h=dot(m.points[r]-mid,across)
+    margin=TIE*max(h,width)+128eps(E.size)
+    h>max(16E.resolution,width/16)+margin || return false
+    limit=cos(min(abs(m.turns[e]),E.settings.steepest_turn)/SIMILAR)
+    todo=[f]
+    start=1
+    for depth in 1:4
+        last=length(todo)
+        for i in start:last
+            g=todo[i]
+            for k in m.facet_edges[g]
+                k==e && continue
+                l=other_facet(m,k,g)
+                l>0 && !(l in todo) && !E.partial_contact[k] && isnan(E.joints[k]) || continue
+                dot(facing,normals[l])>limit+TIE || continue
+                push!(todo,l)
+                for v in m.facets[l]
+                    near[v] && continue
+                    d=m.points[v]-mid
+                    abs(dot(d,axis))<=width+margin && dot(d,across)>=1.5h-margin && return true
+                end
+            end
+        end
+        start=last+1
+    end
+    return false
+end
+
 # Keep the fitted jump independent of wavelength, even when a ray rule
 # suppresses a weak feature. A different illumination need not refit it.
 struct AnalysisGroup
@@ -148,6 +225,10 @@ struct AnalysisGroup
     joint::BitVector
     sections::Vector{Float64}
     traced::BitVector
+    exterior::Vector{Int8}
+    unresolved::BitVector
+    generators::BitVector
+    corners::BitVector
 end
 
 function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex)
@@ -161,6 +242,8 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex)
     planes = SurfaceModels.plates(E)
     normals = [normalize(area_vector(m.points,t)) for t in m.facets]
     sampled = sampled_plates(E,planes)
+    near = plate_neighborhood(m,planes,sampled)
+    supported = supported_border(E,planes,sampled)
     buf = SectionBuffer()
     noise = max(64eps(E.size),planes.rounding)
     for e in eachindex(m.edges)
@@ -184,9 +267,12 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex)
         # A regular succession of similar turns also fits a corrugated
         # wall. Interior samples along two rails alone cannot settle it.
         isolated = all(r -> r.behind < t/SIMILAR, E.rows[e])
-        if isolated && E.creases[e] && !E.flat[e] && !q.smooth[e] && !a.unsampled[e] &&
-            (left && right || steep && ((left && across_plate(E,planes,e,g)) ||
-                                        (right && across_plate(E,planes,e,f))))
+        if E.creases[e] && !E.flat[e] && !q.smooth[e] && !a.unsampled[e] &&
+            (isolated && left && right ||
+             steep && ((left && (isolated && across_plate(E,planes,e,g) ||
+                                 supported[planes.byface[f]] && wall_reach(E,normals,e,g,near))) ||
+                       (right && (isolated && across_plate(E,planes,e,f) ||
+                                  supported[planes.byface[g]] && wall_reach(E,normals,e,f,near)))))
             fit[e] = :panel
             angle[e] = t
         elseif t <= 1e-10 && E.flat[e] && !E.creases[e]
@@ -223,9 +309,15 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex)
         end
     end
     sections = profile_turns(E,normals,unit,planes)
+    generators=falses(n)
+    corners=falses(n)
+    loft_turns!(sections,E,planes,generators,corners)
+    all(isnan,sections) && fan_corners!(corners,generators,E)
     joint .|= (sections .== JOINED_RIM) .| (sections .== EXPOSED_RIM)
     traced = traced_ridges(E,fit,angle,alternative,joint,q,a)
-    return AnalysisGroup(profile,power,mapping,original,ray_vertex,fit,angle,alternative,joint,sections,traced)
+    exterior = exterior_ridges(E,fit,alternative,joint,q,a,sections)
+    unresolved = unresolved_rulings(E,planes,alternative)
+    return AnalysisGroup(profile,power,mapping,original,ray_vertex,fit,angle,alternative,joint,sections,traced,exterior,unresolved,generators,corners)
 end
 
 function wall_choices(group::AnalysisGroup,wave)
@@ -325,6 +417,10 @@ function wall_choices(group::AnalysisGroup,wave)
             candidate = true
             reason = abs(E.excess[e]) <= ALLOWANCE*weak ? :weak : :hidden
         end
+        if !evidence && !s.ruling[i] && !iszero(group.exterior[e])
+            candidate = group.exterior[e]>0
+            reason = abs(E.excess[e]) <= ALLOWANCE*weak ? :weak : :hidden
+        end
         theta = group.sections[e]
         if isfinite(theta) && !a.elliptic[e] && fit !== :boundary
             suggested = if theta == CROSS_BAND
@@ -341,7 +437,33 @@ function wall_choices(group::AnalysisGroup,wave)
         # An isolated pair of narrow facets limits what the new
         # section fit can infer. A continuous unsupported ruling
         # across the whole wall also defeats an earlier local mark.
-        if a.unsampled[e] || s.ruling[i]
+        if evidence && !E.flat[e] && fit === :unresolved
+            # Agreement on a binary label is weaker than support on both
+            # walls. Account for a weak jump cancelled by a smooth bend.
+            t=abs(E.mesh.turns[e])
+            # Fixed stops, including near reversals, can have no
+            # estimate on either wall. Zero then carries no evidence.
+            if candidate && iszero(E.errors[e])
+                evidence = false
+                reason = :facets
+            elseif !candidate && abs(E.excess[e]) > max(E.settings.certain*E.roundoff[e],
+                min(SIMILAR*E.errors[e],E.settings.straight*t))
+                evidence = false
+                reason = :weak
+            end
+        end
+        if group.corners[e] && !evidence && !candidate
+            candidate=true
+            reason=:facets
+        end
+        if group.generators[e] && (!E.flat[e] || candidate) && !(fit in (:rim,:jump,:panel))
+            # A smooth radial section supports a ray hypothesis across
+            # the band. A faceted alternative still fits these points.
+            candidate=false
+            evidence=false
+            reason=:facets
+        end
+        if a.unsampled[e] || s.ruling[i] || group.unresolved[e]
             evidence && (reason = :facets)
             evidence = false
         end

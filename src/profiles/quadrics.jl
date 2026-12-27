@@ -76,17 +76,22 @@ function estimate(q, x, n)
     return sign(a)*normalize(g)
 end
 
-# Each face records its most restrictive conflict. The pitch tolerance
-# for two fits is set by the mesh arithmetic at this scale.
-function vote!(N, conflict, m, n, q, f)
+# Sum the squared deviations about the mean normal at each corner.
+# Twice this sum bounds the squared distance between any two votes
+# and equals it for a pair. This conservative test can reject several
+# mildly inconsistent fits. Consecutive votes alone can miss a conflict.
+function vote!(N, spread, conflict, m, n, q, f, count)
     for s in 1:3
         z = estimate(q, m.points[m.facets[f][s]], n[f])
         if iszero(z)
             conflict[f] = true
-        elseif !iszero(N[s, f]) && norm(N[s, f]-z) > 1e-5
-            conflict[f] = true
-        else
-            N[s, f] = z
+            continue
+        end
+        delta = z-N[s,f]
+        N[s,f] += delta/count
+        if count>1
+            spread[s,f] += dot(delta,z-N[s,f])
+            2spread[s,f] > (1e-5 - 64eps())^2 && (conflict[f] = true)
         end
     end
 end
@@ -121,6 +126,7 @@ function quadric_jumps(E)
     inc = incident(m)
     normals = [normalize(MC.area_vector(m.points, f)) for f in m.facets]
     N = fill(zero(Point), 3, nf)
+    spread = zeros(3, nf)
     conflict = falses(nf)
     smooth = falses(n)
     seeds = zeros(Int, nf)
@@ -174,14 +180,18 @@ function quadric_jumps(E)
         length(fit_normals) >= 6 || continue
         for f in faces
             seeds[f] += 1
-            vote!(N, conflict, m, normals, q, f)
+            vote!(N, spread, conflict, m, normals, q, f, seeds[f])
             for e in m.facet_edges[f]
                 g = MC.other_facet(m, e, f)
                 g > 0 && reached[g] == v || continue
                 good = true
                 for a in m.edges[e]
-                    u = normalize(gradient(q, m.points[a]))
-                    good &= dot(normals[f], u)*dot(normals[g], u) > 0
+                    # At a cut through a cylinder, the surface normal
+                    # can be perpendicular to the cap normal. A rounding
+                    # error in the sign gives no support for a smooth join.
+                    u = estimate(q, m.points[a], normals[f])
+                    other = estimate(q, m.points[a], normals[g])
+                    good &= dot(u, other) > 0
                 end
                 good && (smooth[e] = true)
             end

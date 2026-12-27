@@ -146,6 +146,14 @@ function band(z, r, I, lo, hi, tol)
         square = variant == 3
         target = square ? y .^ 2 : y
         β = A\target
+        # A sampled positive radius can vanish or change sign
+        # between rings. Test the fitted polynomial over the band.
+        floor = square ? tol^2 : tol
+        min(β[1],sum(β)) > floor || continue
+        if variant != 1 && β[3] > 0
+            x = clamp(-β[2]/(2β[3]),0.,1.)
+            β[1]+x*(β[2]+x*β[3]) > floor || continue
+        end
         test = A*β
         if square
             minimum(test) > tol^2 || continue
@@ -155,7 +163,6 @@ function band(z, r, I, lo, hi, tol)
         v0 = β[2]/h
         v1 = (β[2]+(variant == 1 ? 0.0 : 2β[3]))/h
         if square
-            min(β[1], sum(β)) > tol^2 || continue
             v0 /= 2sqrt(β[1])
             v1 /= 2sqrt(sum(β))
         end
