@@ -267,11 +267,19 @@ end
 ```
 
 The segment list uses one input point number at each joined vertex. It
-splits a long side at recognized hanging nodes, removes duplicate segments
-and records every selected parent side. A segment is included when any
-parent selects it. Discarded triangles contribute no segments. The list
-cannot resolve an arbitrary intersection by inserting new coordinates.
-A nonconforming junction may still require remeshing.
+splits long sides at recognized hanging nodes. A fin may meet a pair of
+panels that already share a whole side. When selected segments overlap
+on exactly the same line in the representative input coordinates, the
+list splits them at their endpoints. It reports each piece once and
+records all selected parent sides.
+
+A rotation can move a subdivision point slightly off the line. When
+selected paths share their ends, the method also accepts a straight
+join within a few units of floating-point roundoff. It checks the
+entire span after removing free branches. An actual bend this small
+can be lost. Proximity alone cannot combine parallel rays. No new
+points are added at crossings. Discarded triangles contribute no
+segments. A nonconforming junction may still require remeshing.
 
 Physical decisions take account of single-precision export and decimal
 rounding. The local estimate allows two units of single-precision roundoff

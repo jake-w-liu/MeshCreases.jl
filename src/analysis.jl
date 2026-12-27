@@ -12,6 +12,7 @@ struct MeshAnalysis
     reason::Vector{Symbol}
     groups::Vector{AnalysisGroup}
     flat_joints::Vector{Int}
+    points::Vector{Vec3}
 end
 
 struct EdgeAnalysis
@@ -236,7 +237,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
         unique!(mapping)
         push!(groups, AnalysisGroup(profile,power,mapping,original,ldexp(ulp,power)))
     end
-    return MeshAnalysis(panels,reason,groups,flat_contacts(X,F,panels,valid_faces))
+    return MeshAnalysis(panels,reason,groups,flat_contacts(X,F,panels,valid_faces),X)
 end
 
 """
@@ -287,7 +288,10 @@ for each group of joined vertices. `sources[k]` lists the selected input
 edge numbers that contribute to this segment. These index the arrays in
 `decide(analysis, wavelength)`. The segment is included if any contributing
 side is selected. Unsupported sides of discarded faces have no segment.
-An unresolved crossing is not split into a new conforming mesh.
+Exactly collinear overlapping segments are split at their endpoints in
+the representative input coordinates. When selected paths share both
+ends, a roundoff allowance also admits slight differences between their
+subdivisions. The split adds no points at crossings.
 """
 function ray_segments(analysis::MeshAnalysis, wavelength::Real)
     s = decide(analysis,wavelength)
@@ -305,7 +309,131 @@ function ray_segments(analysis::MeshAnalysis, wavelength::Real)
             append!(get!(Vector{Int},entries,key),chosen[j])
         end
     end
+    entries = split_ray_overlaps(entries,analysis.points)
     edges = sort!(collect(keys(entries)))
     sources = [sort!(unique!(entries[e])) for e in edges]
     return (; edges,sources)
+end
+
+# Stitching pairs sides of facets. At a fin or a multi-sheet junction a
+# side can already have a partner, leaving part of another selected side
+# on top of it. Partition just the selected segments, using their actual
+# representative positions. Neither a near miss nor a crossing suffices.
+function split_ray_overlaps(entries, X)
+    length(entries) < 2 && return entries
+    sides = [(a,b,b) for (a,b) in keys(entries)]
+    cuts = Dict{NTuple{2,Int},Vector{Int}}()
+    parent = collect(eachindex(sides))
+    function cut(a,b,c,d,k,lo,hi)
+        for v in (c,d)
+            lo < X[v][k] < hi && push!(get!(Vector{Int},cuts,(a,b)),v)
+        end
+    end
+    box_pairs(X,sides,0.0) do i,j
+        a,b,_ = sides[i]
+        c,d,_ = sides[j]
+        if a == c || b == c
+            ray_line(X[a],X[b],X[d]) && unite!(parent,i,j)
+        elseif a == d || b == d
+            ray_line(X[a],X[b],X[c]) && unite!(parent,i,j)
+        end
+        # Compare endpoints without subtracting large translations.
+        k = findfirst(h -> X[a][h] != X[b][h], 1:3)
+        isnothing(k) && return
+        l,r = minmax(X[a][k],X[b][k])
+        u,v = minmax(X[c][k],X[d][k])
+        max(l,u) < min(r,v) || return
+        has_span(X[a],X[b],X[c]) && return
+        has_span(X[a],X[b],X[d]) && return
+        cut(a,b,c,d,k,l,r)
+        cut(c,d,a,b,k,u,v)
+    end
+    anchored_cuts!(cuts,X,sides,parent)
+    isempty(cuts) && return entries
+    # Collect all cuts before combining sources. A new piece can itself
+    # have been one of the original, still undivided, segments.
+    pieces = empty(entries)
+    for (edge,sources) in entries
+        interior = get(cuts,edge,nothing)
+        if isnothing(interior)
+            append!(get!(Vector{Int},pieces,edge),sources)
+        else
+            a,b = edge
+            k = argmax(abs.(X[b]-X[a]))
+            sort!(unique!(interior); by=i -> X[i][k], rev=X[b][k] < X[a][k])
+            for v in interior
+                append!(get!(Vector{Int},pieces,minmax(a,v)),sources)
+                a = v
+            end
+            append!(get!(Vector{Int},pieces,minmax(a,b)),sources)
+        end
+    end
+    return pieces
+end
+
+# Separate transformations of a side and its subdivisions can leave
+# the intermediate vertices slightly off the original line. Estimate
+# roundoff per coordinate, including the uncertainty in the projection
+# parameter. A distant constant coordinate cannot relax the other two.
+function ray_line(a,b,c)
+    width,k = findmax(max.(a,b,c)-min.(a,b,c))
+    isfinite(width) && !iszero(width) || return false
+    if a[k] > b[k]
+        a,b = b,a
+    end
+    if b[k] > c[k]
+        b,c = c,b
+    end
+    if a[k] > b[k]
+        a,b = b,a
+    end
+    u,d = c-a,b-a
+    ulp = max.(eps.(a),eps.(c))
+    tol = min.(sqrt(eps())*width,8eps()*width .+ 4*(ulp .+ ulp[k]*abs.(u/width)))
+    min(d[k],c[k]-b[k]) > 4tol[k] || return false
+    return all(abs.(d - (d[k]/width)*u) .<= tol)
+end
+
+# Only trust roundoff at an anchored junction. Segments must share end
+# vertices and give closed paths along one straight line. Prune branches
+# that end freely, then check the whole span to exclude gradual bends.
+function anchored_cuts!(cuts, X, sides, parent)
+    groups = Dict{Int,Vector{Int}}()
+    for i in eachindex(parent)
+        p = find_root(parent,i)
+        p == i || push!(get!(() -> [p],groups,p),i)
+    end
+    for group in values(groups)
+        length(group) >= 3 || continue
+        links = Dict{Int,Set{Int}}()
+        for i in group
+            a,b,_ = sides[i]
+            push!(get!(Set{Int},links,a),b)
+            push!(get!(Set{Int},links,b),a)
+        end
+        length(group) >= length(links) || continue
+        leaves = [i for (i,v) in links if length(v)==1]
+        while !isempty(leaves)
+            v = pop!(leaves)
+            for u in pop!(links,v)
+                delete!(links[u],v)
+                length(links[u])==1 && push!(leaves,u)
+            end
+        end
+        ids = collect(keys(links))
+        lo = reduce((a,b) -> min.(a,b), X[ids])
+        hi = reduce((a,b) -> max.(a,b), X[ids])
+        k = argmax(hi-lo)
+        sort!(ids;by=i -> X[i][k])
+        all(i -> X[ids[i-1]][k] < X[ids[i]][k], 2:length(ids)) || continue
+        all(i -> ray_line(X[first(ids)],X[ids[i]],X[last(ids)]),2:length(ids)-1) || continue
+        rank = Dict(v=>i for (i,v) in enumerate(ids))
+        # Do not displace an exact division from a different line group.
+        any(i -> any(v -> !haskey(rank,v), get(cuts,sides[i][1:2],())), group) && continue
+        for (a,others) in links, b in others
+            l,r = rank[a],rank[b]
+            r > l+1 || continue
+            append!(get!(Vector{Int},cuts,minmax(a,b)),view(ids,l+1:r-1))
+        end
+    end
 end

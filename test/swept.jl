@@ -146,3 +146,58 @@ end
     @test isempty(ray_segments(u,1.).edges)
     @test_throws ArgumentError ray_segments(u,0.)
 end
+
+@testset "Overlapping ray segments at a fin" begin
+    # The two coplanar faces already share their whole side. A fin
+    # divides only its own copy, so facet pairing cannot split the pair.
+    x = Point[(0,0,0),(1,0,0),(.5,0,0),(.5,1,0),(.5,0,1),(.5,-1,0)]
+    f = [(1,2,4),(1,3,5),(3,2,5),(1,2,6)]
+    for q in (-970,0,970), p in ([1,2,3,4,5,6],[5,3,1,6,2,4])
+        P = [ldexp.(x[i] + Point(1,2,-4),q) for i in p]
+        ids = invperm(p)
+        T = [map(i -> ids[i],t) for t in f]
+        a = MeshAnalysis(P,T)
+        long,left,right = [a.panels.sides[i][1] for i in 1:3]
+        h = ray_segments(a,ldexp(.05,q))
+        got = Dict(minmax(p[i],p[j]) => v for ((i,j),v) in zip(h.edges,h.sources))
+        @test !haskey(got,(1,2))
+        @test got[(1,3)] == [long,left]
+        @test got[(2,3)] == [long,right]
+        @test count(v -> long in v,h.sources) == 2
+    end
+
+    # Separate lines that cross, or differ by only one stored unit.
+    # The coincident subsegment, however, inherits both sources.
+    δ = nextfloat(0.)
+    X = Point[(0,0,-0.),(4,4,0),(1,1,0),(3,3,0),
+              (1,1,δ),(3,3,δ),(1,3,0),(3,1,0)]
+    entries = Dict((1,2)=>[1],(3,4)=>[2],(5,6)=>[3],(7,8)=>[4])
+    h = MC.split_ray_overlaps(entries,X)
+    @test length(h)==5
+    @test h[(1,3)] == h[(2,4)] == [1]
+    @test sort(h[(3,4)]) == [1,2]
+    @test h[(5,6)] == [3] && h[(7,8)] == [4]
+
+    # The coordinates of a rotated midpoint can fall off the line.
+    # The end vertices agree in both descriptions of the joint.
+    Y = [Point(i,2i,-i) for i in (0.,1.,.5,.25,.75)]
+    Y[3] += Point(0,eps(),0)
+    Y[4] -= Point(0,eps(),0)
+    Y[5] += Point(eps(),0,0)
+    D = Dict((1,3)=>[1], (2,3)=>[2], (1,4)=>[3], (4,5)=>[4], (2,5)=>[5])
+    pieces = MC.split_ray_overlaps(D,Y)
+    @test length(pieces) == 4
+    @test sort(pieces[(1,4)]) == [1,3]
+    @test sort(pieces[(3,4)]) == [1,4]
+    @test sort(pieces[(3,5)]) == [2,4]
+    @test sort(pieces[(2,5)]) == [2,5]
+
+    # A common endpoint alone cannot identify two rays. A large
+    # translation in an unrelated axis cannot hide a resolved kink.
+    V = Point[(1e250,0,0),(1e250,1,0),(1e250,.5,eps())]
+    short = Dict((1,2)=>[1],(1,3)=>[2])
+    @test MC.split_ray_overlaps(short,V) == short
+    V[3] = Point(1e250,.5,1e-12)
+    full = merge(short,Dict((2,3)=>[3]))
+    @test MC.split_ray_overlaps(full,V) == full
+end
