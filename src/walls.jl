@@ -229,6 +229,7 @@ struct AnalysisGroup
     unresolved::BitVector
     generators::BitVector
     corners::BitVector
+    varying::BitVector
 end
 
 function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex)
@@ -311,14 +312,15 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex)
     sections = profile_turns(E,normals,unit,planes)
     generators=falses(n)
     corners=falses(n)
-    loft_turns!(sections,E,planes,generators,corners)
+    varying=falses(n)
+    loft_turns!(sections,E,planes,generators,corners,varying)
     all(isnan,sections) && fan_corners!(corners,generators,E,fit,planes)
     joint .|= (sections .== JOINED_RIM) .| (sections .== EXPOSED_RIM)
     traced = traced_ridges(E,fit,angle,alternative,joint,q,a)
     exterior = exterior_ridges(E,fit,alternative,joint,q,a,sections)
     lattice_turns!(exterior,E,fit,sections)
     unresolved = unresolved_rulings(E,planes,alternative)
-    return AnalysisGroup(profile,power,mapping,original,ray_vertex,fit,angle,alternative,joint,sections,traced,exterior,unresolved,generators,corners)
+    return AnalysisGroup(profile,power,mapping,original,ray_vertex,fit,angle,alternative,joint,sections,traced,exterior,unresolved,generators,corners,varying)
 end
 
 # At a rail running from cap to cap, both section tangents and a
@@ -441,7 +443,11 @@ function wall_choices(group::AnalysisGroup,wave)
             reason = abs(E.excess[e]) <= ALLOWANCE*weak ? :weak : :hidden
         end
         theta = group.sections[e]
-        if isfinite(theta) && !a.elliptic[e] && fit !== :boundary
+        if theta in (PARTIAL_TURN,SLIDING_TURN)
+            candidate=theta==PARTIAL_TURN
+            evidence=false
+            reason=:facets
+        elseif isfinite(theta) && !a.elliptic[e] && fit !== :boundary
             suggested = if theta == CROSS_BAND
                 candidate && (group.alternative[e] || !(fit in (:quadric,:unresolved)))
             else
@@ -490,6 +496,13 @@ function wall_choices(group::AnalysisGroup,wave)
         if a.unsampled[e] || s.ruling[i] || group.unresolved[e]
             evidence && (reason = :facets)
             evidence = false
+        end
+        # A smooth varying section is an alternative only for a
+        # guessed ray. Preserve prior marks and resolved local jumps.
+        if group.varying[e] && candidate && !evidence && !group.corners[e] &&
+           !group.traced[e] && group.exterior[e]<=0 && !(fit in (:rim,:jump,:panel))
+            candidate=false
+            reason=:facets
         end
         marked[i] |= candidate
         unmarked[i] |= !candidate

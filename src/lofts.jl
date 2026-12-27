@@ -640,7 +640,12 @@ function ruled_turn(E,rows,index,a,b,tol)
     return true
 end
 
-function loft_turns!(turn,E,planes,generators=nothing,corners=nothing)
+# A resolved normal change somewhere along an edge need not have a
+# consistent sign along it. Preserve it as a ray hypothesis only.
+const PARTIAL_TURN = -5.0
+const SLIDING_TURN = -6.0
+
+function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=nothing)
     m=E.mesh
     length(m.facets)>=72 && all(p->p[2]>=0,m.neighbors) || return
     all(isnan,turn) || return
@@ -654,11 +659,21 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing)
     for row in rows.rings, (j,i) in enumerate(row)
         index[i]=j
     end
+    samples=length(first(rows.rings))
+    tangents=model.k>0 ? Vector{Vec3}(undef,samples) : nothing
+    regular=!isnothing(varying) && (!polar || model.k>0) &&
+            varying_sections(E,rows,tol,model.k,tangents)
+    flexible=!polar && regular
+    degree=min(E.settings.passes,(samples-4)÷2)
+    margin=2tol*degree*(degree+1)
     if !polar && !isnothing(corners)
         repeated_corners!(corners,E,rows,index,tol)
     end
     z=rows.z
     h=z[end]-z[1]
+    k=model.k
+    err=k>0 ? 16h*tol/min(z[k]-z[k-1],z[k+1]-z[k]) : 0.
+    sliding=regular && k>0 && sliding_section(rows.axis,tangents,model.jump,degree,margin,err)
     for (e,(a,b)) in enumerate(m.edges)
         l=rows.labels[a]
         # A closed cap and a verified side strip support a rim ray
@@ -672,10 +687,10 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing)
                 corners[e]=true
             end
         end
-        if polar && l>0 && rows.labels[b]>0 && l!=rows.labels[b] &&
+        if (polar || flexible) && l>0 && rows.labels[b]>0 && l!=rows.labels[b] &&
            is_inner(m,e) && (abs(m.turns[e])<E.settings.steepest_turn-TIE ||
                              ruled_turn(E,rows,index,a,b,tol))
-            generators[e]=true
+            (polar ? generators : varying)[e]=true
         end
         1<l<length(z) && l==rows.labels[b] || continue
         is_inner(m,e) && abs(m.turns[e])<=ALLOWANCE*E.settings.steepest_turn || continue
@@ -690,12 +705,26 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing)
         x,y=index[a],index[b]
         u,v=velocity(model.jump,x),velocity(model.jump,y)
         da,db=dot(normal,u),dot(normal,v)
-        err=16h*tol/min(z[l]-z[l-1],z[l+1]-z[l])
-        da*db>0 && min(abs(da),abs(db))>err || continue
+        if da*db<=0 || min(abs(da),abs(db))<=err
+            # The normal jump can vanish at one point of the chord.
+            # Project against the fitted tangent at each end.
+            # A tangential reparameterization can give opposite chord
+            # signs even on a completely smooth rotating cylinder.
+            if regular
+                resolved(t,j)=abs(dot(cross(rows.axis,t),j)) >
+                              norm(t)*err+margin*(norm(j)+err)
+                if resolved(tangents[x],u) || resolved(tangents[y],v)
+                    turn[e]=PARTIAL_TURN
+                end
+            end
+            continue
+        end
         left=velocity(model.left,x)+velocity(model.left,y)
         a1=cross(axis,left)
         a2=cross(axis,left+u+v)
         min(norm(a1),norm(a2))>h*norm(axis) || continue
-        turn[e]=atan(norm(cross(a1,a2)),dot(a1,a2))
+        # A transverse change on the straight chord can disagree
+        # with a tangential change on the fitted ring.
+        turn[e]=sliding ? SLIDING_TURN : atan(norm(cross(a1,a2)),dot(a1,a2))
     end
 end

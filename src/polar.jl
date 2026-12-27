@@ -175,3 +175,91 @@ function corner_orbits!(mask,E,rows,index,tol,anchor)
     end
     return
 end
+
+# A changing shape need not be an affine image of any one ring.
+# Fit periodic coordinates at equally spaced parameter values.
+# For points p,q on the unit circle, |p^k-q^k| <= k |p-q|.
+# If the first harmonic dominates this bound for every other
+# harmonic together, the resulting section is simple and regular.
+function varying_sections(E,rows,tol,station=0,tangents=nothing)
+    n=length(first(rows.rings))
+    d=min(E.settings.passes,(n-4)÷2)
+    d>=2 || return false
+    X=E.mesh.points
+    axis=rows.axis
+    # Do not select a particular chord. Both the starting sample
+    # and the choice of the first cap are arbitrary.
+    ref=abs(axis[1])<0.75 ? Vec3(1,0,0) : Vec3(0,1,0)
+    a=normalize(cross(axis,ref))
+    b=cross(axis,a)
+    P=[Vec2(reverse(sincospi(2k*i/n))) for i in 1:n,k in 1:d]
+    prior=nothing
+    straight=falses(n)
+    for (level,row) in enumerate(rows.rings)
+        center=sum(i->X[i],row)/n
+        Y=[Vec2(dot(X[i]-center,a),dot(X[i]-center,b)) for i in row]
+        # Three collinear samples on consecutive rings support a
+        # panel even when the same samples admit a smooth interpolant.
+        # Each endpoint and the interior sample can move by tol.
+        for i in 1:n
+            u=Y[i]-Y[mod1(i-1,n)]
+            v=Y[mod1(i+1,n)]-Y[i]
+            flat=dot(u,v)>0 && abs(u[1]*v[2]-u[2]*v[1])<=2tol*norm(u+v)
+            flat && straight[i] && return false
+            straight[i]=flat
+        end
+        H=[sum(i->Y[i]*P[i,k]',1:n)*(2/n) for k in 1:d]
+        all(i->norm(sum(k->H[k]*P[i,k],1:d)-Y[i])<=tol,1:n) || return false
+        det(H[1])>0 || return false
+        if !isnothing(prior)
+            # Linear interpolation in the strip interpolates every
+            # coefficient matrix. Use a fixed change of coordinates
+            # on this entire strip so its midpoint first harmonic is
+            # the identity, even for an oblong section. Bound deviations
+            # at both ends and include the transformed error allowance.
+            mid=(H[1]+prior[1])/2
+            margin=2tol*d*(d+1)
+            minimum(svdvals(mid))>margin || return false
+            B=inv(mid)
+            spread=opnorm(B*(H[1]-prior[1]))/2
+            tail=sum(k->k*max(opnorm(B*H[k]),opnorm(B*prior[k])),2:d)
+            spread+tail+margin*opnorm(B)<1 || return false
+        end
+        if level==station && !isnothing(tangents)
+            # Use this derivative only if every ring and every
+            # intervening strip passes the regularity check.
+            for i in 1:n
+                v=sum(k->k*H[k]*Vec2(-P[i,k][2],P[i,k][1]),1:d)
+                tangents[i]=v[1]*a+v[2]*b
+            end
+        end
+        prior=H
+    end
+    return true
+end
+
+# A kink in the paths of the vertices can be a change of sampling
+# speed. Test whether the whole fitted velocity change is tangential.
+# Testing only the sampled angles could alias a transverse oscillation.
+function sliding_section(axis,T,jump,d,margin,err)
+    n=length(T)
+    J=[Vec3(jump[3i-2],jump[3i-1],jump[3i]) for i in 1:n]
+    signed(t,j)=dot(cross(axis,t),j)
+    all(i->abs(signed(T[i],J[i]))<=err*norm(T[i]) &&
+           abs(dot(axis,J[i]))<=err/2,1:n) || return false
+    wave(k,s)=Vec2(reverse(sincospi(2k*s)))
+    function series(V)
+        center=sum(V)/n
+        H=[sum(i->V[i]*wave(k,i/n)',1:n)*(2/n) for k in 1:d]
+        return s->center+sum(k->H[k]*wave(k,s),1:d)
+    end
+    velocity=series(J)
+    all(i->norm(velocity(i/n)-J[i])<=err/2,1:n) || return false
+    tangent=series(T)
+    # The determinant has degree at most 2d. Parseval on 4d+1
+    # samples and Cauchy-Schwarz bound its supremum by the Euclidean
+    # norm of those samples. The section test bounds the speed below
+    # by margin, so division gives a bound on normal velocity.
+    m=4d+1
+    return sum(i->abs2(signed(tangent(i/m),velocity(i/m))),1:m)<=(margin*err/2)^2
+end

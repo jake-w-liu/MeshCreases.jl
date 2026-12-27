@@ -210,6 +210,29 @@ function supporting_kinds(X, F, panels, valid)
     return kind
 end
 
+# Coincident copies supply the same three sides after welding. They
+# must not close a component, hide an open border or add a crossing
+# arm. Keep the full incidence map for reporting and for the separate
+# test of a shared internal wall between two solids.
+function distinct_panels!(valid,panels)
+    seen = Dict{Triangle,Int}()
+    copies = Tuple{Int,Int}[]
+    for i in eachindex(valid)
+        valid[i] || continue
+        sides = panels.sides[i]
+        # A repeated triangle forces overlap or multiple incidence
+        # at every side, unless a degenerate neighbor masks it.
+        all(e -> panels.kind[e] in (:overlap,:junction,:degenerate),sides) || continue
+        key = Tuple(sort(SVector(sides)))
+        first = get!(seen,key,i)
+        if i != first
+            valid[i] = false
+            push!(copies,(i,first))
+        end
+    end
+    return copies
+end
+
 # An axis with no variation carries no information about the precision
 # of distances. On a planar patch its offset can exceed every length
 # by orders of magnitude, even in a file with six significant digits.
@@ -245,6 +268,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
             reason[e] === :joint || (reason[e] = :errors)
         end
     end
+    copies = distinct_panels!(valid_faces,panels)
     active = findall(valid_faces)
     # A collapsed neighbor can hide one of two nearly coincident
     # borders in the input map. Count only panels that remain in use.
@@ -286,7 +310,6 @@ function MeshAnalysis(points, triangles; settings=Settings())
             continue
         end
         sort!(faces)
-        unique!(faces)
         index(a,b) = get(edge, minmax(original[a],original[b]), 0)
         # A translation or a change of units erases decimal grid
         # information. Infer the unit of the last printed digit on
@@ -358,6 +381,11 @@ function MeshAnalysis(points, triangles; settings=Settings())
         push!(groups, AnalysisGroup(profile,power,mapping,original,ldexp(ulp,power),ray_vertex))
     end
     support = supporting_kinds(X,F,panels,valid_faces)
+    # A copy has the same altitude as its surviving representative,
+    # including after a group has been resolved in its local frame.
+    for (i,representative) in copies
+        valid_faces[i] = valid_faces[representative]
+    end
     flat = flat_contacts(X,F,panels,valid_faces,support)
     return MeshAnalysis(panels,reason,groups,flat,crossed,support,X)
 end

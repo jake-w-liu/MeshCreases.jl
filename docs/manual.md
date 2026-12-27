@@ -284,6 +284,14 @@ and uses the stitched geometry to evaluate the surrounding wall. Several
 reported sides can map to one stitched side. Count a physical ray only
 once.
 
+A triangle repeated with the same three stored positions counts once
+when grouping parts, finding open borders and counting the walls at a
+crossing. The input map retains every copy, including reversed faces.
+The flat contact test uses both copies of a shared internal wall when
+the other two faces continue in one plane. An accidental duplicate at
+a fin can give that same arrangement. Check the design before removing
+a fin from the ray mask.
+
 The assembly method allows for rounding at a joint. When checking
 whether two triangles cross, it moves each side inward by one
 thousandth of the corresponding altitude. If the interiors still
@@ -520,6 +528,47 @@ enough samples to resolve the fitted angular harmonics. A second test
 checks for the same polygonal corner repeated around the section.
 Identical samples can describe a panel joint or a continuous curved
 wall. The method can withhold the label even when it proposes a ray.
+
+**Changing cross sections.** A tube can change shape as it turns.
+If no single polar shape fits all the rings, the method fits both
+transverse coordinates by Fourier series in the registered sample
+index. The highest order is limited by `passes` and by the need for
+three samples beyond the number of coefficients per coordinate.
+The test requires a supported motion along the tube. Three consecutive
+samples on a straight segment at the same position on neighboring
+rings give evidence of a flat strip and block this interpretation.
+
+Between each pair of fitted rings the method interpolates the coefficient
+matrices linearly. A common change of coordinates makes the midpoint
+first harmonic the identity. The test bounds the variation of this
+harmonic plus the sum of the other matrix norms weighted by their
+orders. The sum, including an allowance for position error, must stay
+below one. For two points on the unit circle, the distance between their
+kth powers is at most k times their distance. The bound thus keeps each
+interpolated section simple and regular.
+
+A passing fit can remove a guessed ray between stations. It preserves
+physical marks, cap rims, resolved local jumps and supported ridges.
+The fit gives one smooth interpretation. A faceted tube or a finer
+angular oscillation can pass through the same vertices.
+
+The displacement of a ring can turn outward at one end of an edge
+and inward at the other. A test at the midpoint can then miss the
+fold. The method projects the jump in velocity onto the in-plane
+normal to the fitted section at each endpoint. It keeps a ray if
+either projection exceeds the error allowance and leaves the physical
+mark undecided. This check distinguishes that motion from vertices
+sliding around a smooth wall.
+
+Uneven sliding can also give equal signs at both ends. The method
+tests the velocity change around the entire ring. It represents the
+tangent and the velocity change by trigonometric polynomials of order
+at most d. Their signed area has order at most 2d. The Euclidean norm
+of its values at 4d + 1 equally spaced angles bounds its magnitude
+everywhere. The method uses this bound and the minimum section speed
+to check for a purely tangential change within the position allowance.
+Where a straight chord suggests a fold and the fitted ring shows only
+sliding, the method omits the ray and withholds the mark.
 
 Some triangulators split side panels into four triangles. A vertex
 at the mean of the four corners adds no independent measurement of
