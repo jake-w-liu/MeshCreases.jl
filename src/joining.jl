@@ -282,7 +282,9 @@ function walk_along(points, linked, a, b, radius)
     here = a
     place = 0.0
     line = Int[]
-    while length(line) <= 64
+    # The projected position strictly increases at every accepted vertex.
+    # A finite path therefore ends even on a highly subdivided boundary.
+    while true
         best = 0
         straightest = 0.7
         for n in linked[here]
@@ -299,7 +301,6 @@ function walk_along(points, linked, a, b, radius)
         here = best
         place = t
     end
-    return Int[]
 end
 
 """
