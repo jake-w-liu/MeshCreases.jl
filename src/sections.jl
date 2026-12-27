@@ -21,12 +21,23 @@ function profile_chain(m, Y, ids, axis, center, tol, radial)
     nf >= 6 || return nothing
     section = [sum(i -> Y[i],f)/length(f) for f in fibers]
     all(i -> norm(Y[i]-section[label[i]]) <= 2tol, ids) || return nothing
+    # Some meshing programs divide a quadrilateral into four triangles
+    # meeting at a new sample. Those isolated samples are useful for
+    # fitting a section but are not themselves rings of mesh edges.
+    middle = BitVector(length(fibers[k]) == 1 && !(radial && section[k][2] <= 2tol)
+                       for k in eachindex(fibers))
     links = [Int[] for _ in fibers]
+    between = Dict{Tuple{Int,Int},Vector{Int}}()
     degree = zeros(Int,length(Y))
     sweep = zeros(nf)
     for (i,j) in m.edges
         a,b = label[i],label[j]
-        if a == b
+        if middle[a] || middle[b]
+            middle[a] && middle[b] && return nothing
+            h,k = middle[a] ? (a,b) : (b,a)
+            length(links[h]) < 4 || return nothing
+            push!(links[h],k)
+        elseif a == b
             degree[i] += 1
             degree[j] += 1
             if radial
@@ -45,10 +56,18 @@ function profile_chain(m, Y, ids, axis, center, tol, radial)
     end
     for (i,j,k) in m.facets
         a,b,c = label[i],label[j],label[k]
+        (middle[a] || middle[b] || middle[c]) && continue
         (a==b) + (b==c) + (c==a) == 1 || return nothing
     end
     for (a,fiber) in enumerate(fibers)
-        if radial
+        if middle[a]
+            length(links[a]) >= 3 || return nothing
+            ends = unique!(links[a])
+            length(ends)==2 || return nothing
+            i,j = minmax(ends...)
+            j in links[i] || return nothing
+            push!(get!(Vector{Int},between,(i,j)),a)
+        elseif radial
             if section[a][2] <= 2tol
                 length(fiber) == 1 && length(links[a]) == 1 || return nothing
             else
@@ -63,19 +82,36 @@ function profile_chain(m, Y, ids, axis, center, tol, radial)
             abs(sweep[a]-(hi-lo)) <= 2tol || return nothing
         end
     end
-    first_end = findfirst(v -> length(v)==1,links)
+    for ((i,j),samples) in between
+        if radial
+            length(samples) >= 6 || return nothing
+        end
+        u = sum(k -> section[k], samples)/length(samples)
+        all(k -> norm(section[k]-u) <= 2tol,samples) || return nothing
+        a,b = u-section[i],section[j]-u
+        min(norm(a),norm(b)) > 16tol && dot(a,b)>0 || return nothing
+        section[first(samples)] = u
+        for k in samples
+            label[only(fibers[k])] = first(samples)
+        end
+    end
+    main = findall(!,middle)
+    length(main) >= 4 || return nothing
+    first_end = findfirst(k -> length(links[k])==1,main)
     closed = isnothing(first_end)
-    start = something(first_end,1)
+    start = closed ? first(main) : main[first_end]
     order = Int[]
     last,k = 0,start
-    for _ in 1:nf
+    for _ in eachindex(main)
         push!(order,k)
         next = findfirst(!=(last),links[k])
         isnothing(next) && break
         last,k = k,links[k][next]
+        candidates = get(between,minmax(last,k),nothing)
+        isnothing(candidates) || push!(order,first(candidates))
         k == start && break
     end
-    length(order)==nf || return nothing
+    length(order)==length(main)+length(between) && length(order) >= 6 || return nothing
     return (; order,closed,section,label)
 end
 
@@ -116,6 +152,10 @@ function profile_tangent(P, normal, tol, limit)
     return zero(Vec3)
 end
 
+# An edge joining distinct levels of a verified revolution crosses a
+# band. Section turns on ring edges themselves are always nonnegative.
+const CROSS_BAND = -1.0
+
 function profile_angles!(turn, E, ids, axis, center, tol, radial)
     m = E.mesh
     Y = zeros(Vec3,length(m.points))
@@ -129,7 +169,7 @@ function profile_angles!(turn, E, ids, axis, center, tol, radial)
     order,closed,P,label = graph
     normal = radial ? Vec3(0,0,1) : axis
     n = length(order)
-    angles = fill(NaN,n)
+    angles = fill(NaN,length(P))
     for (i,k) in enumerate(order)
         function samples(sign)
             return [P[order[mod1(j,n)]] for j in i:sign:(i+min(n-1,6)*sign) if closed || 1<=j<=n]
@@ -148,8 +188,19 @@ function profile_angles!(turn, E, ids, axis, center, tol, radial)
             angles[k] = 0.0
         end
     end
+    sampled = radial && any(isfinite,angles)
     for (e,(i,j)) in enumerate(m.edges)
-        label[i] == label[j] && (turn[e] = angles[label[i]])
+        if label[i] == label[j]
+            turn[e] = angles[label[i]]
+        elseif sampled
+            # This chord crosses a band. A meridian of a sampled
+            # revolution does not add a corner to its section.
+            x = SurfaceModels.project(m.points[i]-center,axis)
+            y = SurfaceModels.project(m.points[j]-center,axis)
+            if dot(x,y) > cos(E.settings.steepest_turn)*norm(x)*norm(y)
+                turn[e] = CROSS_BAND
+            end
+        end
     end
     return true
 end
@@ -177,7 +228,20 @@ function profile_turns(E,normals)
     w,W = eigen(Symmetric(Matrix(C)))
     a,b = w[2]-w[1],w[3]-w[2]
     if min(a,b) < 1e-5w[3] && max(a,b) > 1e-5w[3]
-        profile_angles!(turn,E,ids,Vec3(W[:,a < b ? 3 : 1]),center,tol,true)
+        profile_angles!(turn,E,ids,Vec3(W[:,a < b ? 3 : 1]),center,tol,true) && return turn
+    end
+    # A sample added at the center of a curved cell tips the side
+    # normals out of the plane normal to a translation. In a symmetric
+    # sweep the direction is still a principal axis of the vertices.
+    if any(x -> x[2]==0,m.neighbors)
+        for k in 1:3
+            t = Vec3(W[:,k])
+            parallel = count(m.edges) do (i,j)
+                norm(SurfaceModels.project(X[i]-X[j],t)) <= 2tol
+            end
+            parallel >= 4 || continue
+            profile_angles!(turn,E,ids,t,center,tol,false) && return turn
+        end
     end
     return turn
 end

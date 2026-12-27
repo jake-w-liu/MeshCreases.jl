@@ -68,6 +68,32 @@ function resolved_in_frame(a,b,c)
     return area > 128eps()*width
 end
 
+# A soup of independently rounded facets can close to a shell, while
+# every edge of the input remains a boundary. Treat the join as a model
+# of the wall only with complete, one-to-one facet correspondence,
+# unique double incidence, no loose ends and negligible motion.
+function stitched_shell(b, Y, faces)
+    c = b.connection
+    c.joined > 0 && iszero(c.refused) || return nothing
+    m = b.mesh
+    length(m.facets)==length(faces) && all(x -> x[2]>0,m.neighbors) || return nothing
+    allunique(c.facet) || return nothing
+    # Indexed patches can meet at a physical gap. Accept only differences
+    # on the scale of double-precision arithmetic there. For a soup of
+    # completely independent triangles allow one rounding radius.
+    radii = length(Y)==3length(faces) ? max(128eps(),b.resolution) : 128eps()
+    all(p -> p[1] != p[2],m.edges) || return nothing
+    welded = [map(i -> c.vertex[i],t) for t in faces]
+    for t in faces
+        for k in 1:3
+            i,j = t[k],t[next_side(k)]
+            displacement = norm(Y[i]-m.points[c.vertex[i]])
+            displacement <= min(radii,norm(Y[i]-Y[j])/128) || return nothing
+        end
+    end
+    return welded
+end
+
 function MeshAnalysis(points, triangles; settings=Settings())
     check_settings(settings)
     X, raw = check_mesh(points,triangles)
@@ -128,14 +154,6 @@ function MeshAnalysis(points, triangles; settings=Settings())
         sort!(faces)
         unique!(faces)
         index(a,b) = get(edge, minmax(original[a],original[b]), 0)
-        contact = contact_faces(Y, faces, 128eps())
-        for i in eachindex(faces)
-            t = faces[i]
-            contact[i] || continue
-            for k in 1:3
-                reason[index(t[k],t[next_side(k)])] = :joint
-            end
-        end
         # A translation or a change of units erases decimal grid
         # information. Infer the unit of the last printed digit on
         # the actual inputs and carry its length into this frame.
@@ -150,6 +168,16 @@ function MeshAnalysis(points, triangles; settings=Settings())
         end
         profile = ProfileEvidence(collect_evidence(Y,faces,settings;supplied))
         b = profile.base
+        shell = stitched_shell(b,Y,faces)
+        contact = isnothing(shell) ? contact_faces(Y,faces,128eps()) :
+                                     contact_faces(b.mesh.points,shell,128eps())
+        for i in eachindex(faces)
+            t = faces[i]
+            contact[i] || continue
+            for k in 1:3
+                reason[index(t[k],t[next_side(k)])] = :joint
+            end
+        end
         # Preserve every input side even when stitching created a many-to-one
         # correspondence. Conflicting incidences must not inherit a mark.
         mapping = Tuple{Int,Int}[]
@@ -161,7 +189,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
                 reason[i] = :errors
                 continue
             end
-            if minmax(b.edges[e]...) != minmax(a,c) || Y[a] != b.mesh.points[a] || Y[c] != b.mesh.points[c]
+            if isnothing(shell) && (minmax(b.edges[e]...) != minmax(a,c) || Y[a] != b.mesh.points[a] || Y[c] != b.mesh.points[c])
                 reason[i] = :joint
             end
             push!(mapping,(i,e))

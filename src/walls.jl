@@ -190,10 +190,14 @@ function wall_choices(group::AnalysisGroup,wave)
         end
         theta = group.sections[e]
         if isfinite(theta) && !a.elliptic[e] && fit !== :boundary
-            suggested = theta > weak
+            suggested = if theta == CROSS_BAND
+                candidate && (group.alternative[e] || !(fit in (:quadric,:unresolved)))
+            else
+                theta > 0
+            end
             if suggested != candidate
                 candidate = suggested
-                reason = theta > 0 && !suggested ? :weak : :facets
+                reason = 0 < theta < weak ? :weak : :facets
                 evidence = false
             end
         end
