@@ -27,7 +27,7 @@ function plates(E)
         unique!(points)
         push!(vertices, points)
     end
-    return (; byface, vertices, rounding = MC.rounding_error(mesh.points))
+    return (; byface, vertices, rounding = MC.rounding_error(MC.used_points(E)))
 end
 
 # In coordinates along and across the proposed crease, check that

@@ -27,7 +27,7 @@ function internal_wall(E)
     on_skin, on_wall = falses(nv), falses(nv)
     shell_parent = collect(1:nv)
     wall_parent = collect(1:nv)
-    tol = max(256eps(E.size), 8MC.rounding_error(X))
+    tol = max(256eps(E.size), 8MC.rounding_error(MC.used_points(E)))
     middle = V[]
     for (sides, copies) in faces
         target = copies == 1 ? on_skin : on_wall

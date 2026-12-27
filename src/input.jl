@@ -13,7 +13,9 @@ uncertain edges undecided. A mark records agreement with the local tests and may
 
 The triangles need not share their vertices, and they need not have the same orientation. At a
 crease, the outward normals of two smooth walls differ, and a wave is diffracted. Free edges of open
-surfaces are creases, too. For several wavelengths, use [`Evidence`](@ref) and [`decide`](@ref).
+surfaces are creases, too. All coordinates must be finite. Points unused by the triangles retain their
+input numbers but have no effect on the geometry. For several wavelengths, use [`Evidence`](@ref)
+and [`decide`](@ref).
 
 ```julia
 points = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]

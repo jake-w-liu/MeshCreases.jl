@@ -402,14 +402,26 @@ struct Connection
     vertex::Vector{Int}                 # the copy that stands for each vertex of the input
     joined::Int                         # vertices that were joined to another copy
     refused::Int                        # points that lie close together, but could not be joined without a guess
+    used::Union{Nothing,Vector{Int}}     # indices in the input facets, or nothing when they use every point
 end
+
+# Preserve input indices for every edge and for the vertex map. Only the
+# coordinates referenced by a facet determine the scale and precision.
+function used_indices(points, facets)
+    used = falses(length(points))
+    for t in facets, v in t
+        used[v] = true
+    end
+    return all(used) ? nothing : findall(used)
+end
+used_points(points, indices) = isnothing(indices) ? points : view(points, indices)
 
 """
 Surface with paired sides and one orientation, without repeated facets, facets without area and open
 slits. `rounding` is the rounding error of the coordinates, `steepest` the largest turn of a smooth
 wall at one edge. The third result holds the pairs of edges that lie on both sides of a gap.
 """
-function connect(input_points, input_facets, rounding, steepest)
+function connect(input_points, input_facets, rounding, steepest, used=used_indices(input_points, input_facets))
     points = copy(input_points)
     longest_side(t) = maximum(s -> norm(points[t[next_side(s)]] - points[t[s]]), 1:3)
     has_area(t) = norm(area_vector(points, t)) > 2rounding * longest_side(t)
@@ -430,7 +442,7 @@ function connect(input_points, input_facets, rounding, steepest)
         for side in eachindex(mate)
             is_open(side) && append!(ends, side_corners(facets, side)[1:2])
         end
-        radii = copy_radii(points)
+        radii = copy_radii(used_points(points, used))
         radius = radii[1]
         candidates = with_neighbors(points, facets, sort!(unique(ends)), radius)
         copy_of, refused = find_copies(points, facets, candidates, radii)
@@ -511,7 +523,7 @@ function connect(input_points, input_facets, rounding, steepest)
     facet_edges = [oriented_sides(f, ntuple(s -> edge_of[side_number(f, s)], 3)) for f in eachindex(facets)]
     surface = Surface(points, oriented_corners.(eachindex(facets)), edges, neighbors, facet_edges)
     joined = count(v -> vertex[v] != v, eachindex(points))
-    connection = Connection(from, [oriented_sides(f, sides[f]) for f in eachindex(facets)], vertex, joined, refused)
+    connection = Connection(from, [oriented_sides(f, sides[f]) for f in eachindex(facets)], vertex, joined, refused, used)
     return surface, connection, [(edge_of[side], edge_of[other]) for (side, other) in gaps]
 end
 

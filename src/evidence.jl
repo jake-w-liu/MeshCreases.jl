@@ -30,6 +30,8 @@ struct Evidence
     settings::Settings
 end
 
+used_points(e::Evidence) = used_points(e.mesh.points, e.connection.used)
+
 "The walls beside every edge. They end at the edges marked in `stops`."
 struct Walls
     mesh::Surface
@@ -59,12 +61,15 @@ function look_at_both_sides!(walls::Walls, edges)
 end
 
 function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, settings::Settings)
-    mesh, connection, across = connect(points, triangles, 4sqrt(3) * eps(largest_coordinate(points)), ALLOWANCE * settings.steepest_turn)
+    used = used_indices(points, triangles)
+    coordinates = used_points(points, used)
+    mesh, connection, across = connect(points, triangles, 4sqrt(3) * eps(largest_coordinate(coordinates)),
+                                       ALLOWANCE * settings.steepest_turn, used)
     n = length(mesh.edges)
     inner = [e for e in 1:n if is_inner(mesh, e)]
     sensitivities = [is_inner(mesh, e) ? sensitivity(mesh, e) : 0.0 for e in 1:n]
     # The positions are known up to the rounding of the numbers and up to the distance of joined copies.
-    rounding = max(rounding_error(points), maximum(norm(x - points[v]) for (x, v) in zip(points, connection.vertex)))
+    rounding = max(rounding_error(coordinates), maximum(norm(x - points[v]) for (x, v) in zip(points, connection.vertex)))
     roundoff = rounding .* sensitivities .+ 1e-9
     flat = BitVector([is_inner(mesh, e) && abs(mesh.turns[e]) <= roundoff[e] for e in 1:n])
 
@@ -90,10 +95,10 @@ function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, set
     # Its walls end at more edges, for example around a facet that cuts across a rim. They must be as near to the facets.
     distances = max.(distances, distances_from_wall(walls))
     curvatures = max.(curvatures, [largest_curvature(walls.views[e], settings) for e in 1:n])
-    joints, joint_bends, partial_contact = turns_at_joints(walls, across, copy_radii(points)[1])
-    used_points = mesh.points[sort!(unique(v for t in mesh.facets for v in t))]
+    joints, joint_bends, partial_contact = turns_at_joints(walls, across, copy_radii(coordinates)[1])
+    surface_points = mesh.points[sort!(unique(v for t in mesh.facets for v in t))]
     return Evidence(mesh, roundoff, flat, rows, hidden, distances, curvatures, likely_curvatures, walls.stops, excess, errors, joints, joint_bends, partial_contact,
-        enclosing_diameter(used_points), connection, edges_of_input(triangles, mesh, connection)..., settings)
+        enclosing_diameter(surface_points), connection, edges_of_input(triangles, mesh, connection)..., settings)
 end
 
 """

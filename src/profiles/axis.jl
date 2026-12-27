@@ -29,6 +29,7 @@ project(x, t) = x-dot(t, x)*t
 function caps(E, pl, tol)
     m = E.mesh
     X = m.points
+    samples = MC.used_points(E)
     any(x -> x[2] < 0, m.neighbors) && return Cap[]
     if any(x -> x[2] == 0, m.neighbors)
         # For a mesh open at both ends, the boundary curves supply
@@ -56,7 +57,7 @@ function caps(E, pl, tol)
             norm(A) > tol^2 || return Cap[]
             t = normalize(A)
             all(i -> abs(dot(t, X[i]-c)) < tol, R) || return Cap[]
-            lo, hi = extrema(x -> dot(t, x-c), X)
+            lo, hi = extrema(x -> dot(t, x-c), samples)
             lo >= -tol || hi <= tol || return Cap[]
             push!(rims, Cap(lo >= -tol ? t : -t, c, 0, R))
         end
@@ -79,7 +80,7 @@ function caps(E, pl, tol)
         norm(A) > tol^2 || continue
         t = normalize(A)
         all(i -> abs(dot(t, X[i]-C)) < tol, pl.vertices[k]) || continue
-        lo, hi = extrema(x -> dot(t, x-C), X)
+        lo, hi = extrema(x -> dot(t, x-C), samples)
         lo >= -tol || hi <= tol || continue
         push!(res, Cap(lo >= -tol ? t : -t, C, k, ring))
     end

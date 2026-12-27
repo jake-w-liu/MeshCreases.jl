@@ -21,6 +21,10 @@ s = select_edges(points, triangles, wavelength)
 The triangles need not share their points, and they need not have the same orientation. If something is wrong with the input, an error
 says what it is.
 
+A point that no triangle references keeps its number in the vertex map. Its
+coordinates must be finite. The method excludes it from the geometry and from
+the estimates of coordinate precision.
+
 ## 3. Result
 
 `s.edges` holds the edges as pairs of point numbers. All other vectors below have one entry for each edge.
