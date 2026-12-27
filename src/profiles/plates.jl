@@ -27,7 +27,7 @@ function plates(E)
         unique!(points)
         push!(vertices, points)
     end
-    return (; byface, vertices, rounding = MC.rounding_error(MC.used_points(E)))
+    return (; byface, vertices, rounding = E.resolution)
 end
 
 # In coordinates along and across the proposed crease, check that

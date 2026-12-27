@@ -76,13 +76,14 @@ If the numbers are not in single precision, a body far from the origin would get
 without a reason. The radius is then at most a millionth of the size of the body, the usual
 tolerance of CAD programs.
 """
-function copy_radii(points)
+function copy_radii(points, supplied=0.0)
     largest = largest_coordinate(points)
     extent = maximum(i -> maximum(x -> x[i], points) - minimum(x -> x[i], points), 1:3)
     single = 2sqrt(3) * 2.0^-23 * largest
     radii = [in_single_precision(points) ? single : min(single, 1e-6extent), 2sqrt(3) * 2.0^-52 * largest]
     unit = printed_unit(points, largest)
     unit > 0 && push!(radii, sqrt(3) * unit)
+    supplied > 0 && !(supplied in radii) && push!(radii,supplied)
     return sort!(radii; rev=true)
 end
 
@@ -446,7 +447,7 @@ Surface with paired sides and one orientation, without repeated facets, facets w
 slits. `rounding` is the rounding error of the coordinates, `steepest` the largest turn of a smooth
 wall at one edge. The third result holds the pairs of edges that lie on both sides of a gap.
 """
-function connect(input_points, input_facets, rounding, steepest, used=used_indices(input_points, input_facets))
+function connect(input_points, input_facets, rounding, steepest, used=used_indices(input_points, input_facets); supplied=0.0)
     points = copy(input_points)
     longest_side(t) = maximum(s -> norm(points[t[next_side(s)]] - points[t[s]]), 1:3)
     has_area(t) = norm(area_vector(points, t)) > 2rounding * longest_side(t)
@@ -467,7 +468,7 @@ function connect(input_points, input_facets, rounding, steepest, used=used_indic
         for side in eachindex(mate)
             is_open(side) && append!(ends, side_corners(facets, side)[1:2])
         end
-        radii = copy_radii(used_points(points, used))
+        radii = copy_radii(used_points(points, used), supplied)
         radius = radii[1]
         candidates = with_neighbors(points, facets, sort!(unique(ends)), radius)
         copy_of, refused = find_copies(points, facets, candidates, radii)

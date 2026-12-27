@@ -11,6 +11,7 @@ struct MeshAnalysis
     panels::FacetEdges
     reason::Vector{Symbol}
     groups::Vector{AnalysisGroup}
+    flat_joints::Vector{Int}
 end
 
 struct EdgeAnalysis
@@ -104,7 +105,13 @@ function MeshAnalysis(points, triangles; settings=Settings())
                 reason[index(t[k],t[next_side(k)])] = :joint
             end
         end
-        profile = ProfileEvidence(Y,faces; settings)
+        # A translation or a change of units erases decimal grid
+        # information. Infer the unit of the last printed digit on
+        # the actual inputs and carry its length into this frame.
+        source = view(X,original)
+        unit = printed_unit(source,largest_coordinate(source))
+        supplied = sqrt(3)*ldexp(unit,power)
+        profile = ProfileEvidence(collect_evidence(Y,faces,settings;supplied))
         b = profile.base
         # Preserve every input side even when stitching created a many-to-one
         # correspondence. Conflicting incidences must not inherit a mark.
@@ -125,7 +132,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
         unique!(mapping)
         push!(groups, AnalysisGroup(profile,power,mapping))
     end
-    return MeshAnalysis(panels,reason,groups)
+    return MeshAnalysis(panels,reason,groups,flat_contacts(X,F,panels))
 end
 
 """
@@ -160,5 +167,6 @@ function decide(analysis::MeshAnalysis, wavelength::Real)
             reason[i] = s.reason[e]
         end
     end
+    ray[analysis.flat_joints] .= false
     return EdgeAnalysis(copy(p.edges),copy(p.kind),copy(p.turn),decision,ray,reason,copy(p.sides),copy(p.vertex))
 end

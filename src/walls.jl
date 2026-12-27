@@ -86,7 +86,10 @@ function AnalysisGroup(profile,power,mapping)
         left = sampled[planes.byface[f]]
         right = sampled[planes.byface[g]]
         steep = t > ALLOWANCE*E.settings.steepest_turn
-        if E.creases[e] && !E.flat[e] && !q.smooth[e] && !a.unsampled[e] &&
+        # A regular succession of similar turns also fits a corrugated
+        # wall. Interior samples along two rails alone cannot settle it.
+        isolated = all(r -> r.behind < t/SIMILAR, E.rows[e])
+        if isolated && E.creases[e] && !E.flat[e] && !q.smooth[e] && !a.unsampled[e] &&
             (left && right || steep && ((left && across_plate(E,planes,e,g)) ||
                                         (right && across_plate(E,planes,e,f))))
             fit[e] = :panel
@@ -111,6 +114,16 @@ function AnalysisGroup(profile,power,mapping)
                 angle[e] = jump
             elseif max(jump,variation,uncertainty) < 1e-8
                 fit[e] = :continuous
+            end
+        end
+        if fit[e] === :jump
+            # A large extrapolated jump on a nearly flat chord can arise
+            # from cancellation or two spurious extrapolations. Require
+            # agreement with the independent bend and its local scale.
+            reach = sum(r -> r.bound,E.rows[e])
+            attributable = abs(t-angle[e]) <= E.settings.straight*t
+            if !isolated || !attributable || 2reach > E.settings.straight*t
+                fit[e] = :possible
             end
         end
     end

@@ -128,7 +128,7 @@ function quadric_jumps(E)
     faces = Int[]
     seen = zeros(Int, length(m.points))
     reached = zeros(Int, nf)
-    error = MC.rounding_error(MC.used_points(E))
+    error = E.resolution
     fit_normals = Point[]
     for v in eachindex(m.points)
         any(e -> MC.is_inner(m, e)&&!E.flat[e], inc[v]) || continue

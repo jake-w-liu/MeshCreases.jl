@@ -121,3 +121,42 @@ function contact_faces(X, F, tol)
     end
     return contact
 end
+
+# In a normal section through a shared side, two solids in contact
+# contribute two coincident rays for their internal wall. The other two
+# rays must be antiparallel for their *exterior* to be a single plane.
+# Keep the physical mark undecided. A repeated or two-sided sheet can
+# have the same incidence even without solid material on both sides.
+function flat_contacts(X, F, panels)
+    rays = Dict{Int,Vector{Vec3}}()
+    for (j,sides) in enumerate(panels.sides), k in 1:3
+        i = sides[k]
+        i > 0 && panels.kind[i] === :junction || continue
+        a,b = panels.edges[i]
+        c = F[j][next_side(next_side(k))]
+        p,q,r = X[a],X[b],X[c]
+        # Work in local units, including for input near the exponent limits.
+        power = -exponent(max(maximum(abs,p),maximum(abs,q),maximum(abs,r)))
+        origin = ldexp.(p,power)
+        u,v = ldexp.(q,power)-origin,ldexp.(r,power)-origin
+        transverse = cross(cross(u,v),u)
+        good = norm(transverse) > 256eps()*norm(u)^2*norm(v)
+        push!(get!(Vector{Vec3},rays,i),good ? normalize(transverse) : zero(Vec3))
+    end
+    flat = Int[]
+    for (i,arms) in rays
+        length(arms) == 4 && all(!iszero,arms) || continue
+        # Require a unique coincidence. Four distinct arms, or a
+        # duplicated fold, do not determine an exterior continuation.
+        coincidences = 0
+        opposite = false
+        for a in 1:3, b in a+1:4
+            norm(arms[a]-arms[b]) <= TIE || continue
+            coincidences += 1
+            c,d = filter(k -> k != a && k != b, (1,2,3,4))
+            opposite = norm(arms[c]+arms[d]) <= TIE
+        end
+        coincidences == 1 && opposite && push!(flat,i)
+    end
+    return sort!(flat)
+end
