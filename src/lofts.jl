@@ -644,6 +644,7 @@ end
 # consistent sign along it. Preserve it as a ray hypothesis only.
 const PARTIAL_TURN = -5.0
 const SLIDING_TURN = -6.0
+const UNCERTAIN_TURN = -7.0
 
 function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=nothing)
     m=E.mesh
@@ -673,7 +674,13 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=no
     h=z[end]-z[1]
     k=model.k
     err=k>0 ? 16h*tol/min(z[k]-z[k-1],z[k+1]-z[k]) : 0.
-    sliding=regular && k>0 && sliding_section(rows.axis,tangents,model.jump,degree,margin,err)
+    motion=regular && k>0 ? section_motion(rows.axis,tangents,model.jump,degree,margin,err) : nothing
+    frame=if !isnothing(varying) && k>0 && (!regular || motion isa BitVector)
+        moving_section(E,rows,tol,k,tangents)
+    else
+        :none
+    end
+    flexible |= frame!==:none && !polar
     for (e,(a,b)) in enumerate(m.edges)
         l=rows.labels[a]
         # A closed cap and a verified side strip support a rim ray
@@ -704,6 +711,25 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=no
         velocity(Y,i)=Vec3(Y[3i-2],Y[3i-1],Y[3i])
         x,y=index[a],index[b]
         u,v=velocity(model.jump,x),velocity(model.jump,y)
+        resolved(t,j)=abs(dot(cross(rows.axis,t),j)) >
+                      norm(t)*err+margin*(norm(j)+err)
+        if frame!==:none
+            # Closely spaced stations can match a tangential shift
+            # within position tolerance and still resolve a jump in
+            # the normal velocity. Check both measurements.
+            change=resolved(tangents[x],u) || resolved(tangents[y],v)
+            if change || frame===:tangential
+                turn[e]=change ? PARTIAL_TURN : SLIDING_TURN
+                continue
+            end
+        end
+        if motion isa BitVector
+            # The two angular directions number the same interval
+            # from different ends, including the closing chord.
+            i=mod1(x+1,samples)==y ? x : y
+            turn[e]=motion[i] ? PARTIAL_TURN : UNCERTAIN_TURN
+            continue
+        end
         da,db=dot(normal,u),dot(normal,v)
         if da*db<=0 || min(abs(da),abs(db))<=err
             # The normal jump can vanish at one point of the chord.
@@ -711,8 +737,6 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=no
             # A tangential reparameterization can give opposite chord
             # signs even on a completely smooth rotating cylinder.
             if regular
-                resolved(t,j)=abs(dot(cross(rows.axis,t),j)) >
-                              norm(t)*err+margin*(norm(j)+err)
                 if resolved(tangents[x],u) || resolved(tangents[y],v)
                     turn[e]=PARTIAL_TURN
                 end
@@ -725,6 +749,6 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=no
         min(norm(a1),norm(a2))>h*norm(axis) || continue
         # A transverse change on the straight chord can disagree
         # with a tangential change on the fitted ring.
-        turn[e]=sliding ? SLIDING_TURN : atan(norm(cross(a1,a2)),dot(a1,a2))
+        turn[e]=motion===:sliding ? SLIDING_TURN : atan(norm(cross(a1,a2)),dot(a1,a2))
     end
 end

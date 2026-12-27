@@ -241,12 +241,12 @@ end
 # A kink in the paths of the vertices can be a change of sampling
 # speed. Test whether the whole fitted velocity change is tangential.
 # Testing only the sampled angles could alias a transverse oscillation.
-function sliding_section(axis,T,jump,d,margin,err)
+function section_motion(axis,T,jump,d,margin,err)
     n=length(T)
     J=[Vec3(jump[3i-2],jump[3i-1],jump[3i]) for i in 1:n]
     signed(t,j)=dot(cross(axis,t),j)
     all(i->abs(signed(T[i],J[i]))<=err*norm(T[i]) &&
-           abs(dot(axis,J[i]))<=err/2,1:n) || return false
+           abs(dot(axis,J[i]))<=err/2,1:n) || return nothing
     wave(k,s)=Vec2(reverse(sincospi(2k*s)))
     function series(V)
         center=sum(V)/n
@@ -254,12 +254,100 @@ function sliding_section(axis,T,jump,d,margin,err)
         return s->center+sum(k->H[k]*wave(k,s),1:d)
     end
     velocity=series(J)
-    all(i->norm(velocity(i/n)-J[i])<=err/2,1:n) || return false
+    all(i->norm(velocity(i/n)-J[i])<=err/2,1:n) || return nothing
     tangent=series(T)
     # The determinant has degree at most 2d. Parseval on 4d+1
     # samples and Cauchy-Schwarz bound its supremum by the Euclidean
     # norm of those samples. The section test bounds the speed below
     # by margin, so division gives a bound on normal velocity.
     m=4d+1
-    return sum(i->abs2(signed(tangent(i/m),velocity(i/m))),1:m)<=(margin*err/2)^2
+    sum(i->abs2(signed(tangent(i/m),velocity(i/m))),1:m)<=(margin*err/2)^2 &&
+        return :sliding
+
+    # A change can look tangential at every node and still be
+    # transverse inside an interval. Look for a witness on each
+    # arc. The Fourier projection of node errors bounded by err
+    # has pointwise norm at most sqrt(2d+1)*err by Parseval.
+    allowance=sqrt(2d+1)*err
+    function witness(s)
+        t,j=tangent(s),velocity(s)
+        return abs(signed(t,j))>norm(t)*allowance+margin*(norm(j)+allowance)
+    end
+    return BitVector(any(q->witness((i+q)/n),(.25,.5,.75)) for i in 1:n)
+end
+
+sliding_section(axis,T,jump,d,margin,err)=
+    section_motion(axis,T,jump,d,margin,err)===:sliding
+
+# Multiplying a tangent by a varying speed can exceed the angular
+# order of either factor. Fit the scalar displacement along the
+# central ring instead of truncating that product at the sample limit.
+function moving_section(E,rows,tol,k,tangents)
+    n=length(first(rows.rings))
+    d=min(E.settings.passes,(n-4)÷2)
+    d>=2 || return :none
+    X=E.mesh.points
+    axis=rows.axis
+    ref=abs(axis[1])<0.75 ? Vec3(1,0,0) : Vec3(0,1,0)
+    a=normalize(cross(axis,ref))
+    b=cross(axis,a)
+    origin=sum(i->X[i],rows.rings[k])/n
+    project(i)=Vec2(dot(X[i]-origin,a),dot(X[i]-origin,b))
+    P=[Vec2(reverse(sincospi(2l*i/n))) for i in 1:n,l in 1:d]
+    Y=project.(rows.rings[k])
+    H=[sum(i->Y[i]*P[i,l]',1:n)*(2/n) for l in 1:d]
+    Q=[sum(l->H[l]*P[i,l],1:d) for i in 1:n]
+    all(i->norm(Q[i]-Y[i])<=tol,1:n) || return :none
+    margin=2tol*d*(d+1)
+    det(H[1])>0 && minimum(svdvals(H[1]))>margin || return :none
+    B=inv(H[1])
+    tail=sum(l->l*opnorm(B*H[l]),2:d)
+    safety=margin*opnorm(B)
+    tail+safety<1 || return :none
+    # In these coordinates the primary harmonic is the identity.
+    # Bound the magnitude and chord Lipschitz constant of Q'.
+    speed=1+tail
+    change=1+sum(l->l^2*opnorm(B*H[l]),2:d)
+    T=[sum(l->l*H[l]*Vec2(-P[i,l][2],P[i,l][1]),1:d) for i in 1:n]
+    # In the normalized frame a normal displacement involves the
+    # conjugate of a quarter turn by the first harmonic matrix.
+    scale=opnorm(B*(@SMatrix [0. -1.; 1. 0.])*H[1])
+    N=[Vec2(-v[2],v[1]) for v in T]
+    function component(D)
+        c=sum(D)/n
+        V=[sum(i->D[i]*P[i,l],1:n)*(2/n) for l in 1:d]
+        amplitude=abs(c)+sum(norm,V)
+        variation=sum(l->l*norm(V[l]),1:d)
+        return [c+sum(l->dot(V[l],P[i,l]),1:d) for i in 1:n],
+               change*amplitude+speed*variation
+    end
+    kind=:tangential
+    straight=falses(n)
+    for (level,row) in enumerate(rows.rings)
+        R=project.(row)
+        for i in 1:n
+            u=R[i]-R[mod1(i-1,n)]
+            v=R[mod1(i+1,n)]-R[i]
+            flat=dot(u,v)>0 && abs(u[1]*v[2]-u[2]*v[1])<=2tol*norm(u+v)
+            flat && straight[i] && return :none
+            straight[i]=flat
+        end
+        level==k && continue
+        projection(V)=[dot(R[i]-Q[i],V[i])/dot(V[i],V[i]) for i in 1:n]
+        along,budget=component(projection(T))
+        rest=[R[i]-Q[i]-along[i]*T[i] for i in 1:n]
+        if maximum(norm,rest)>tol
+            normal,cost=component(projection(N))
+            all(i->norm(rest[i]-normal[i]*N[i])<=tol,1:n) || return :none
+            kind=:mixed
+            budget+=scale*cost
+        end
+        # The product inequality bounds the change of each term.
+        # Linear blends inherit the bound shared by their two ends.
+        tail+budget+safety<1 || return :none
+    end
+    for i in 1:n
+        tangents[i]=T[i][1]*a+T[i][2]*b
+    end
+    return kind
 end

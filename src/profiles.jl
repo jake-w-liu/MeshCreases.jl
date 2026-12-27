@@ -98,7 +98,7 @@ of the wavelength, the geometric decision remains `:undecided`.
 function decide(evidence::ProfileEvidence, wavelength::Real)
     wave = check_wavelength(wavelength)
     base, q, a = evidence.base, evidence.quadrics, evidence.axes
-    local_result = decide(base, wave)
+    local_result = local_decision(base, wave, TIE)
     prior = local_result.label .=== :crease
     n = length(prior)
     wave = working_wave(base, wave)

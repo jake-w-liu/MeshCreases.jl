@@ -109,7 +109,7 @@ function ellipse_model(P, t, tol)
         v = B*y+l
         norm(v) > sqrt(v0) && abs(dot(y, v+l)+f) <= 2v0*norm(v) || return nothing
     end
-    return (;o,u,w,r,B,l)
+    return (;o,u,w,r,B,l,sigma=F.S[5])
 end
 
 ellipse(P,t,tol) = !isnothing(ellipse_model(P,t,tol))
@@ -194,7 +194,59 @@ function enddirection(P, t, tol, limit)
     return zero(V), 0
 end
 
-function sectionjumps!(turn, uncertainty, E, X, A, B, S, R, tol)
+# A single chord can represent a straight panel. Two steep corners at
+# the back and an opposite parallel panel support that interpretation.
+function backed_arc!(mask,E,U,R,t,tol)
+    n=length(U)
+    n>=9 || return
+    pt(i)=U[mod1(i,n)]
+    limit=E.settings.steepest_turn
+    err=max(4E.resolution,sqrt(eps())*E.size,tol)
+    steep(u,v)=atan(norm(cross(u,v)),dot(u,v))>limit+8err/min(norm(u),norm(v))
+    for i in 1:n
+        a,b,c,d=pt(i),pt(i+1),pt(i+2),pt(i+3)
+        u,v,w=b-a,c-b,d-c
+        min(norm(u),norm(v),norm(w))>16err || continue
+        steep(u,v) && steep(v,w) || continue
+        dot(u,w)<0 && norm(cross(u,w))<=2tol*(norm(u)+norm(w)) || continue
+        P=[pt(j) for j in i+3:i+n]
+        fit=ellipse_model(P,t,tol)
+        isnothing(fit) && continue
+        o,x,y,r,B,l,sigma=fit
+        function gradient(p)
+            z=(p-o)/r
+            g=B*XY(dot(x,z),dot(y,z))+l
+            return g[1]*x+g[2]*y
+        end
+        G=gradient.(P)
+        orientation=sign(dot(t,cross(G[1],G[2])))
+        iszero(orientation) && continue
+        all(1:length(P)-1) do j
+            dot(G[j],G[j+1])>cos(limit)*norm(G[j])*norm(G[j+1]) &&
+                orientation*dot(t,cross(G[j],G[j+1]))>0
+        end || continue
+        # Rows encode zz' with |z| <= sqrt(2). A shift of at most h
+        # changes one row by at most h*(2sqrt(2)+h). Divide the
+        # Frobenius bound by the fifth singular value to bound the
+        # sine of the angle to a compatible unit conic. Resolve its
+        # sign. Its normal at the perturbed point then changes by
+        # at most twice this sine plus the shift itself.
+        h=err/r
+        slope=sqrt(length(P))*h*(2sqrt(2.)+h)/sigma
+        # At the measured points the compatible normal has magnitude
+        # at most |g|+2*slope. Taylor expansion of that same quadratic
+        # gives a second residual bound for each row.
+        residual=h*sqrt(sum(g->(2norm(g)+4slope+h)^2,G))
+        bound=h+2min(slope,residual/sigma)
+        for (k,g,line) in ((i,last(G),u),(i+3,first(G),w))
+            abs(dot(g,line)) > norm(line)*bound+2err*(norm(g)+bound) || continue
+            mask[R[mod1(k,n)].edges].=true
+        end
+    end
+end
+
+
+function sectionjumps!(turn, uncertainty, backed, E, X, A, B, S, R, tol)
     # All noncap samples must lie on the matched panel generators.
     n = length(R)
     n == length(A.cycle) == length(B.cycle) && n >= 6 || return
@@ -203,6 +255,7 @@ function sectionjumps!(turn, uncertainty, E, X, A, B, S, R, tol)
         a, b = S.boundary[k]
         all(i -> min(norm(X[i]-U[a]), norm(X[i]-U[b])) < tol, V) || return
     end
+    backed_arc!(backed,E,U,R,A.axis,tol)
     for (i, r) in enumerate(R)
         L = [U[mod1(i-j, n)] for j in 0:4]
         H = [U[mod1(i+j, n)] for j in 0:4]
@@ -229,6 +282,7 @@ function axis_models(E, pl)
     jump = fill(NaN, n)
     profile = fill(NaN, n)
     uncertainty = fill(Inf, n)
+    backed = falses(n)
     simple = falses(n)
     spanning = falses(n)
     radial = fill(NaN, n)
@@ -249,7 +303,7 @@ function axis_models(E, pl)
         Y = [project(x-A.center, A.axis) for x in m.points]
         S = sides(E, pl, A, B, R)
         S === nothing && continue
-        sectionjumps!(profile, uncertainty, E, Y, A, B, S, R, tol)
+        sectionjumps!(profile, uncertainty, backed, E, Y, A, B, S, R, tol)
         t = A.axis
         H = [primitive(Y[V], t, tol) for V in S.vertices]
         if length(R) == length(A.cycle) == length(B.cycle) && length(R) >= 6
@@ -290,5 +344,5 @@ function axis_models(E, pl)
         radius = 0.0
     end
     unsampled = BitVector([spanning[e] && two_strips(E, pl, e) for e in eachindex(spanning)])
-    return (; radial, radius, spanning, unsampled, elliptic, arcs, simple, jump, profile, uncertainty)
+    return (; radial, radius, spanning, unsampled, elliptic, arcs, simple, jump, profile, uncertainty, backed)
 end

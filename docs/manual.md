@@ -570,6 +570,46 @@ to check for a purely tangential change within the position allowance.
 Where a straight chord suggests a fold and the fitted ring shows only
 sliding, the method omits the ray and withholds the mark.
 
+**Motion between samples.** The jump in velocity can be tangential
+at every vertex and still change the normal between vertices. If
+the vertex test and the continuous bound disagree, the method checks
+the quarter points and the midpoint of each interval. A resolved
+normal jump there supports a ray. An unresolved test leaves the
+earlier guess in place. Both outcomes withhold the physical label.
+
+A tangential displacement also admits another fit. The product of
+a low-order tangent and a low-order speed can require more harmonics
+than either factor. The method fits each ring as the central curve
+plus its derivative times a scalar trigonometric polynomial. The
+scalar is zero on the central ring. Both neighboring strips can
+then meet that ring with the same tangent plane, even if the scalar
+changes slope there.
+
+The method checks every sample and bounds the change of each
+interpolated curve. It multiplies the maximum tangent magnitude
+by the slope bound for the scalar and adds the maximum scalar
+magnitude times the slope bound for the tangent. As in the section
+test above, the total perturbation of the first harmonic must
+satisfy the chord bound. If this interpretation fits, the method
+prefers it for ray tracing and leaves the central joint undecided.
+The positions alone can hide a small fold, especially if stations
+cluster away from the joint. When the tangential fit leaves a residual,
+the method can also fit a scalar displacement along the tangent rotated
+through a right angle. It bounds this second term in the same coordinates
+as the first. This introduces a factor equal to the operator norm of the
+quarter turn in the coordinates of the first harmonic. The two bounds
+together must still satisfy the chord condition.
+
+In both fits the method also checks the jump in the velocity normal to
+the central curve at both ends of each edge. If either jump exceeds the
+combined position and tangent uncertainty, the edge stays in the ray
+set. A mixed displacement alone does not justify removing the edge.
+The profile and assembly classifiers also allow for roundoff at the
+30° threshold used to explain an uncertain label.
+
+Two walls with exactly the same sampled tracks can still have
+opposite physical labels along the entire joint.
+
 Some triangulators split side panels into four triangles. A vertex
 at the mean of the four corners adds no independent measurement of
 the wall. The analysis checks for this construction even if only some
@@ -614,6 +654,23 @@ fit can resolve the same jump. A wider fit can then reach a second
 corner and miss the rail. The method retains the proposed ray in
 this case. Closely spaced samples, a narrow rounded shoulder or perturbations near the
 coordinate resolution can change the guess.
+
+**An arch between two straight flanks.** Sometimes only one chord
+samples each flank. A tangent fit on either side of a rail then lacks
+enough points. The assembly method checks for two parallel flanks
+joined by a base with a steep turn at each end. At least seven points
+must fit one ellipse along the remaining arc. The fitted normals
+must rotate in a consistent direction at steps below the turn limit.
+
+A small angle can be an artifact of the fit. The method bounds how
+much the normal can move when the arc samples move within the position
+allowance. It first uses the fifth singular value of the conic fit,
+then uses the fitted gradients to bound the residual at each sample.
+It also allows both ends of the flank chord to move. If the normal
+still has a component along that chord, the method can add a ray on
+an undecided rail. The bound assumes that the arc is elliptic and
+the flanks are straight. A different smooth wall can pass through
+the same vertices. The physical label stays undecided.
 
 **Nearby folds and rounded shoulders.** On an unresolved chain the method
 also fits two patches through the endpoints, with and without a change

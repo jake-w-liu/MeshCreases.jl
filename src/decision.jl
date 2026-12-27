@@ -70,7 +70,11 @@ end
 Labels for one wavelength from the [`Evidence`](@ref) of a mesh. The wavelength has the unit of the
 points.
 """
-function decide(evidence::Evidence, wavelength::Real)
+decide(evidence::Evidence, wavelength::Real) = local_decision(evidence,wavelength,0.)
+
+# Keep the historical exact cutoff in the original classifier. Use an
+# angular tolerance for reasons in the fitted profile and assembly.
+function local_decision(evidence::Evidence, wavelength::Real, tie)
     wave = working_wave(evidence, check_wavelength(wavelength))
     mesh, settings = evidence.mesh, evidence.settings
     # Two surfaces that are nearer to each other than this are one body for the wave.
@@ -120,7 +124,7 @@ function decide(evidence::Evidence, wavelength::Real)
         elseif any(v -> at_joint[v], mesh.edges[e])
             reason[e] = :joint
         elseif reason[e] === :none
-            reason[e] = missing_proof(evidence, e, crease[e], maximum(v -> seam_turns[v], mesh.edges[e]), tolerance / ALLOWANCE, wave)
+            reason[e] = missing_proof(evidence, e, crease[e], maximum(v -> seam_turns[v], mesh.edges[e]), tolerance / ALLOWANCE, wave, tie)
         end
     end
     return for_input(evidence, crease, proven, reason)
@@ -183,13 +187,13 @@ The reason why the label of `e` has no proof. A crease can be weaker than the be
 of `e` and in the largest turn `beside` of a seam at its ends. A strip between two creases that is narrower than a quarter of a
 wavelength is too small for the wave, and so is a wall that bends with a radius below one wavelength.
 """
-function missing_proof(evidence::Evidence, e, is_crease, beside, near, wave)
+function missing_proof(evidence::Evidence, e, is_crease, beside, near, wave, tie=0.)
     mesh, rows = evidence.mesh, evidence.rows[e]
     turn, excess = mesh.turns[e], evidence.excess[e]
     is_crease && abs(excess) < max(3abs(turn - excess), beside) && return :weak
     is_crease && any(i -> rows[i].closed && height_over(mesh, mesh.neighbors[e][i], e) < wave / 4, 1:2) && return :wave
     is_unexplained(mesh, evidence.rows, e) && return :hidden
-    abs(turn) > pi / 6 && return :facets
+    abs(turn) > pi / 6 + tie && return :facets
     evidence.likely_curvatures[e] * wave > 1 && return :wave
     evidence.distances[e] > near && return :facets
     sharpest = maximum(evidence.likely_curvatures[j] for f in mesh.neighbors[e] for j in mesh.facet_edges[f])

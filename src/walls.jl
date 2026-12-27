@@ -443,7 +443,10 @@ function wall_choices(group::AnalysisGroup,wave)
             reason = abs(E.excess[e]) <= ALLOWANCE*weak ? :weak : :hidden
         end
         theta = group.sections[e]
-        if theta in (PARTIAL_TURN,SLIDING_TURN)
+        if theta==UNCERTAIN_TURN
+            evidence=false
+            reason=:facets
+        elseif theta in (PARTIAL_TURN,SLIDING_TURN)
             candidate=theta==PARTIAL_TURN
             evidence=false
             reason=:facets
@@ -502,6 +505,11 @@ function wall_choices(group::AnalysisGroup,wave)
         if group.varying[e] && candidate && !evidence && !group.corners[e] &&
            !group.traced[e] && group.exterior[e]<=0 && !(fit in (:rim,:jump,:panel))
             candidate=false
+            reason=:facets
+        end
+        if !candidate && !evidence && a.backed[e] && !a.elliptic[e] &&
+           !a.arcs[e] && !a.simple[e] && !group.generators[e] && isnan(theta)
+            candidate=true
             reason=:facets
         end
         marked[i] |= candidate

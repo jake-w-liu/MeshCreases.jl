@@ -43,6 +43,8 @@ labels(result) = Dict(minmax(e...) => (l, p) for (e, l, p) in zip(result.edges, 
     include("varying.jl")
     include("section_rails.jl")
     include("partial_turns.jl")
+    include("backed_arc.jl")
+    include("aliased.jl")
     include("duplicate_panels.jl")
     include("choices.jl")
     include("issues.jl")
