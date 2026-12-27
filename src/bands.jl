@@ -100,12 +100,21 @@ function joined_rims!(turn,E)
         push!(get!(groups,find_root(parent,f),Int[]),f)
     end
     length(groups)>=2 || return
-    tol = 512eps(E.size)
+    # Try roundoff first so a precisely sampled slope change survives
+    # beside another band exported in single precision.
+    tight = 512eps(E.size)
+    loose = min(E.resolution,2eps(Float32)*E.size)
     bands = map(values(groups)) do faces
         boundary = [e for f in faces for e in m.facet_edges[f] if !is_inner(m,e)]
-        length(boundary)>=12 ? round_band(m,faces,boundary,tol) : nothing
+        length(boundary)>=12 || return nothing
+        band = round_band(m,faces,boundary,tight)
+        !isnothing(band) && return (; band..., tol=tight)
+        loose>tight || return nothing
+        band = round_band(m,faces,boundary,loose)
+        isnothing(band) ? nothing : (; band..., tol=loose)
     end
     any(isnothing,bands) && return
+    tol = maximum(b -> b.tol,bands)
     axis = first(bands).a.axis
     for band in bands, c in (band.a,band.b)
         c.r*norm(cross(c.axis,axis))<=tol || return
@@ -115,8 +124,10 @@ function joined_rims!(turn,E)
     height(c) = dot(axis,c.origin)
     ends(b) = minmax(height(b.a),height(b.b))
     sort!(bands;by=ends)
-    all(i -> ends(bands[i])[2] <= ends(bands[i+1])[1]+tol, 1:length(bands)-1) || return
-    for (left,right) in zip(bands,Iterators.drop(bands,1))
+    pairs = zip(bands,Iterators.drop(bands,1))
+    all(ends(l)[2] <= ends(r)[1]+max(l.tol,r.tol) for (l,r) in pairs) || return
+    for (left,right) in pairs
+        tol = max(left.tol,right.tol)
         x = height(left.a)>height(left.b) ? 1 : 2
         y = height(right.a)<height(right.b) ? 1 : 2
         a,b = (left.a,left.b)[x],(right.a,right.b)[y]
@@ -127,16 +138,17 @@ function joined_rims!(turn,E)
         span(c) = height(c.b)-height(c.a)
         slope(c) = (c.b.r-c.a.r)/span(c)
         uncertainty = 4tol*(inv(abs(span(left)))+inv(abs(span(right))))
-        if height(b)-height(a)>tol || abs(a.r-b.r)>tol ||
+        # Working coordinates can round two distinct input samples to
+        # one position. Only a common vertex can support continuation.
+        samples = Set(i for e in L for i in m.edges[e])
+        shared = any(i in samples for e in R for i in m.edges[e])
+        !shared && height(b)<height(a)-tight && continue
+        if !shared || height(b)-height(a)>tol || abs(a.r-b.r)>tol ||
            abs(slope(left)-slope(right))>uncertainty
             turn[L] .= EXPOSED_RIM
             turn[R] .= EXPOSED_RIM
             continue
         end
-        # Distinct end planes can be extremely close. Require a
-        # common sample as well as agreement of the two circles.
-        samples = Set(m.points[i] for e in L for i in m.edges[e])
-        any(m.points[i] in samples for e in R for i in m.edges[e]) || continue
         turn[L] .= JOINED_RIM
         turn[R] .= JOINED_RIM
     end

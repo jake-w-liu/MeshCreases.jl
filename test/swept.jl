@@ -307,3 +307,38 @@ end
         end
     end
 end
+
+@testset "Round bands across a change of precision or an axial slot" begin
+    U = random_rotation(Xoshiro(713831))
+    for (m,n,T,dz,step,taper) in (
+        (17,23,Float32,0.,0.,0.),
+        (17,23,Float32,.021,0.,0.),
+        (11,19,Float32,1e-12,0.,0.),
+        (13,28,Float32,0.,0.,.07),
+        (13,28,Float32,0.,eps(Float32),0.),
+        (11,19,Float64,1e-14,0.,0.),
+        (17,23,Float64,eps(),0.,0.),
+        (17,23,Float64,0.,eps(),0.),
+        (11,19,Float64,0.,0.,1e-10))
+        # The common end of the ideal cylinder is at z=0. Even the
+        # small positive slot is representable in the original file.
+        a = revolved([(line((1.,-.75),(1.,0.)),3)],m)
+        b = revolved([(line((1. + step,dz),(1. + step - taper,dz+.75)),3)],n)
+        X,F = together(a,b)
+        P = [Point(T.(x)) for x in X]
+        join = iszero(dz) && iszero(step) && iszero(taper)
+        for Y in (P,[U*p for p in P])
+            A = MeshAnalysis(Y,F)
+            for w in (.29,2.)
+                s = decide(A,w)
+                at(z) = findall(e -> X[e[1]][3]==X[e[2]][3] && X[e[1]][3] in z,s.edges)
+                ends = at((-.75,dz+.75))
+                rims = at((0.,dz))
+                @test length(ends) == length(rims) == m+n
+                @test all(s.ray[ends])
+                @test all(==(!join),s.ray[rims])
+                @test all(==(:undecided),s.decision[rims])
+            end
+        end
+    end
+end

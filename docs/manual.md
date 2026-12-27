@@ -294,6 +294,20 @@ triangle within the position tolerance. A transverse panel that
 meets the line at just one point supplies no wall along it. For two
 gaps of equal width the method prefers the side closer to parallel,
 then the more nearly opposed pair of inward directions.
+Two open patches can have opposite choices of outward normal. If only
+the two facets bordering a gap reach its midpoint, the method measures
+the turn from the directions into the facets. It uses the contact test
+when another panel also reaches the midpoint.
+
+Two close border sides can be copies of one edge or opposite lips of a
+slot. Without evidence of a single stitched shell, the method withholds
+both marks if the endpoints match within the larger of the coordinate
+resolution and two parts per million of the group diameter. This allows
+each wall one part per million for CAD export. Each mismatch must also
+be at most 1/128 of the shorter side. This check leaves the points and
+ray choices alone. If the design shows only one edge, check the sources
+of both rays and use the mask to avoid counting that edge twice.
+
 When an inferred crease has two equally straight continuations, the
 method leaves the branch unresolved. These rules do not repair a
 self-intersecting model. Check the exact pairs from `mesh_issues`
@@ -308,8 +322,11 @@ for k in eachindex(segments.edges)
 end
 ```
 
-The segment list uses one input point number at each joined vertex. It
-splits long sides at recognized hanging nodes. A fin may meet a pair of
+At a joined vertex the segment list uses the input sample closest to
+the mean of the group’s input points. An exact tie goes to the lower
+input index. With nearly symmetric samples, relabeling the vertices or
+rounding a rotation can select a different representative. A segment
+uses one representative throughout. It splits at recognized hanging nodes. A fin may meet a pair of
 panels that already share a whole side. When selected segments overlap
 on exactly the same line in the representative input coordinates, the
 list splits them at their endpoints. It reports each piece once and
@@ -344,11 +361,14 @@ At a suspected gap it looks for two simple circular rims per band,
 a common axis, and a radius that varies linearly with axial position.
 The triangles must cover a full turn with consistent orientation when
 mapped into angle and axial position. The bands must have disjoint axial
-interiors. When both circles and the slopes agree, a shared sample
+interiors. Each band is fitted first to double precision. If that
+fails, the fit allows for single precision up to the estimated coordinate
+resolution. When both circles and the slopes agree, a shared vertex
 supports omitting the rays on the two facing rims. Distinct end planes,
-a radial step or a change of slope retain rays. These comparisons use
-roundoff in the working coordinates. The corresponding guesses remain
-undecided. A hole, slit or bent axis can defeat this check. The local
+a radial step or a resolved change of slope retain rays. Equal rounded
+positions alone cannot establish a shared vertex. Without a common
+vertex an unbroken tube can still retain both rims. The corresponding
+decisions remain open. A hole, slit or bent axis can defeat this check. The local
 gap test then applies. An actual opening can be indistinguishable from
 a meshing error. Use a mask when the design specifies the gap.
 

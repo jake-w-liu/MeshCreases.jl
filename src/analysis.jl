@@ -115,6 +115,51 @@ function stitched_shell(b, Y, faces)
     return welded
 end
 
+# Do not decide that just one of two close border sides is a physical
+# crease because the other happens to have a stitched endpoint. Allow
+# each border a CAD tolerance of one part per million of the group size.
+# The test can withhold a mark but cannot join points or change rays.
+function uncertain_borders!(reason,kind,Y,faces,index,tolerance)
+    sides = Tuple{Int,Int,Int}[]
+    for t in faces, k in 1:3
+        a,b = t[k],t[next_side(k)]
+        i = index(a,b)
+        kind[i] === :boundary && push!(sides,(a,b,i))
+    end
+    length(sides) > 1 || return
+    # Length is at most sqrt(3) times box span. Padding each box by
+    # 1/64 of the span covers the endpoint test in any orientation.
+    box_pairs(Y,[(a,b,b) for (a,b,_) in sides],1/64) do i,j
+        a,b,h = sides[i]
+        c,d,k = sides[j]
+        u,v,x,y = Y[a],Y[b],Y[c],Y[d]
+        r = min(tolerance,norm(u-v)/128,norm(x-y)/128)
+        if (norm(u-x) <= r && norm(v-y) <= r) || (norm(u-y) <= r && norm(v-x) <= r)
+            reason[h] = reason[k] = :joint
+        end
+    end
+    return
+end
+
+# Joining coincident borders leaves several input vertices for the same
+# working point. Use the copy closest to the group center. Choosing the
+# first coordinate in sorted order changes the endpoints after a rotation.
+# Compare squared distances by their difference, which is small here.
+function segment_vertices(original, Y, center, vertex)
+    all(i -> vertex[i] == i,eachindex(vertex)) && return original
+    best = collect(eachindex(vertex))
+    for i in eachindex(vertex)
+        j = vertex[i]
+        k = best[j]
+        i == k && continue
+        delta = dot(Y[i]-Y[k],(Y[i]-center)+(Y[k]-center))
+        if delta < 0 || (iszero(delta) && original[i] < original[k])
+            best[j] = i
+        end
+    end
+    return original[best]
+end
+
 # An axis with no variation carries no information about the precision
 # of distances. On a planar patch its offset can exceed every length
 # by orders of magnitude, even in a file with six significant digits.
@@ -213,6 +258,11 @@ function MeshAnalysis(points, triangles; settings=Settings())
         end
         contact = isnothing(shell) ? contact_faces(Y,faces,128eps(),same_side) :
                                      contact_faces(b.mesh.points,shell,128eps())
+        if isnothing(shell)
+            # Retain the actual openings. A near match can be either a gap
+            # or separate exports of the same wall border.
+            uncertain_borders!(reason,panels.kind,Y,faces,index,max(b.resolution,2e-6*b.size))
+        end
         if isnothing(shell) && any(contact)
             open = open_panels(b,length(faces))
             if any(open)
@@ -247,7 +297,8 @@ function MeshAnalysis(points, triangles; settings=Settings())
             push!(mapping,(i,e))
         end
         unique!(mapping)
-        push!(groups, AnalysisGroup(profile,power,mapping,original,ldexp(ulp,power)))
+        ray_vertex = segment_vertices(original,Y,center,b.connection.vertex)
+        push!(groups, AnalysisGroup(profile,power,mapping,original,ldexp(ulp,power),ray_vertex))
     end
     return MeshAnalysis(panels,reason,groups,flat_contacts(X,F,panels,valid_faces),crossed,X)
 end
@@ -355,7 +406,7 @@ function selected_segments(analysis, mask)
         for (j,e) in b.parts
             haskey(chosen,j) || continue
             a,c = b.mesh.edges[e]
-            key = minmax(group.original[a],group.original[c])
+            key = minmax(group.ray_vertex[a],group.ray_vertex[c])
             append!(get!(Vector{Int},entries,key),chosen[j])
         end
     end

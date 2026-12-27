@@ -220,3 +220,70 @@ end
         end
     end
 end
+
+@testset "Independently exported borders and their ray endpoints" begin
+    rng = Xoshiro(79254401)
+    for gap in (2.0^-23,2.0^-20,2.0^-13)
+        X = Point[(0,0,0),(1,0,0),(.18,1,0),(0,-gap,0),(1,-gap,0),(.85,-gap,1)]
+        F = [(1,2,3),(4,6,5)]
+        # Smallest gap lies within the weld radius. At the next scale
+        # both sides remain but the two wall borders could be copies.
+        # Only the widest slot resolves both physical creases.
+        joined = gap == 2.0^-23
+        open = gap == 2.0^-13
+        for n in 0:7
+            q = n==0 ? Matrix{Float64}(I,3,3) : random_rotation(rng)
+            p = n==0 ? collect(1:6) : randperm(rng,6)
+            v = invperm(p)
+            G = [map(i->v[i],f) for f in F]
+            isodd(n) && (G = reverse(reverse.(G)))
+            a = MeshAnalysis([Point(q*X[i]) for i in p],G)
+            s = decide(a,.31)
+            key(e) = minmax(p[e[1]],p[e[2]])
+            cols = findall(e -> key(e) in ((1,2),(4,5)), s.edges)
+            @test length(cols)==2 && all(s.ray[cols])
+            @test all(==(open ? :crease : :undecided),s.decision[cols])
+            @test all(==(open ? :none : :joint),s.reason[cols])
+            h = ray_segments(a,s.ray)
+            pieces = Dict(key(e)=>sort(key.(s.edges[i])) for (e,i) in zip(h.edges,h.sources))
+            if joined
+                @test sort(collect(keys(pieces))) == [(1,2),(1,3),(1,6),(2,3),(2,6)]
+                @test pieces[(1,2)] == [(1,2),(4,5)]
+            else
+                @test sort(collect(keys(pieces))) == [(1,2),(1,3),(2,3),(4,5),(4,6),(5,6)]
+                @test all(k -> pieces[k] == [k], keys(pieces))
+            end
+        end
+    end
+end
+
+@testset "Independent wall orientations on the two sides of a joint" begin
+    rng = Xoshiro(10917)
+    g = 2.0^-26
+    for dz in (0.,1e-9,.47), third in (false,true)
+        # Offset the ends so matching vertices cannot close the slit.
+        # Only the first two plates face one another across it.
+        X = Point[(-1,0,0),(1,0,0),(.3,1,0),(-.77,-g,0),(.91,-g,0),
+                  (.2,-1,dz),(-.51,-g/2,0),(.69,-g/2,0),(.1,-g/2,1)]
+        F = [(1,2,3),(4,6,5)]
+        third && push!(F,(7,8,9))
+        for n in 0:15
+            q = n==0 ? Matrix{Float64}(I,3,3) : Matrix(qr(randn(rng,3,3)).Q)
+            a = MeshAnalysis([Point(q*x) for x in X],F)
+            s = decide(a,.31)
+            cols = findall(e -> minmax(e...) in ((1,2),(4,5)),s.edges)
+            @test length(cols)==2
+            @test all(==(:undecided),s.decision[cols])
+            @test all(==(:joint),s.reason[cols])
+            @test all(==(third || dz>.1),s.ray[cols])
+            @test all(==(third || dz>0),decide(a,1e-9).ray[cols])
+            if !third
+                group = only(a.groups)
+                b = group.profile.base
+                h = Dict(group.mapping)
+                parts = Dict(b.parts)
+                @test all(i -> isapprox(b.joints[parts[h[i]]],atan(dz,1-g);atol=1e-13),cols)
+            end
+        end
+    end
+end

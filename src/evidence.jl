@@ -131,7 +131,7 @@ function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, set
     # Its walls end at more edges, for example around a facet that cuts across a rim. They must be as near to the facets.
     distances = max.(distances, distances_from_wall(walls))
     curvatures = max.(curvatures, [largest_curvature(walls.views[e], settings) for e in 1:n])
-    joints, joint_bends, partial_contact = turns_at_joints(walls, across, copy_radii(coordinates,supplied)[1])
+    joints, joint_bends, partial_contact = turns_at_joints(walls, across, copy_radii(coordinates,supplied)[1]; paired_borders=supplied>0)
     surface_points = mesh.points[sort!(unique(v for t in mesh.facets for v in t))]
     return Evidence(mesh, roundoff, flat, rows, hidden, distances, curvatures, likely_curvatures, walls.stops, excess, errors, joints, joint_bends, partial_contact,
         enclosing_diameter(surface_points), connection, edges_of_input(triangles, mesh, connection)..., settings, resolution, power)

@@ -170,18 +170,19 @@ end
 For every joint the turn between the walls that meet there and the turn that these walls explain by their bend: at a gap,
 and where another wall touches an edge. The turn is infinite if more than two walls meet. All other edges get `NaN`.
 """
-function turns_at_joints(walls::Walls, across, radius)
+function turns_at_joints(walls::Walls, across, radius; paired_borders=false)
     mesh = walls.mesh
     turns = fill(NaN, length(mesh.edges))
     bends = zeros(length(mesh.edges))
     bend(e, f) = first_row!(walls.patch, mesh, e, f, walls.stops, walls.settings).mean
     direction(e) = mesh.points[mesh.edges[e][2]] - mesh.points[mesh.edges[e][1]]
     for (e, other) in across
-        turns[e] = turn_across_gap(mesh, e, other)
+        turns[e] = turn_across_gap(mesh, e, other; stable=paired_borders)
         # Facets of the same orientation pass a common border in opposite directions.
         same = dot(direction(e), direction(other)) < 0 ? 1 : -1
         bends[e] = abs(bend(e, mesh.neighbors[e][1]) + same * bend(other, mesh.neighbors[other][1]))
     end
+    facing = paired_borders ? Dict(across) : nothing
     cells = FacetCells(mesh, radius)
     found = Int[]
     for e in eachindex(mesh.edges)
@@ -194,6 +195,14 @@ function turns_at_joints(walls::Walls, across, radius)
         all(f -> f in mesh.neighbors[e], found) && continue
         for f in mesh.neighbors[e]
             f > 0 && !(f in found) && push!(found, f)
+        end
+        # Two separately oriented open panels need not agree on the
+        # exterior of a solid. When these are exactly the two panels of
+        # a measured gap, keep the turn and bends from their inward
+        # directions. A third panel still requires the contact test.
+        if paired_borders && length(found)==2
+            other = get(facing,e,0)
+            other > 0 && mesh.neighbors[other][1] in found && continue
         end
         number, turn, outer = meeting_walls(mesh, e, found, radius)
         number > 0 || continue
@@ -233,7 +242,7 @@ function distance_from_edge(mesh::Surface, e, x)
 end
 
 "Turn between the facet at the open side `e` and the facet at the open side `other` on the other side of a gap."
-function turn_across_gap(mesh::Surface, e, other)
+function turn_across_gap(mesh::Surface, e, other; stable=false)
     "Direction from the side `j` into its facet, at right angles to the side."
     function inward(j)
         t = mesh.facets[mesh.neighbors[j][1]]
@@ -241,5 +250,9 @@ function turn_across_gap(mesh::Surface, e, other)
         a, b, c = mesh.points[t[k]], mesh.points[t[next_side(k)]], mesh.points[t[next_side(next_side(k))]]
         return normalize(c - a - dot(c - a, b - a) / dot(b - a, b - a) * (b - a))
     end
-    return acos(clamp(-dot(inward(e), inward(other)), -1, 1))
+    a,b = inward(e),inward(other)
+    # The cosine alone loses a shallow turn below sqrt(eps()) and
+    # can give a flat wall a spurious turn of the same size.
+    stable && return atan(norm(cross(a,b)),-dot(a,b))
+    return acos(clamp(-dot(a,b), -1, 1))
 end

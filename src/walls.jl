@@ -141,6 +141,7 @@ struct AnalysisGroup
     power::Int
     mapping::Vector{Tuple{Int,Int}}
     original::Vector{Int}
+    ray_vertex::Vector{Int}
     fit::Vector{Symbol}
     angle::Vector{Float64}
     alternative::BitVector
@@ -149,7 +150,7 @@ struct AnalysisGroup
     traced::BitVector
 end
 
-function AnalysisGroup(profile,power,mapping,original,unit)
+function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex)
     E, q, a = profile.base, profile.quadrics, profile.axes
     m = E.mesh
     n = length(m.edges)
@@ -224,7 +225,7 @@ function AnalysisGroup(profile,power,mapping,original,unit)
     sections = profile_turns(E,normals,unit,planes)
     joint .|= (sections .== JOINED_RIM) .| (sections .== EXPOSED_RIM)
     traced = traced_ridges(E,fit,angle,alternative,joint,q,a)
-    return AnalysisGroup(profile,power,mapping,original,fit,angle,alternative,joint,sections,traced)
+    return AnalysisGroup(profile,power,mapping,original,ray_vertex,fit,angle,alternative,joint,sections,traced)
 end
 
 function wall_choices(group::AnalysisGroup,wave)
