@@ -481,15 +481,19 @@ checks for the same polygonal corner repeated around the section.
 Identical samples can describe a panel joint or a continuous curved
 wall. The method can withhold the label even when it proposes a ray.
 
-Some triangulators split side panels into four triangles. For closed
-bodies with two triangulated caps, each with one central vertex, the
-analysis can recover the rings from their connections in parallel
-planes. It checks successive alignments against one common shape.
+Some triangulators split side panels into four triangles. A vertex
+at the mean of the four corners adds no independent measurement of
+the wall. The analysis checks for this construction even if only some
+panels are split. It can recover rings in parallel planes from two open
+rims or from two caps that each have one central vertex. It checks
+successive alignments against one common shape.
 A sequence of small distortions can add up to a real fold. If the
 common shape fails this test, a joint fit to the paths of the vertices
 can detect a change of slope even at constant mean square radius.
 It measures the jumps along the ellipse normals at both ends of
-the chord. When the sections do have one common shape, the method
+the chord.
+
+When the sections have one common shape, the method
 can detect several separated slope changes in the root mean square
 radius if most stations support the same quadratic bend. Incomplete
 rings, large errors in vertex positions and changes in cross-section
@@ -501,8 +505,10 @@ and up to three separated slope changes. This test uses 9 to 48 rings.
 It checks the changes of secant slope as well as the radii and requires
 at least three residual degrees of freedom. A regular conic or a
 smooth polynomial with comparable accuracy can veto the proposed
-change of slope. Near a cap or on a short
-sequence, a smooth bend can still absorb a real corner.
+change of slope. If a positive, regular branch of a conic fits at
+the coordinate tolerance, it also supplies a smooth interpretation
+between the rings. Near a cap or on a short sequence, a smooth bend
+can still absorb a real corner.
 
 **Weak ridges.** A smooth bend can mask a jump in the tangent plane.
 An additional fit uses points on both sides of a strip around a candidate
@@ -513,8 +519,11 @@ must identify one another as continuations and give compatible votes.
 One short strip between two such continuations can complete the ridge
 if the local fit also supports it. This step cannot bridge two adjacent
 gaps. An explicit height fit can veto a conflicting prediction. The
-two fits use the same data. Their agreement is a consistency check. Closely
-spaced samples, a narrow rounded shoulder or perturbations near the
+two fits use the same data. Their agreement is a consistency check.
+On a rail joining two caps, the transverse profile and a local tangent
+fit can resolve the same jump. A wider fit can then reach a second
+corner and miss the rail. The method retains the proposed ray in
+this case. Closely spaced samples, a narrow rounded shoulder or perturbations near the
 coordinate resolution can change the guess.
 
 **Plate rims and junctions.** A single triangle can give a poor normal

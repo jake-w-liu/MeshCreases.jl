@@ -312,12 +312,22 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex)
     generators=falses(n)
     corners=falses(n)
     loft_turns!(sections,E,planes,generators,corners)
-    all(isnan,sections) && fan_corners!(corners,generators,E)
+    all(isnan,sections) && fan_corners!(corners,generators,E,fit,planes)
     joint .|= (sections .== JOINED_RIM) .| (sections .== EXPOSED_RIM)
     traced = traced_ridges(E,fit,angle,alternative,joint,q,a)
     exterior = exterior_ridges(E,fit,alternative,joint,q,a,sections)
     unresolved = unresolved_rulings(E,planes,alternative)
     return AnalysisGroup(profile,power,mapping,original,ray_vertex,fit,angle,alternative,joint,sections,traced,exterior,unresolved,generators,corners)
+end
+
+# At a rail running from cap to cap, both section tangents and a
+# local fit can resolve the same jump. A wider stencil can then span
+# a second corner and extrapolate beyond the first. Do not erase a
+# proposed ray on the strength of that extrapolation alone.
+function supported_section(a,e,angle,straight)
+    t=a.profile[e]
+    return a.spanning[e] && isfinite(t) && t>SIMILAR*a.uncertainty[e] &&
+           abs(t-angle)<=straight*t
 end
 
 function wall_choices(group::AnalysisGroup,wave)
@@ -345,6 +355,9 @@ function wall_choices(group::AnalysisGroup,wave)
         reason = s.reason[i]
         if fit === :boundary
             candidate = evidence = true
+        elseif fit === :subdivision
+            evidence = false
+            reason = :facets
         elseif fit === :panel
             # A physical edge can fall below the ray resolution. Keep
             # this case separate from a measured zero turn.
@@ -417,7 +430,9 @@ function wall_choices(group::AnalysisGroup,wave)
             candidate = true
             reason = abs(E.excess[e]) <= ALLOWANCE*weak ? :weak : :hidden
         end
-        if !evidence && !s.ruling[i] && !iszero(group.exterior[e])
+        if !evidence && !s.ruling[i] && !iszero(group.exterior[e]) &&
+           !(candidate && group.exterior[e]<0 &&
+             supported_section(a,e,group.angle[e],E.settings.straight))
             candidate = group.exterior[e]>0
             reason = abs(E.excess[e]) <= ALLOWANCE*weak ? :weak : :hidden
         end

@@ -582,3 +582,77 @@ end
         @test !MC.smooth_competitor(s,.8 .+ abs.(s .- .5),8,1e-10)
     end
 end
+
+@testset "A rail with a displaced outer fit" begin
+    # The full section and the local tangent fit may agree even when
+    # extending a wider neighborhood predicts an off-center crossing.
+    a=(;spanning=Bool[true,false,true,true],profile=[.12,.12,.12,NaN],
+                     uncertainty=[.0004,.0004,.05,Inf])
+    @test MC.supported_section(a,1,.121,.05)
+    @test !MC.supported_section(a,1,.15,.05)
+    @test all(e->!MC.supported_section(a,e,.121,.05),2:4)
+end
+
+@testset "A conic with its narrowest section inside a band" begin
+    for n in (12,20), slope in (0.,.7,.95), a in (.005,.075)
+        s=collect(0:n)./n
+        r=.32 .- slope.*(s .- .5) .+ hypot.(s .- .25,a)
+        for (t,h) in ((s,r),(1 .- reverse(s),reverse(r)))
+            @test MC.smooth_competitor(t,h,7,1e-10)
+            @test isempty(something(MC.varying_bend(t,h,2e-6,Settings()),Int[]))
+        end
+    end
+    # Compare the analytic extrema with exact squares on both branches.
+    @test MC.positive_branch(.5,.9,1.,0.,0.,1.)
+    @test !MC.positive_branch(.5,1.5,1.,0.,0.,1.)
+    @test !MC.positive_branch(-.1,0.,.5,-2.,2.,1.)
+    @test MC.positive_branch(1.01,0.,1.,0.,0.,-1.)
+    @test !MC.positive_branch(1.,0.,1.,0.,0.,-1.)
+    @test !MC.positive_branch(.95,0.,1.,0.,-.5,-1.)
+end
+
+@testset "One conic taper, four panel subdivisions" begin
+    # At δ=0 the radius has a cusp. Every positive δ gives a smooth
+    # taper. Only the two end rims are common to both sets of rays.
+    n,m,b=12,.7,.32
+    for δ in (0.,.005), split in 1:4, closed in (true,false)
+        s=collect(0:n)./n
+        r=b .- m .* (s .- .5) .+ hypot.(s .- .25,δ)
+        X=Point[]
+        for (z,q) in zip(s,r),i in 0:11
+            push!(X,Point(2z,q*cospi(2i/12),.76q*sinpi(2i/12)))
+        end
+        F=NTuple{3,Int}[]
+        id(i,j)=1+mod(i,12)+12j
+        for j in 0:n-1,i in 0:11
+            u,v,w,h=id(i,j),id(i+1,j),id(i+1,j+1),id(i,j+1)
+            if split==1 || split==2 && (i+j)%3==0
+                push!(X,(X[u]+X[v]+X[w]+X[h])/4)
+                p=length(X)
+                append!(F,((u,v,p),(v,w,p),(w,h,p),(h,u,p)))
+            else
+                append!(F,(split==4 || iseven(i+j)) ? ((u,v,w),(u,w,h)) : ((u,v,h),(v,w,h)))
+            end
+        end
+        for j in (0,n)
+            closed || continue
+            push!(X,Point(2s[j+1],0.,0.))
+            for i in 0:11
+                u,v=id(i,j),id(i+1,j)
+                push!(F,j==0 ? (length(X),v,u) : (length(X),u,v))
+            end
+        end
+        A=MeshAnalysis(X,F)
+        on(i)=fld(i-1,12)
+        R=random_rotation(Xoshiro(8574))
+        B=MeshAnalysis([3R*x .+ 1. for x in X],F)
+        for w in (.06,2.2)
+            u=decide(B,3w)
+            p=decide(A,w)
+            truth=BitVector(on(i)==on(j) && (on(i) in (0,n) || (δ==0 && on(i)==div(n,4))) for (i,j) in p.edges)
+            @test count(truth)==(δ==0 ? 36 : 24)
+            @test p.ray==truth
+            @test (p.edges,p.ray,p.decision,p.reason)==(u.edges,u.ray,u.decision,u.reason)
+        end
+    end
+end

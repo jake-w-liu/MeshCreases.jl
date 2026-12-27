@@ -1,27 +1,39 @@
 # A triangulator may insert an extra vertex inside a side cell. The
-# two cap fans can then identify complete stations without assuming
-# that all vertices lie on their rims. Work only on closed components.
-function fan_stations(E)
+# two end cycles can then identify complete stations without assuming
+# that all vertices lie on their rims. Both rims may instead be open.
+function fan_stations(E,planes)
     m=E.mesh
-    length(m.facets)>=126 && all(h->h[2]>0,m.neighbors) || return nothing
+    length(m.facets)>=108 && all(h->h[2]>=0,m.neighbors) || return nothing
     X=m.points
     adj=[Int[] for _ in X]
     for (a,b) in m.edges
         push!(adj[a],b)
         push!(adj[b],a)
     end
-    n=maximum(length,adj)
-    n>=9 || return nothing
-    hubs=findall(t->length(t)==n,adj)
-    length(hubs)==2 || return nothing
-    u,v=hubs
-    isempty(intersect(adj[u],adj[v])) && !(u in adj[v]) || return nothing
+    if any(h->h[2]==0,m.neighbors)
+        pairs=SurfaceModels.cap_pairs(E,planes,max(4E.resolution,sqrt(eps())*E.size))
+        length(pairs)==1 || return nothing
+        L,R=only(pairs)
+        n=length(L.cycle)
+        n==length(R.cycle) && n>=9 || return nothing
+        rims=[L.cycle,R.cycle]
+        hubs=Int[]
+    else
+        n=maximum(length,adj)
+        n>=9 || return nothing
+        hubs=findall(t->length(t)==n,adj)
+        length(hubs)==2 || return nothing
+        u,v=hubs
+        u in adj[v] && return nothing
+        rims=adj[hubs]
+    end
+    isempty(intersect(rims...)) || return nothing
     # Estimate the common normal of both fans. Allow measured
     # departures from planarity only well below the band spacing.
     mean(row)=sum(i->X[i],row)/length(row)
-    centers=mean.(adj[hubs])
+    centers=mean.(rims)
     cov(t,c)=sum(i->(X[i]-c)*(X[i]-c)',t)
-    vals,V=eigen(Symmetric(Matrix(cov(adj[u],centers[1])+cov(adj[v],centers[2]))))
+    vals,V=eigen(Symmetric(Matrix(cov(rims[1],centers[1])+cov(rims[2],centers[2]))))
     vals[2]>1e-6*vals[3] || return nothing
     axis=Vec3(V[:,1])
     sigma=sqrt(max(0.,vals[1])/(2n))
@@ -32,7 +44,7 @@ function fan_stations(E)
     # from a corner of a band. Require two neighbors in the plane
     # before accepting the station, then verify its single cycle.
     on_ring(i)=count(j->!(j in hubs) && abs(height(i)-height(j))<=12tol,adj[i])==2
-    rows=[i for i in eachindex(X) if i!=u && i!=v && on_ring(i)]
+    rows=[i for i in eachindex(X) if !(i in hubs) && on_ring(i)]
     r,left=divrem(length(rows),n)
     left==0 && r>=7 || return nothing
     sort!(rows;by=height)
@@ -44,9 +56,12 @@ function fan_stations(E)
     z=[sum(height,row)/n for row in rings]
     minimum(diff(z))>100tol || return nothing
     all(i->abs(height(i)-z[labels[i]])<=6tol,rows) || return nothing
+    for ring in rims
+        k=labels[first(ring)]
+        k in (1,r) && all(j->labels[j]==k,ring) || return nothing
+    end
     for i in hubs
-        k=labels[first(adj[i])]
-        k in (1,r) && all(j->labels[j]==k,adj[i]) && abs(height(i)-z[k])<=6tol || return nothing
+        abs(height(i)-z[labels[first(adj[i])]])<=6tol || return nothing
     end
     for i in eachindex(adj)
         (i in hubs || isempty(adj[i])) && continue
@@ -111,6 +126,33 @@ function fan_jumps(z,radius,tol)
     return at
 end
 
+# The fitted radius in units of its range is
+# a+b*x + sign*sqrt(u+v*x+w*x^2). The two terms can reach their
+# minima at different positions. Where the linear term cannot decide
+# positivity, compare squares on just that interval.
+function positive_branch(a,b,u,v,w,sign)
+    lo,hi=-1.,1.
+    if sign<0
+        a>abs(b) || return false
+    elseif a>=abs(b)
+        return true
+    elseif a > -abs(b)
+        # Here |a|<|b|, so the linear term has one zero.
+        if b>0
+            hi=-a/b
+        else
+            lo=-a/b
+        end
+    end
+    p=sign*(u-a^2)
+    q=sign*(v-2a*b)
+    r=sign*(w-b^2)
+    f(t)=p+t*(q+t*r)
+    low=min(f(lo),f(hi))
+    r>0 && (low=min(low,f(clamp(-q/(2r),lo,hi))))
+    return low>TIE*max(1.,abs(u)+abs(v)+abs(w))
+end
+
 # A concentrated but smooth bend can admit a sparse approximation.
 # Compare it with a polynomial of equal dimension and with one regular
 # branch of a conic. These fits can veto a proposed corner, never add one.
@@ -120,11 +162,15 @@ function smooth_competitor(s,radius,d,limit)
         c=P\radius
         minimum(c)>0 && norm(P*c-radius)<=limit && return true
     end
+    return conic_radius(s,radius,limit)
+end
+
+function conic_radius(s,radius,limit,minimum_radius=0.)
     # Write the conic as (y - a - b*x)^2 = u + v*x + w*x^2.
     x=2s .- 1
     center=sum(radius)/length(s)
     scale=maximum(abs,radius .- center)
-    scale>0 || return true
+    scale>0 || return center>minimum_radius
     y=(radius .- center)/scale
     A=hcat(ones(length(s)),x,x.^2,y,x.*y)
     cond(A)<1e5 || return false
@@ -136,8 +182,7 @@ function smooth_competitor(s,radius,d,limit)
     low,high=extrema(values)
     low>TIE*max(1,high) || return false
     for sign in (-1.,1.)
-        bound=a-abs(b)+(sign>0 ? sqrt(low) : -sqrt(high))
-        center+scale*bound>0 || continue
+        positive_branch((center-minimum_radius)/scale+a,b,u,v,w,sign) || continue
         norm(a .+ b.*x .+ sign.*sqrt.(max.(0.,D.(x))) .- y)*scale<=limit && return true
     end
     return false
@@ -192,8 +237,8 @@ end
 # Verify a common section shape, constant angular velocity and
 # quadratic drift. An off-center sample centroid moves with the
 # section, so include its rotated and scaled offset in the drift fit.
-function fan_corners!(mask,generators,E)
-    rows=fan_stations(E)
+function fan_corners!(mask,generators,E,fit,planes)
+    rows=fan_stations(E,planes)
     isnothing(rows) && return
     rings,labels,z,axis,adj,tol=rows
     m=E.mesh
@@ -259,7 +304,16 @@ function fan_corners!(mask,generators,E)
     # on each ring and the measured four-corner mean allow a smooth
     # interpretation between the rings even without a radius law.
     if elliptic
+        # In a matched ellipse a rail can separate two flat panels
+        # created by triangulation alone. The mean of four corners
+        # contributes no independent sample, even on a longer strip
+        # with only some of its cells divided about their centers.
         for (e,(i,j)) in enumerate(m.edges)
+            k,l=labels[i],labels[j]
+            if fit[e]===:panel && min(k,l)>0 && !(k==l && k in (1,length(z))) &&
+                    abs(m.turns[e])<E.settings.steepest_turn-TIE
+                fit[e]=:subdivision
+            end
             labels[i]==labels[j] && continue
             # The endpoints of a spoke can include the cap center.
             (labels[i]==0 && length(adj[i])!=4 || labels[j]==0 && length(adj[j])!=4) && continue
@@ -268,8 +322,12 @@ function fan_corners!(mask,generators,E)
     end
     if isnothing(jumps)
         elliptic || return
-        jumps=varying_bend(s,radius,tol,E.settings)
-        isnothing(jumps) && return
+        if length(s)>=9 && conic_radius(s,radius,2tol,100tol)
+            jumps=Int[]
+        else
+            jumps=varying_bend(s,radius,tol,E.settings)
+            isnothing(jumps) && return
+        end
     end
     # Use one length unit for the two transverse distances. The
     # condition number must not depend on the units of the input.
