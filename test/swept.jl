@@ -67,3 +67,82 @@ end
     @test all(i -> s.ray[i] == truth[minmax(source[s.edges[i][1]],source[s.edges[i][2]])],
               eachindex(s.edges))
 end
+
+@testset "A positive gap and an exactly sampled shallow fold" begin
+    for gap in (1e-14,1e-9,1e-7,1e-4,.01)
+        b = box((1.,1.,1.),3)
+        x,t = together(b,moved(b,p -> p+Point(1+gap,0.,0.)))
+        a = MeshAnalysis(x,t)
+        @test length(a.groups) == 2
+        s = decide(a,.01)
+        @test length(s.edges) == 324
+        @test count(s.ray) == 72
+        @test all(==(:none),s.reason)
+    end
+    for slope in (0.,1e-14,1e-11,1e-7,1e-5,.01)
+        b = sheet((x,y) -> slope*abs(x),[-1.,0.,1.],(6,7),8)
+        a = MeshAnalysis(b.points,b.triangles)
+        ridge = findall(e -> b.points[e[1]][1] == b.points[e[2]][1] == 0, a.panels.edges)
+        @test length(ridge) == 8
+        @test all(==(iszero(slope) ? :seam : :crease),a.panels.kind[ridge])
+        for w in (1e-8,.1)
+            s = decide(a,w)
+            @test all(==(!iszero(slope)),s.ray[ridge])
+            @test all(!=(iszero(slope) ? :crease : :seam),s.decision[ridge])
+        end
+    end
+end
+
+@testset "Position, storage precision and units" begin
+    rng=Xoshiro(92053)
+    b=cylinder(1.,2.,54,9,9)
+    for body in (b, sphere(1.,16,8), sheet((x,y)->.014abs(x)+.12x*y+.07y^2,[-1.,0.,1.],(4,4),5))
+        for T in (Float32, Float64)
+            X = [Point(T.(p)) for p in body.points]
+            U = random_rotation(rng)
+            F = body.triangles
+            P = [1.237*(U*p)+Point(5e3,-1e4,7e3) for p in X]
+            a = MeshAnalysis(X,F)
+            c = MeshAnalysis(P,F)
+            truth = true_creases(body)
+            for w in (.12, 2.)
+                s,t = decide(a,w), decide(c,1.237w)
+                @test s.edges == t.edges
+                @test s.ray == t.ray
+                @test s.decision == t.decision
+                @test s.reason == t.reason
+                @test s.ray == BitVector(truth[minmax(e...)] for e in s.edges)
+            end
+        end
+    end
+end
+
+@testset "One segment per joined or divided ray edge" begin
+    b=box((1.,1.25,.75),4)
+    r=Xoshiro(431)
+    X,T,vertex=facet_soup(b,r;change=p -> p+eps()*Point(randn(r,3)))
+    a=MeshAnalysis(X,T)
+    s=decide(a,.1)
+    h=ray_segments(a,.1)
+    wanted=Set(e for (e,c) in true_creases(b) if c)
+    @test length(h.edges) == length(wanted) == 48
+    @test Set(minmax(vertex[i],vertex[j]) for (i,j) in h.edges) == wanted
+    @test Set(Iterators.flatten(h.sources)) == Set(findall(s.ray))
+    @test all(v -> issorted(v) && allunique(v),h.sources)
+    for n in (2,5,70)
+        P=Point[(i/n,0,0) for i in 0:n]
+        append!(P,Point[(.5,1,0),(.5,0,1)])
+        F=[(1,n+1,n+2)]
+        append!(F,[(i+1,i,n+3) for i in 1:n])
+        A=MeshAnalysis(P,F)
+        k=ray_segments(A,.05)
+        long=A.panels.sides[1][1]
+        @test (1,n+1) ∉ k.edges
+        @test count(v -> long in v,k.sources) == n
+        @test length(k.edges)==4+n
+        @test all(i -> (i,i+1) in k.edges,1:n)
+    end
+    u=MeshAnalysis([zero(Point)],[(1,1,1)])
+    @test isempty(ray_segments(u,1.).edges)
+    @test_throws ArgumentError ray_segments(u,0.)
+end

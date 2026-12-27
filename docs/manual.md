@@ -207,3 +207,96 @@ The local method infers coordinate precision from the stored numbers.
 A rotation or unit change can erase evidence of decimal rounding. Marks can
 therefore change even when the ray choice stays the same. Preserve the
 original mesh when comparing results.
+
+## 11. Panel geometry and physical edges on an assembly
+
+A mesh can be the final specification of a faceted part, or it can sample a
+smooth design. These uses call for different outputs. For a manufactured
+polygonal shell, start with the panels themselves.
+
+```julia
+p = facet_edges(points, triangles)
+folds = p.edges[p.kind .== :crease]
+rim = p.edges[p.kind .== :boundary]
+inspect = p.edges[in.(p.kind, Ref((:overlap, :junction, :degenerate)))]
+```
+
+`facet_edges` identifies equal stored positions after conversion to Float64.
+It counts incidences of whole, nonzero sides. A vertex somewhere along a
+long side does not split that side. Sides with just one face are boundaries.
+For two regular incident faces the sign of the scalar triple product
+distinguishes a fold from a coplanar pair. For a coplanar pair the side
+is a seam when the two interiors lie on opposite sides of the line and
+an overlap otherwise. Close calls use exact integer arithmetic on the
+binary coordinates. Three or more faces give a junction. An incident
+zero-area face flags a degenerate side. Only `kind` has this exact local
+meaning. The estimated turn can round to zero on a very shallow fold.
+
+The input side from triangle corner 1 to 2 has index `p.sides[f][1]`.
+The next two entries identify 2 to 3 and 3 to 1. Zero means the two
+endpoints coincide. Other indices refer to `p.edges`. A face with three
+coincident points has three zero entries. This map retains repeated faces
+so the caller can find the input that needs attention.
+
+For a sampled wall use the assembly analysis. It retains the same input map.
+
+```julia
+a = MeshAnalysis(points, triangles)
+s = decide(a, wavelength)
+creases = s.edges[s.decision .== :crease]
+undecided = s.edges[s.decision .== :undecided]
+ray_edges = s.edges[s.ray]
+```
+
+`analyze_edges(points, triangles, wavelength)` performs both steps.
+Nearby open patches can share a working coordinate system. Closed parts
+with a gap remain separate when the separating geometry is resolved.
+A spatial tree tests triangle pairs for contacts, including crossings
+away from edge midpoints. The method checks whole sides for incidence
+and uses the stitched geometry to evaluate the surrounding wall. Several
+reported sides can map to one stitched side. Count a physical ray only
+once.
+
+```julia
+segments = ray_segments(a, wavelength)
+for k in eachindex(segments.edges)
+    i, j = segments.edges[k]
+    source_sides = segments.sources[k]
+    requires_review = any(h -> s.decision[h] === :undecided, source_sides)
+end
+```
+
+The segment list uses one input point number at each joined vertex. It
+splits a long side at recognized hanging nodes, removes duplicate segments
+and records every selected parent side. A segment is included when any
+parent selects it. Discarded triangles contribute no segments. The list
+cannot resolve an arbitrary intersection by inserting new coordinates.
+A nonconforming junction may still require remeshing.
+
+Physical decisions take account of single-precision export and decimal
+rounding. The local estimate allows two units of single-precision roundoff
+in each coordinate at the scale of the group, even when the input has
+since been rotated in double precision. This convention can hide a fine
+feature. Inspect `kind` and `turn` to see the actual folds. Groups far
+apart have separate length scales. A small part attached to a much larger
+part can still be unresolved.
+
+A candidate swept wall must have connected straight generators or closed
+rings, with a consistent sequence of neighboring levels. The section can
+be open or closed and can turn back along the axis. Facets meeting at an
+additional center sample are allowed. Where both sides of a level have
+sufficient support, the two fitted tangents estimate a jump. A separate
+local test fits a quadratic height on each side of a mesh edge and checks
+the predicted endpoint heights with both endpoints omitted. Poor
+conditioning, inconsistent support and unresolved contacts can leave
+the decision open. A profile fit can change a ray choice while the
+corresponding decision stays undecided. For a weak fold the new method
+can retain a ray when independent estimates from the quadrics and the
+local turn balance agree on the jump.
+
+The physical labels are estimates. Two different walls can have the same
+samples, and a crease can run between sample lines. The method cannot
+recover that missing geometry. Inspect design information at critical
+edges and compare the field with and without disputed rays. Wavelength
+controls a geometric tolerance. That tolerance gives no guarantee on
+the error in a scattered field.

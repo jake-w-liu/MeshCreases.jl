@@ -23,7 +23,7 @@ function section_fit(buffer, m, normals, e, seed, u, v, n, center, width, noise)
     push!(faces, seed)
     weight = zero(SectionGram)
     rhs = zero(SectionRow)
-    head = 1
+    head = last = 1
     while head <= length(faces)
         f = faces[head]
         head += 1
@@ -47,10 +47,11 @@ function section_fit(buffer, m, normals, e, seed, u, v, n, center, width, noise)
             all(k -> dot(m.points[k]-center,v)*direction >= -noise*width, m.facets[j]) || continue
             push!(faces,j)
         end
-        # Bound the work of local searches on irregular meshes. The
-        # traversal uses canonical facet indices.
-        if head > 24
-            break
+        # Keep whole rings around the seed. Taking the first few
+        # facets of a ring can make the fit depend on a rotation.
+        if head > last
+            length(faces) > 24 && break
+            last = length(faces)
         end
     end
     length(rows) >= 7 || return nothing

@@ -49,6 +49,7 @@ struct AnalysisGroup
     profile::ProfileEvidence
     power::Int
     mapping::Vector{Tuple{Int,Int}}
+    original::Vector{Int}
     fit::Vector{Symbol}
     angle::Vector{Float64}
     alternative::BitVector
@@ -56,7 +57,7 @@ struct AnalysisGroup
     sections::Vector{Float64}
 end
 
-function AnalysisGroup(profile,power,mapping)
+function AnalysisGroup(profile,power,mapping,original,unit)
     E, q, a = profile.base, profile.quadrics, profile.axes
     m = E.mesh
     n = length(m.edges)
@@ -128,7 +129,7 @@ function AnalysisGroup(profile,power,mapping)
             end
         end
     end
-    return AnalysisGroup(profile,power,mapping,fit,angle,alternative,joint,profile_turns(E,normals))
+    return AnalysisGroup(profile,power,mapping,original,fit,angle,alternative,joint,profile_turns(E,normals,unit))
 end
 
 function wall_choices(group::AnalysisGroup,wave)
@@ -187,6 +188,20 @@ function wall_choices(group::AnalysisGroup,wave)
         elseif !candidate && E.creases[e] && !iszero(E.excess[e])
             evidence = false
             reason = :weak
+        end
+        # A small corner can still be resolved in the geometry. When
+        # both quadrics and the local turn balance independently detect
+        # the same jump, retain the ray even below the wavelength
+        # threshold. Keep its physical decision open.
+        if !candidate && fit in (:possible,:jump) && !group.alternative[e] && !s.ruling[i] &&
+           E.creases[e] && !E.flat[e]
+            angle = profile.quadrics.angle[e]
+            if 0 < angle <= ALLOWANCE*weak && angle > E.settings.certain*E.errors[e] &&
+               abs(angle-abs(E.excess[e])) <= E.settings.straight*angle
+                candidate = true
+                reason = :weak
+                evidence = false
+            end
         end
         theta = group.sections[e]
         if isfinite(theta) && !a.elliptic[e] && fit !== :boundary

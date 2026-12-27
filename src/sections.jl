@@ -156,7 +156,7 @@ end
 # band. Section turns on ring edges themselves are always nonnegative.
 const CROSS_BAND = -1.0
 
-function profile_angles!(turn, E, ids, axis, center, tol, radial)
+function profile_angles!(turn, E, ids, axis, center, tol, radial, unit)
     m = E.mesh
     Y = zeros(Vec3,length(m.points))
     for i in ids
@@ -170,20 +170,43 @@ function profile_angles!(turn, E, ids, axis, center, tol, radial)
     normal = radial ? Vec3(0,0,1) : axis
     n = length(order)
     angles = fill(NaN,length(P))
+    check_hinge = falses(length(P))
     for (i,k) in enumerate(order)
         function samples(sign)
             return [P[order[mod1(j,n)]] for j in i:sign:(i+min(n-1,6)*sign) if closed || 1<=j<=n]
         end
         left,right = samples(-1),samples(1)
-        a = profile_tangent(left,normal,tol,E.settings.steepest_turn)
-        b = profile_tangent(right,normal,tol,E.settings.steepest_turn)
+        # For an elliptical arc the small singular value separating
+        # ellipses from circles can itself be smaller than the position
+        # allowance. Test the measured coordinates first. Use the full
+        # allowance for the final screen on angular resolution.
+        function tangent_at(points)
+            tight = sqrt(eps())*E.size
+            u = profile_tangent(points,normal,tight,E.settings.steepest_turn)
+            if iszero(u) && tol>tight
+                return profile_tangent(points,normal,tol,E.settings.steepest_turn)
+            end
+            return u
+        end
+        a = tangent_at(left)
+        b = tangent_at(right)
         (iszero(a) || iszero(b)) && continue
         # Screen out jumps indistinguishable from chord-direction error.
         theta = atan(norm(cross(a,b)),-dot(a,b))
         chord(A) = min(norm(A[2]-A[1]),norm(A[3]-A[2]))
         error = 8tol/min(chord(left),chord(right))
-        if theta > 2error
-            angles[k] = theta-error
+        # Two independently straight stretches can expose a shallow
+        # ridge far below the nominal mesh resolution. Keep that ray
+        # hypothesis separate from the decision about the wall.
+        line_tol = 16eps(E.size)
+        straight(A) = length(A) >= 4 && SurfaceModels.primitive(A[1:4],normal,line_tol).kind == 1
+        # Angular noise also reflects the spacing of the original
+        # coordinates before centering, especially far from the origin.
+        resolved = straight(left) && straight(right) &&
+                   theta > 8max(unit,eps(E.size))/min(norm(left[4]-left[1]),norm(right[4]-right[1]))
+        if theta > 2error || resolved
+            angles[k] = theta
+            check_hinge[k] = theta <= 2error
         elseif theta < error
             angles[k] = 0.0
         end
@@ -191,7 +214,15 @@ function profile_angles!(turn, E, ids, axis, center, tol, radial)
     sampled = radial && any(isfinite,angles)
     for (e,(i,j)) in enumerate(m.edges)
         if label[i] == label[j]
-            turn[e] = angles[label[i]]
+            k = label[i]
+            # In a thin section, roundoff in the average of a whole
+            # ring can mimic a tiny jump. Only retain that weak ray
+            # when the directly measured hinge confirms its size.
+            angle = angles[k]
+            if check_hinge[k] && abs(abs(m.turns[e])-angle) > E.settings.straight*angle
+                continue
+            end
+            turn[e] = angle
         elseif sampled
             # This chord crosses a band. A meridian of a sampled
             # revolution does not add a corner to its section.
@@ -205,7 +236,7 @@ function profile_angles!(turn, E, ids, axis, center, tol, radial)
     return true
 end
 
-function profile_turns(E,normals)
+function profile_turns(E,normals,unit)
     m = E.mesh
     turn = fill(NaN,length(m.edges))
     length(m.points) >= 12 && all(n -> n[2]>=0,m.neighbors) || return turn
@@ -222,25 +253,29 @@ function profile_turns(E,normals)
     N = sum(n -> n*n',normals)/length(normals)
     v,V = eigen(Symmetric(Matrix(N)))
     if v[1] < 1e-6v[3] && v[2] > 1e-6v[3]
-        profile_angles!(turn,E,ids,Vec3(V[:,1]),center,tol,false) && return turn
+        profile_angles!(turn,E,ids,Vec3(V[:,1]),center,tol,false,unit) && return turn
     end
     C = sum(i -> (X[i]-center)*(X[i]-center)',ids)/length(ids)
     w,W = eigen(Symmetric(Matrix(C)))
     a,b = w[2]-w[1],w[3]-w[2]
     if min(a,b) < 1e-5w[3] && max(a,b) > 1e-5w[3]
-        profile_angles!(turn,E,ids,Vec3(W[:,a < b ? 3 : 1]),center,tol,true) && return turn
+        profile_angles!(turn,E,ids,Vec3(W[:,a < b ? 3 : 1]),center,tol,true,unit) && return turn
     end
     # A sample added at the center of a curved cell tips the side
     # normals out of the plane normal to a translation. In a symmetric
     # sweep the direction is still a principal axis of the vertices.
     if any(x -> x[2]==0,m.neighbors)
-        for k in 1:3
+        # A very shallow roof can project to a line in either direction
+        # within the nominal allowance. Try the axis actually contained
+        # in the faces first so a measurable fold cannot disappear.
+        mismatch(k) = maximum(n -> abs(dot(n,Vec3(W[:,k]))),normals)
+        for k in sort!([1,2,3];by=mismatch)
             t = Vec3(W[:,k])
             parallel = count(m.edges) do (i,j)
                 norm(SurfaceModels.project(X[i]-X[j],t)) <= 2tol
             end
             parallel >= 4 || continue
-            profile_angles!(turn,E,ids,t,center,tol,false) && return turn
+            profile_angles!(turn,E,ids,t,center,tol,false,unit) && return turn
         end
     end
     return turn

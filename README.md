@@ -37,35 +37,49 @@ for i in 0:n-1
     push!(triangles, (n * (m + 1) + 1, at(i + 1, 0), at(i, 0)), (n * (m + 1) + 2, at(i, m), at(i + 1, m)))
 end
 
-s = select_edges(points, triangles, 0.2)
-count(==(:crease), s.label)      # 48, the two rims
-s.edges[s.label .== :crease]     # pairs of point numbers
-decisions(s)                     # :crease, :seam, or :undecided
-s.edges[decisions(s) .== :undecided]
+s = analyze_edges(points, triangles, 0.2)
+count(s.ray)                       # 48, the two rims
+s.edges[s.ray]                     # pairs of point numbers for ray tracing
+s.edges[s.decision .== :undecided] # inspect the uncertain choices
+s.edges[s.kind .== :boundary]      # actual unpaired sides of the input
 ```
 
 ## Interpreting the result
 
-| Field or call | Meaning |
-|---|---|
-| `s.edges` | Pairs of input point indices |
-| `decisions(s)` | Marked labels, with `:undecided` for each unmarked edge |
-| `s.label` | Binary guess, including for undecided edges |
-| `s.proven` | Historical name for a heuristic mark that can be wrong |
-| `s.reason` | Why a mark was withheld, or `:none` |
-| `s.angle` | Residual turn in radians |
-| `s.sides` | Three edge indices per input triangle |
+The cylinder and a 24-sided prism can have exactly these vertices and triangles.
+The panel folds are real in both files. Only the prism has physical creases along
+the long sides. The ray mask assumes a smooth cylinder in this example.
 
-The binary guess is useful for ray codes that require a complete edge list. Keep the
-undecided edges available for inspection. When comparing several wavelengths, use
-`evidence = Evidence(points, triangles)` once, then `decide(evidence, wavelength)`.
+| Field | Meaning |
+|---|---|
+| `s.edges` | One pair of input point numbers per distinct nonzero side |
+| `s.kind` | Local panel geometry after conversion to Float64, with exact incidence and coplanarity tests |
+| `s.turn` | Unsigned panel turn in radians, or `NaN` without a regular pair |
+| `s.decision` | Estimated physical label, one of `:crease`, `:seam` and `:undecided` |
+| `s.ray` | Binary choice for every side, including undecided ones |
+| `s.reason` | Reason for an undecided label, or `:none` |
+| `s.sides` | Three edge numbers per input triangle, with 0 for a zero-length side |
+| `s.vertex` | Representative input number for vertices at the same position |
+
+Use `facet_edges(points, triangles)` for just the panel geometry. To reuse the
+geometric analysis at several wavelengths, construct `a = MeshAnalysis(points, triangles)`
+once and call `decide(a, wavelength)` for each wavelength. A ray choice is a
+hypothesis. Check the undecided edges and contacts before using them in a field sum.
+On loose meshes, several input sides can correspond to one physical edge.
+Use `ray_segments(a, wavelength)` to get distinct stitched segments and the
+original side numbers associated with each segment.
 
 The [manual](docs/manual.md) describes the assumptions, supported inputs and failure cases.
 Commit [0969a1f](https://github.com/jake-w-liu/MeshCreases.jl/tree/0969a1f) preserves
 the original experimental classifier for reproducibility. Development changes after that
 commit affect the result. Its original evaluation does not validate the current branch.
 
-## A decision and a separate ray mask
+## Earlier interfaces
+
+`select_edges(points, triangles, wavelength)` returns the original local
+turn analysis. Its `label` is a binary guess. The historical `proven`
+field records a heuristic mark. `decisions(result)` reports undecided
+edges. `Evidence` reuses this calculation at several wavelengths.
 
 The optional profile method checks for extruded walls, bodies of revolution
 and neighboring surfaces that fit different quadrics. It can withdraw a

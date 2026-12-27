@@ -37,9 +37,28 @@ function face_groups(X, F)
         unite!(parent,a,c)
     end
     # Keep nearby loose facets together for gaps, contacts and T junctions.
+    # A pair of already closed solids has no open sides to stitch. Require
+    # intersecting triangles before grouping them, even for a very thin gap.
     if any(t -> find_root(parent,t[1]) != find_root(parent,F[1][1]), F)
+        component = [find_root(parent,t[1]) for t in F]
+        incidence = Dict{Tuple{Int,Int},Int}()
+        for t in F, k in 1:3
+            e = minmax(t[k],t[next_side(k)])
+            incidence[e] = get(incidence,e,0)+1
+        end
+        closed = trues(length(X))
+        for ((i,_),n) in incidence
+            n == 2 || (closed[find_root(parent,i)] = false)
+        end
         box_pairs(X,F,1/16) do i,j
-            unite!(parent,F[i][1],F[j][1])
+            a,b = component[i],component[j]
+            find_root(parent,a) == find_root(parent,b) && return
+            if closed[a] && closed[b]
+                overlaps(panel_box(X,F[i],0.0),panel_box(X,F[j],0.0)) || return
+                P,_ = local_frame(X[[F[i]...,F[j]...]])
+                possible_contact((P[1],P[2],P[3]),(P[4],P[5],P[6]),128eps()) || return
+            end
+            unite!(parent,a,b)
         end
     end
     groups = Dict{Int,Vector{Int}}()
@@ -97,10 +116,11 @@ end
 # An axis with no variation carries no information about the precision
 # of distances. On a planar patch its offset can exceed every length
 # by orders of magnitude, even in a file with six significant digits.
-function printed_length_unit(source)
+function source_precision(source)
     varying = ntuple(k -> any(x -> x[k] != first(source)[k], source), 3)
     coordinates = (ifelse.(varying,x,0.0) for x in source)
-    return printed_unit(coordinates,largest_coordinate(coordinates))
+    magnitude = largest_coordinate(coordinates)
+    return printed_unit(coordinates,magnitude), eps(magnitude)
 end
 
 function MeshAnalysis(points, triangles; settings=Settings())
@@ -170,11 +190,13 @@ function MeshAnalysis(points, triangles; settings=Settings())
         # Subtracting even an exactly stored origin from single-precision
         # coordinates can give a difference with more than 24 bits. Keep
         # the input radius, bounded in local units for remote assemblies.
-        unit = printed_length_unit(source)
+        unit,ulp = source_precision(source)
         supplied = sqrt(3)*ldexp(unit,power)
-        if iszero(unit) && in_single_precision(source)
-            supplied = min(ldexp(rounding_error(source),power), 1e-6*largest_coordinate(Y))
-        end
+        # Stability of decisions on meshes exported in single precision
+        # and subsequently transformed at higher precision.
+        center = sum(Y)/length(Y)
+        span = maximum(p -> norm(p-center),Y)
+        supplied = max(supplied,2sqrt(3)*eps(Float32)*span)
         profile = ProfileEvidence(collect_evidence(Y,faces,settings;supplied))
         b = profile.base
         shell = stitched_shell(b,Y,faces)
@@ -212,7 +234,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
             push!(mapping,(i,e))
         end
         unique!(mapping)
-        push!(groups, AnalysisGroup(profile,power,mapping))
+        push!(groups, AnalysisGroup(profile,power,mapping,original,ldexp(ulp,power)))
     end
     return MeshAnalysis(panels,reason,groups,flat_contacts(X,F,panels,valid_faces))
 end
@@ -251,4 +273,39 @@ function decide(analysis::MeshAnalysis, wavelength::Real)
     end
     ray[analysis.flat_joints] .= false
     return EdgeAnalysis(copy(p.edges),copy(p.kind),copy(p.turn),decision,ray,reason,copy(p.sides),copy(p.vertex))
+end
+
+"""
+    ray_segments(analysis::MeshAnalysis, wavelength) -> (edges, sources)
+
+Collect the selected segments of the stitched mesh once each. Use this
+after [`MeshAnalysis`](@ref) when a long side can face several short
+sides, or when separate patches supply copies of the same side.
+
+`edges[k]` is a pair of original vertex numbers, using one representative
+for each group of joined vertices. `sources[k]` lists the selected input
+edge numbers that contribute to this segment. These index the arrays in
+`decide(analysis, wavelength)`. The segment is included if any contributing
+side is selected. Unsupported sides of discarded faces have no segment.
+An unresolved crossing is not split into a new conforming mesh.
+"""
+function ray_segments(analysis::MeshAnalysis, wavelength::Real)
+    s = decide(analysis,wavelength)
+    entries = Dict{NTuple{2,Int},Vector{Int}}()
+    for group in analysis.groups
+        b = group.profile.base
+        chosen = Dict{Int,Vector{Int}}()
+        for (i,j) in group.mapping
+            s.ray[i] && push!(get!(Vector{Int},chosen,j),i)
+        end
+        for (j,e) in b.parts
+            haskey(chosen,j) || continue
+            a,c = b.mesh.edges[e]
+            key = minmax(group.original[a],group.original[c])
+            append!(get!(Vector{Int},entries,key),chosen[j])
+        end
+    end
+    edges = sort!(collect(keys(entries)))
+    sources = [sort!(unique!(entries[e])) for e in edges]
+    return (; edges,sources)
 end
