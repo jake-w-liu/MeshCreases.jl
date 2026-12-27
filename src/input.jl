@@ -58,29 +58,38 @@ function check_wavelength(wavelength::Real)
     return wave
 end
 
-function to_points(points::AbstractMatrix{<:Real})
+function to_points(points::AbstractMatrix)
     size(points, 1) == 3 ||
         throw(ArgumentError("a matrix of points needs 3 rows, got $(size(points, 1)) x $(size(points, 2))"))
-    return [Vec3(points[1, j], points[2, j], points[3, j]) for j in axes(points, 2)]
+    return to_points(eachcol(points))
 end
 function to_points(points)
-    return map(enumerate(points)) do (i, p)
-        length(p) == 3 || throw(ArgumentError("point $i has $(length(p)) coordinates instead of 3"))
-        all(c -> c isa Real, p) || throw(ArgumentError("point $i has a coordinate that is no real number"))
-        Vec3(p[1], p[2], p[3])
-    end
+    return Vec3[to_point(i, p) for (i, p) in enumerate(points)]
+end
+function to_point(i, p)
+    applicable(length, p) || throw(ArgumentError("point $i needs 3 coordinates"))
+    length(p) == 3 || throw(ArgumentError("point $i has $(length(p)) coordinates instead of 3"))
+    all(c -> c isa Real, p) || throw(ArgumentError("point $i has a coordinate that is no real number"))
+    a, b, c = p
+    return Vec3(a, b, c)
 end
 
-function to_triangles(triangles::AbstractMatrix{<:Integer})
+function to_triangles(triangles::AbstractMatrix)
     size(triangles, 1) == 3 ||
         throw(ArgumentError("a matrix of triangles needs 3 rows, got $(size(triangles, 1)) x $(size(triangles, 2))"))
-    return Triangle[(triangles[1, j], triangles[2, j], triangles[3, j]) for j in axes(triangles, 2)]
+    return to_triangles(eachcol(triangles))
 end
 function to_triangles(triangles)
     return Triangle[to_triangle(i, t) for (i, t) in enumerate(triangles)]
 end
 function to_triangle(i, t)
+    applicable(length, t) || throw(ArgumentError("triangle $i needs 3 corners"))
     length(t) == 3 || throw(ArgumentError("triangle $i has $(length(t)) corners instead of 3"))
-    all(v -> v isa Integer, t) || throw(ArgumentError("triangle $i has a vertex number that is no integer"))
-    return (Int(t[1]), Int(t[2]), Int(t[3]))
+    for v in t
+        v isa Integer || throw(ArgumentError("triangle $i has a vertex number that is no integer"))
+        typemin(Int) <= v <= typemax(Int) ||
+            throw(ArgumentError("triangle $i refers to vertex $v, outside the supported index range"))
+    end
+    a, b, c = t
+    return (Int(a), Int(b), Int(c))
 end

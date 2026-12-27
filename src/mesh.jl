@@ -30,6 +30,7 @@ end
 
 @inline next_side(s) = s == 3 ? 1 : s + 1
 @inline area_vector(points, t) = cross(points[t[2]] - points[t[1]], points[t[3]] - points[t[1]])
+longest_side(points, t) = maximum(s -> norm(points[t[next_side(s)]] - points[t[s]]), 1:3)
 @inline is_inner(mesh, e) = mesh.neighbors[e][2] > 0
 @inline function side_of(mesh, facet, e)
     sides = mesh.facet_edges[facet]

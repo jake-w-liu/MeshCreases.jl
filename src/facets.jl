@@ -58,6 +58,21 @@ function has_span(a, b, c)
     return !iszero(cross(q-p, r-p))
 end
 
+# Test the altitude against the face's own span before any grouping.
+# A face below resolution in isolation cannot set the scale of its
+# neighbors. Exact incidence above is independent of this estimate.
+function resolves_height(a, b, c, limit)
+    u, v, w = b-a, c-a, c-b
+    span = max(maximum(abs,u), maximum(abs,v), maximum(abs,w))
+    iszero(span) && return false
+    isinf(span) && return resolves_height(a/2, b/2, c/2, limit)
+    if span < floatmin(Float64)
+        return resolves_height(zero(a), ldexp.(u,1022), ldexp.(v,1022), limit)
+    end
+    x, y = u/span, v/span
+    return norm(cross(x,y)) > limit * max(norm(x),norm(y),norm(y-x))
+end
+
 function panel_hinge(a, b, c, d)
     u, v, w = b-a, c-a, d-a
     scale = max(maximum(abs, u), maximum(abs, v), maximum(abs, w))
@@ -65,7 +80,9 @@ function panel_hinge(a, b, c, d)
         x, y, z = u/scale, v/scale, w/scale
         f, g = cross(x, y), cross(x, z)
         triple = abs(dot(f,z))
-        if triple > 1e-8
+        # Small relative differences of nearly equal products can
+        # change a narrow turn even when they cannot change its kind.
+        if triple > 1e-5
             return :crease, atan(triple*norm(x),-dot(f,g))
         end
         # Exact equality along an axis settles most flat engineering panels.
@@ -85,13 +102,24 @@ function panel_hinge(a, b, c, d)
     # |(u × v) × (u × w)| = |u| |u ⋅ (v × w)|. Use exact
     # products before taking a root. The quotient remains rescalable
     # even when the four coordinates span the full Float64 range.
-    sine = sqrt(BigFloat(dot(q-p,q-p);precision=128)) * BigFloat(triple;precision=128)
-    return :crease, Float64(atan(sine,BigFloat(cosine;precision=128)))
+    iszero(cosine) && return :crease, pi/2
+    # Keep the power of two separate until the last division. The shift
+    # must be even for the root. Keep guard bits for Float64 rounding and
+    # avoid depending on a caller's BigFloat precision or rounding mode.
+    function leading(x)
+        shift = max(0, ndigits(x; base=2) - 64) & ~1
+        return Float64(x >> shift), shift
+    end
+    l, i = leading(dot(q-p,q-p))
+    t, j = leading(triple)
+    c0, k = leading(abs(cosine))
+    tangent = ldexp(sqrt(l) * t / c0, i÷2 + j - k)
+    return :crease, atan(tangent, cosine > 0 ? 1.0 : -1.0)
 end
 
 panel_kind(a,b,c,d) = first(panel_hinge(a,b,c,d))
 
-function panel_incidence(X, F)
+function panel_incidence(X, F, valid_faces=nothing)
     same = Dict{Vec3,Int}()
     used = falses(length(X))
     for f in F, v in f
@@ -108,6 +136,7 @@ function panel_incidence(X, F)
     for (j, face) in enumerate(F)
         t = map(v -> rep[v], face)
         valid = has_span(X[t[1]], X[t[2]], X[t[3]])
+        isnothing(valid_faces) || (valid_faces[j] = valid)
         sides[j] = ntuple(3) do k
             a, b, c = t[k], t[next_side(k)], t[next_side(next_side(k))]
             a == b && return 0

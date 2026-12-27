@@ -86,7 +86,15 @@ function copy_radii(points)
     return sort!(radii; rev=true)
 end
 
-find_root(parent, i) = (while parent[i] != i; i = parent[i]; end; i)
+# Halve each path on lookup. Descending vertex numbers otherwise create
+# a long chain that every face in the component has to traverse.
+function find_root(parent, i)
+    while parent[i] != i
+        parent[i] = parent[parent[i]]
+        i = parent[i]
+    end
+    return i
+end
 function unite!(parent, i, j)
     a, b = find_root(parent, i), find_root(parent, j)
     a == b || (parent[max(a, b)] = min(a, b))
@@ -109,6 +117,18 @@ function find_copies(points, facets, candidates, radii)
     for v in candidates
         first_copy[v] = get!(same, points[v] .+ 0.0, v)             # + 0.0 makes -0.0 and 0.0 equal
         first_copy[v] == v && push!(left, v)
+    end
+    # A weld can flatten a thin face even when all three indices remain
+    # distinct. If every displacement is below one quarter of the least
+    # height h, the change in the area vector is at most 3Lh/4 + 3h²/16,
+    # less than its length Lh (L is the longest side).
+    motion = fill(Inf, length(points))
+    for t in facets
+        limit = norm(area_vector(points, t)) / (4longest_side(points, t))
+        for i in t
+            v = first_copy[i]
+            motion[v] = min(motion[v], limit)
+        end
     end
     parent = collect(1:length(points))
     cells = Dict{NTuple{3,Int},Vector{Int}}()
@@ -143,8 +163,9 @@ function find_copies(points, facets, candidates, radii)
             length(group) == 1 && continue
             # The extent is a quick test. It rules out most chains before all pairs are compared.
             extent = maximum(i -> maximum(v -> points[v][i], group) - minimum(v -> points[v][i], group), 1:3)
-            if g in collapsed || extent > radius ||
-               any(v -> any(w -> norm(points[v] - points[w]) > radius, group), group)
+            limit = min(radius, minimum(v -> motion[v], group))
+            if g in collapsed || extent > limit ||
+               any(v -> any(w -> norm(points[v] - points[w]) > limit, group), group)
                 append!(later, group)
             else
                 m = minimum(group)
@@ -446,11 +467,11 @@ Surface with paired sides and one orientation, without repeated facets, facets w
 slits. `rounding` is the rounding error of the coordinates, `steepest` the largest turn of a smooth
 wall at one edge. The third result holds the pairs of edges that lie on both sides of a gap.
 """
-function connect(input_points, input_facets, rounding, steepest, used=used_indices(input_points, input_facets))
+function connect(input_points, input_facets, rounding, steepest, used=used_indices(input_points, input_facets);
+                 valid_faces=nothing)
     points = copy(input_points)
-    longest_side(t) = maximum(s -> norm(points[t[next_side(s)]] - points[t[s]]), 1:3)
-    has_area(t) = norm(area_vector(points, t)) > 2rounding * longest_side(t)
-    keep = map(has_area, input_facets)
+    has_area(t) = norm(area_vector(points, t)) > 2rounding * longest_side(points, t)
+    keep = [(isnothing(valid_faces) || valid_faces[i]) && has_area(t) for (i,t) in enumerate(input_facets)]
     any(keep) || throw(ArgumentError("all triangles have the area zero"))
     from = findall(keep)
     lost = input_facets[.!keep]
@@ -489,7 +510,7 @@ function connect(input_points, input_facets, rounding, steepest, used=used_indic
         end
         hanging = isempty(open_sides) ? Dict{Int,Vector{Int}}() : hanging_vertices(points, open_sides, radius)
         if !isempty(hanging)
-            divide!(facets, from, sides, hanging)
+            divide!(facets, from, sides, hanging, points, copy_of, rounding)
             mate = pair_by_number(facets)
         end
     end
@@ -576,7 +597,18 @@ function keep_once(facets, copy_of, near_border, parent)
 end
 
 "Divides the facets with hanging vertices. The new facets lie in the plane of the old one."
-function divide!(facets, from, sides, hanging)
+function divide!(facets, from, sides, hanging, points, copy_of, rounding)
+    # A hanging vertex can be the opposite corner of this very face.
+    # Check each proposed fan in the original normal direction, including
+    # possible displacements within groups of copies that may join later.
+    radius = zeros(length(points))
+    for (v, i) in enumerate(copy_of)
+        v == i || (radius[i] = max(radius[i], norm(points[v]-points[i])))
+    end
+    function valid_piece(t, n)
+        δ = maximum(v -> radius[copy_of[v]], t)
+        return dot(n, area_vector(points,t)) > max(2rounding, 8δ) * longest_side(points,t)
+    end
     for f in sort!(unique(facet_of(side) for side in keys(hanging)))
         pieces = [(facets[f], sides[f])]
         for s in 1:3
@@ -588,6 +620,8 @@ function divide!(facets, from, sides, hanging)
             a, b, o = t[j], t[next_side(j)], t[next_side(next_side(j))]
             w = [a; line; b]
             m = length(w) - 1
+            n = normalize(area_vector(points,t))
+            all(i -> valid_piece((w[i], w[i+1], o), n), 1:m) || continue
             deleteat!(pieces, k)
             for i in 1:m
                 tags = (s, i == m ? g[next_side(j)] : 0, i == 1 ? g[next_side(next_side(j))] : 0)
