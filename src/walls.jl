@@ -53,13 +53,16 @@ function traced_ridges(E, fit, fitted, other, joint, q, a)
     # Removing it earlier could turn a fork into a simple path.
     for e in eachindex(support)
         support[e] && fit[e] === :unresolved || continue
-        # At a concave transition the measured chord turn can be
-        # *smaller* than the repeated residual. Removing the local
-        # curvature exposes the corner instead of explaining it.
-        turn = abs(m.turns[e])
-        turn > ALLOWANCE*E.settings.steepest_turn && continue
-        abs(E.excess[e]) > ALLOWANCE*turn && continue
-        support[e] = all(r -> r.bound < abs(E.excess[e]), E.rows[e])
+        abs(m.turns[e]) > ALLOWANCE*E.settings.steepest_turn && continue
+        # A smooth shoulder can produce the same residual on a whole
+        # chain. Compare the fitted jump with the bound from a wall
+        # through both sides. When the first pass stored a raw turn,
+        # test it against the combined bend on both sides instead.
+        angle = abs(E.excess[e])
+        raw = iszero(E.errors[e]) && angle == abs(m.turns[e])
+        support[e] = raw ? is_unexplained(m,E.rows,e; allowance=ALLOWANCE) :
+                     angle <= ALLOWANCE*E.hidden[e] &&
+                     all(row -> row.bound < angle, E.rows[e])
     end
     return support
 end
@@ -196,7 +199,7 @@ function AnalysisGroup(profile,power,mapping,original,unit)
             end
         end
     end
-    sections = profile_turns(E,normals,unit)
+    sections = profile_turns(E,normals,unit,planes)
     traced = traced_ridges(E,fit,angle,alternative,joint,q,a)
     return AnalysisGroup(profile,power,mapping,original,fit,angle,alternative,joint,sections,traced)
 end
@@ -215,6 +218,7 @@ function wall_choices(group::AnalysisGroup,wave)
     for (i,e) in E.parts
         joint = group.joint[e]
         if joint
+            group.sections[e] == CUT_SIDE && (s.ray[i] = true)
             why[i] = :joint
             continue
         end

@@ -238,6 +238,23 @@ endpoints coincide. Other indices refer to `p.edges`. A face with three
 coincident points has three zero entries. This map retains repeated faces
 so the caller can find the input that needs attention.
 
+For an unfamiliar mesh, `h = mesh_issues(points, triangles)` also checks
+pairs of triangles, including those with no vertices in common.
+`h.intersections` gives input triangle pairs whose intersection extends
+beyond a shared point or side. A point in the interior of a longer
+side counts as contact. `h.disconnected_vertices` identifies points
+where two or more fans of triangles meet without a connecting side.
+`h.degenerate_faces` includes every zero-area triangle, even when all
+three corners coincide. The pair and fan checks exclude those faces.
+`h.panels.kind` retains the original side classifications, including
+open boundaries and junctions.
+
+This optional check uses exact tests on the stored binary coordinates.
+It can be expensive for overlapping panels. A contact may be intentional
+in an assembly. Interpret the list before meshing two parts together.
+The check does not establish consistent winding, inside and outside,
+or the clearance between disjoint parts.
+
 For a sampled wall use the assembly analysis. It retains the same input map.
 
 ```julia
@@ -273,13 +290,21 @@ on exactly the same line in the representative input coordinates, the
 list splits them at their endpoints. It reports each piece once and
 records all selected parent sides.
 
+If design information resolves an ambiguity, pass a Boolean vector to
+`ray_segments(a, mask)` in place of the wavelength. Use the side numbers
+in `a.panels.edges`, including all copies of a partially overlapping side.
+To remove a segment, clear every parent that selects it. To include one,
+select any parent that spans it. The method reports an error if a chosen
+side lacks a supporting segment. The automatic decision and its reasons
+remain available for comparison.
+
 A rotation can move a subdivision point slightly off the line. When
 selected paths share their ends, the method also accepts a straight
 join within a few units of floating-point roundoff. It checks the
 entire span after removing free branches. An actual bend this small
 can be lost. Proximity alone cannot combine parallel rays. No new
-points are added at crossings. Discarded triangles contribute no
-segments. A nonconforming junction may still require remeshing.
+points are added at crossings. Sides found only on discarded triangles
+remain in the side map with the ray flag off. A nonconforming junction may still require remeshing.
 
 Physical decisions take account of single-precision export and decimal
 rounding. The local estimate allows two units of single-precision roundoff
@@ -302,6 +327,23 @@ corresponding decision stays undecided. For a weak fold the new method
 can retain a ray when independent estimates from the quadrics and the
 local turn balance agree on the jump.
 
+A twisted tube may have a different apparent turn on each diagonal.
+For an elliptic tube, the method looks for at least six points per
+cross section and at least two steps of a single screw motion.
+The same rotation and translation must predict every wall vertex
+and follow the actual mesh connections. A cut can leave some triangles
+missing. The sampled paths between the ends must remain intact. The fit
+can suppress rays only between two wall triangles. It cannot remove
+an open boundary or a cap rim. A tube deliberately made of twisted
+panels can have the very same samples.
+
+The default `steepest_turn` of 60 degrees excludes a full section of
+six samples. The largest of the six turns is at least 60 degrees.
+If the design specifies an ellipse with very coarse angular sampling,
+the limit can be raised with `Settings(steepest_turn=pi)`. This also
+allows sharper turns elsewhere on the mesh. Compare the two masks
+before using the wider range. The selected model remains an estimate.
+
 The assembly method also traces a weak ridge across a sequence of
 edges. Each edge needs its own slope estimate above noise. Two edges
 can continue one another when their signed jumps agree to within a
@@ -309,7 +351,9 @@ quarter of the larger magnitude, the deviation from straight travel
 is below a third of the steepest allowed smooth turn and there is no
 branch. The method requires at least three consecutive edges. It
 checks the first row of neighboring facets for a competing bend when
-no independent slope fit is available. This test may retain a ray on
+no independent slope fit is available. A raw chord turn must exceed the
+combined bend of both rows. A fitted slope must agree with the bound
+from fitting a wall across the edge. This test may retain a ray on
 an undecided side. It cannot establish a physical mark. An unresolved
 corner between mesh lines can still produce an extra ray.
 

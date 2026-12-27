@@ -261,7 +261,10 @@ function decide(analysis::MeshAnalysis, wavelength::Real)
     n = length(p.edges)
     decision = fill(:undecided,n)
     reason = copy(analysis.reason)
-    ray = BitVector(k in (:boundary,:crease,:junction) for k in p.kind)
+    # Only surviving panels can launch a ray. A face discarded for
+    # lack of altitude can leave exact boundary sides in the input map
+    # with no corresponding segment in the working mesh.
+    ray = falses(n)
     for group in analysis.groups
         wave = clamp(ldexp(w,group.power),0x1p-970,0x1p970)
         s = wall_choices(group,wave)
@@ -278,6 +281,7 @@ end
 
 """
     ray_segments(analysis::MeshAnalysis, wavelength) -> (edges, sources)
+    ray_segments(analysis::MeshAnalysis, mask::AbstractVector{Bool}) -> (edges, sources)
 
 Collect the selected segments of the stitched mesh once each. Use this
 after [`MeshAnalysis`](@ref) when a long side can face several short
@@ -292,15 +296,41 @@ Exactly collinear overlapping segments are split at their endpoints in
 the representative input coordinates. When selected paths share both
 ends, a roundoff allowance also admits slight differences between their
 subdivisions. The split adds no points at crossings.
+
+Pass a Boolean mask in the order of `analysis.panels.edges` to choose
+rays from design information. For example, edit a copy of `s.ray` from
+`s = decide(analysis, wavelength)`. This form checks that every selected
+side contributes to the resulting segments. It throws an `ArgumentError`
+if a selected side has no support on the stitched mesh. Selecting any
+parent of an overlapping piece retains that piece. Neither form changes
+the analysis or the physical labels.
 """
 function ray_segments(analysis::MeshAnalysis, wavelength::Real)
-    s = decide(analysis,wavelength)
+    return selected_segments(analysis, decide(analysis,wavelength).ray)
+end
+
+function ray_segments(analysis::MeshAnalysis, mask::AbstractVector{Bool})
+    axes(mask) == axes(analysis.panels.edges) ||
+        throw(DimensionMismatch("the ray mask must index the geometric sides of this mesh"))
+    segments = selected_segments(analysis, mask)
+    present = falses(length(mask))
+    for parents in segments.sources, i in parents
+        present[i] = true
+    end
+    for i in eachindex(mask)
+        mask[i] && !present[i] &&
+            throw(ArgumentError("selected side $i has no segment on the stitched mesh"))
+    end
+    return segments
+end
+
+function selected_segments(analysis, mask)
     entries = Dict{NTuple{2,Int},Vector{Int}}()
     for group in analysis.groups
         b = group.profile.base
         chosen = Dict{Int,Vector{Int}}()
         for (i,j) in group.mapping
-            s.ray[i] && push!(get!(Vector{Int},chosen,j),i)
+            mask[i] && push!(get!(Vector{Int},chosen,j),i)
         end
         for (j,e) in b.parts
             haskey(chosen,j) || continue
@@ -377,7 +407,9 @@ end
 # parameter. A distant constant coordinate cannot relax the other two.
 function ray_line(a,b,c)
     width,k = findmax(max.(a,b,c)-min.(a,b,c))
-    isfinite(width) && !iszero(width) || return false
+    # The projection below can round a nonzero offset to zero on
+    # subnormal spans. Use the exact overlap path alone in that case.
+    floatmin(Float64) <= width < Inf || return false
     if a[k] > b[k]
         a,b = b,a
     end

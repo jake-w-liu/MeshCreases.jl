@@ -44,6 +44,21 @@ s.edges[s.decision .== :undecided] # inspect the uncertain choices
 s.edges[s.kind .== :boundary]      # actual unpaired sides of the input
 ```
 
+## Check an imported mesh
+
+```julia
+h = mesh_issues(points, triangles)
+h.degenerate_faces                   # zero area, including collapsed triangles
+h.disconnected_vertices              # triangle fans meeting only at a point
+h.intersections                      # pairs of original face numbers
+h.panels.edges[h.panels.kind .== :junction]
+```
+
+This optional check uses exact predicates on the stored Float64 points.
+It reports contacts beyond a shared corner or whole side. Inspect the
+pairs before assigning rays. An intended joint, an unsplit T junction
+and a self-intersection require different treatment.
+
 ## Interpreting the result
 
 The cylinder and a 24-sided prism can have exactly these vertices and triangles.
@@ -68,6 +83,27 @@ hypothesis. Check the undecided edges and contacts before using them in a field 
 On loose meshes, several input sides can correspond to one physical edge.
 Use `ray_segments(a, wavelength)` to get distinct stitched segments and the
 original side numbers associated with each segment.
+
+When the same triangles could belong to different bodies, you can supply
+the ray choices from a drawing. For example, the cylinder above could be
+a prism. Its vertical edges would then belong in the list along with the
+two rims.
+
+```julia
+a = MeshAnalysis(points, triangles)
+mask = copy(s.ray)
+for (k, (i, j)) in enumerate(s.edges)
+    if points[i][1:2] == points[j][1:2] && points[i][3] != points[j][3]
+        mask[k] = true
+    end
+end
+prism = ray_segments(a, mask)
+length(prism.edges)                 # 192, including 24 sides in each of 6 rows
+```
+
+The supplied mask uses the same order as `s.edges`. A selected side
+without support on the stitched mesh raises an error. An override leaves
+the original labels and guesses intact.
 
 The [manual](docs/manual.md) describes the assumptions, supported inputs and failure cases.
 Commit [0969a1f](https://github.com/jake-w-liu/MeshCreases.jl/tree/0969a1f) preserves

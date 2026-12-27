@@ -236,10 +236,12 @@ function profile_angles!(turn, E, ids, axis, center, tol, radial, unit)
     return true
 end
 
-function profile_turns(E,normals,unit)
+include("screw.jl")
+
+function profile_turns(E,normals,unit,planes)
     m = E.mesh
     turn = fill(NaN,length(m.edges))
-    length(m.points) >= 12 && all(n -> n[2]>=0,m.neighbors) || return turn
+    length(m.points) >= 12 && all(n -> n[2]>=0 || n[2]==GAP,m.neighbors) || return turn
     mask = falses(length(m.points))
     for (i,j,k) in m.facets
         mask[i] = mask[j] = mask[k] = true
@@ -248,6 +250,8 @@ function profile_turns(E,normals,unit)
     X = m.points
     center = sum(i -> X[i],ids)/length(ids)
     tol = max(4E.resolution, sqrt(eps())*E.size)
+    screw_turns!(turn,E,ids,planes,min(tol,8eps(Float32)*E.size)) && return turn
+    any(n -> n[2]==GAP,m.neighbors) && return turn
     # For a translation each facet contains the axis direction. For a
     # revolution the second moments in its perpendicular plane agree.
     N = sum(n -> n*n',normals)/length(normals)

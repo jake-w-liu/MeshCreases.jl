@@ -14,7 +14,7 @@ using StaticArrays
 
 export select_edges, Evidence, decide, decisions, CreaseSelection, Settings
 export analyze_edges, MeshAnalysis, EdgeAnalysis, ray_segments
-export facet_edges, FacetEdges
+export facet_edges, FacetEdges, mesh_issues
 export profile_edges, ProfileEvidence, ProfileSelection
 
 include("settings.jl")
@@ -30,6 +30,7 @@ include("decision.jl")      # the labels for one wavelength
 include("input.jl")         # points and triangles in the usual forms
 include("facets.jl")        # local incidence and exact coplanarity
 include("intersections.jl") # component boxes and contact search
+include("issues.jl")        # exact optional checks across panels
 include("profiles.jl")      # optional wall profiles and the separate ray mask
 include("tangents.jl")
 include("sections.jl")
