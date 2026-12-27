@@ -37,6 +37,7 @@ labels(result) = Dict(minmax(e...) => (l, p) for (e, l, p) in zip(result.edges, 
     include("profiles.jl")
     include("analysis.jl")
     include("assembly.jl")
+    include("swept.jl")
     include("geometry_inputs.jl")
     haskey(ENV, "MESHCREASES_REFERENCE") && include("reference.jl")
 end
