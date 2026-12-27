@@ -424,12 +424,25 @@ function find_gaps(points, facets, open_sides, vertex, steepest)
         end
         return all(gap -> norm(gap) <= slack || ahead(gap, u) && ahead(-gap, v), gaps) ? maximum(norm, gaps) : Inf
     end
+    # A side can be equally close to an oblique tip and to a parallel
+    # continuation. Prefer the latter independently of cell traversal.
+    function alignment(c,d)
+        direction(j) = normalize(corners[j][2] - corners[j][1])
+        parallel = abs(dot(direction(c),direction(d)))
+        facing = -dot(normalize(inward[c]),normalize(inward[d]))
+        return (round(parallel/TIE),round(facing/TIE))
+    end
     function compare_gap(c, d)
         facet_of(c) == facet_of(d) && return
         gap = min(beside(c, d), beside(d, c))
+        isfinite(gap) || return
         for (x, y) in ((c, d), (d, c))
-            if gap < (1 - TIE) * get(width, x, Inf)
+            best = get(width, x, Inf)
+            if gap < (1 - TIE) * best
                 found[x], width[x] = y, gap
+            elseif gap <= (1 + TIE) * best && y != found[x]
+                alignment(x,y) > alignment(x,found[x]) && (found[x] = y)
+                width[x] = min(gap,best)
             end
         end
     end

@@ -223,3 +223,30 @@ end
         end
     end
 end
+
+@testset "A crease and a rounded shoulder on a curved sheet" begin
+    R = random_rotation(Xoshiro(32671))
+    for δ in (-.025,.025), rounded in (false,true)
+        n = 9
+        radius = rounded ? .25/n : 0.
+        # The two surfaces have the same samples at u=0. Only the
+        # sharp one has unequal limiting slopes (difference 2δ).
+        b = sheet((u,v) -> .17*(u^2+.35u*v-.23v^2+.1u^3) +
+                           δ*(hypot(u,radius)-radius), [-1.,0.,1.], (n,n), 2n)
+        for k in (0,-450,450)
+            X = k==0 ? b.points : [ldexp.(-(R*p).+2., k) for p in b.points]
+            A = MeshAnalysis(X,b.triangles)
+            g = only(A.groups)
+            E = g.profile.base
+            s = decide(A,ldexp(3.,k))
+            ix = findall(e -> b.points[e[1]][1]==b.points[e[2]][1]==0, s.edges)
+            @test length(ix)==2n
+            part, localid = Dict(E.parts), Dict(g.mapping)
+            keys = [part[localid[i]] for i in ix]
+            @test all(i -> MC.ridge_check(E,i) === (rounded ? :offset : :aligned), keys)
+            @test all(==(!rounded),g.traced[keys])
+            @test all(==(!rounded),s.ray[ix])
+            @test all(!=(rounded ? :crease : :seam),s.decision[ix])
+        end
+    end
+end

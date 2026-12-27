@@ -73,6 +73,13 @@ function half_planes(mesh::Surface, e, facets, radius)
     for f in facets
         t = mesh.facets[f]
         c = map(i -> mesh.points[i] - middle, t)
+        n = normalize(cross(c[2] - c[1], c[3] - c[1]))
+        # A transverse panel can pierce the axis in a single point,
+        # but cannot supply a wall along the edge. Allow for uncertainty
+        # in both the direction of the edge and the normal of the panel.
+        scale = min(norm(q-p),minimum(mesh.heights[f]))
+        abs(dot(n,axis)) * scale <= 4radius + TIE*scale || continue
+        cuts = Vec3[]
         # A tip at the midpoint can give a spurious wall in this
         # section even if the facet touches the edge at just one point.
         # A line entering the triangle at a corner must also meet its
@@ -81,18 +88,22 @@ function half_planes(mesh::Surface, e, facets, radius)
         if k !== nothing
             project(x) = x - dot(x, axis) * axis
             a = project(c[next_side(k)])
-            d = project(c[next_side(next_side(k))]) - a
+            b = project(c[next_side(next_side(k))])
+            d = b - a
             h = dot(d,d)
             tmin = iszero(h) ? 0.0 : clamp(-dot(a,d)/h,0.0,1.0)
             norm(a + tmin*d) <= 3radius || continue
-        end
-        n = normalize(cross(c[2] - c[1], c[3] - c[1]))
-        along = map(x -> dot(x, axis), c)
-        cuts = Vec3[]                                               # of the sides with the plane across the edge
-        for s in 1:3
-            o = next_side(s)
-            (along[s] < 0) == (along[o] < 0) && continue
-            push!(cuts, c[s] + (c[o] - c[s]) * (along[s] / (along[s] - along[o])))
+            # The section itself can shrink to the vertex. Take its
+            # one-sided limit along the edge. This retains a wall that
+            # was subdivided at the midpoint by the adjacent body.
+            push!(cuts,a,b)
+        else
+            along = map(x -> dot(x, axis), c)
+            for s in 1:3
+                o = next_side(s)
+                (along[s] < 0) == (along[o] < 0) && continue
+                push!(cuts, c[s] + (c[o] - c[s]) * (along[s] / (along[s] - along[o])))
+            end
         end
         length(cuts) == 2 || continue
         width = norm(cuts[1] - cuts[2])

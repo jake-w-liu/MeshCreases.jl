@@ -134,7 +134,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
     edge = Dict(e=>i for (i,e) in enumerate(panels.edges))
     reason = [k in (:crease,:seam,:boundary) ? :none : :joint for k in panels.kind]
     groups = AnalysisGroup[]
-    crossed = falses(length(X))
+    crossed = falses(length(panels.edges))
     # A zero-area triangle can connect remote bodies by a stray vertex.
     # Keep all its reported sides without letting it set the physical scale.
     # Near the resolution limit use the same ordering and frame as a
@@ -214,9 +214,13 @@ function MeshAnalysis(points, triangles; settings=Settings())
         contact = isnothing(shell) ? contact_faces(Y,faces,128eps(),same_side) :
                                      contact_faces(b.mesh.points,shell,128eps())
         if isnothing(shell) && any(contact)
-            bad = crossed_vertices(source,faces,contact)
-            for i in findall(bad)
-                crossed[original[i]] = true
+            open = open_panels(b,length(faces))
+            if any(open)
+                bad = crossed_vertices(source,faces,contact)
+                for j in findall(open), k in 1:3
+                    u,v = faces[j][k],faces[j][next_side(k)]
+                    crossed[index(u,v)] |= bad[u] || bad[v]
+                end
             end
         end
         for i in eachindex(faces)
@@ -282,8 +286,7 @@ function decide(analysis::MeshAnalysis, wavelength::Real)
                 # An intersected fan has no reliable exterior ordering.
                 # Use the observed panel folds and exposed sides as
                 # guesses at these joints. No physical mark is implied.
-                u,v = p.edges[i]
-                if analysis.crossed[u] || analysis.crossed[v]
+                if analysis.crossed[i]
                     ray[i] = p.kind[i] in (:boundary,:crease,:junction)
                 end
             end

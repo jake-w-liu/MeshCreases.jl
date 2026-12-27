@@ -139,3 +139,96 @@ function section_jump(buf,m,normals,e,noise)
     variation = 0.5abs(A[3]-B[3])
     return (;jump, uncertainty, variation, offset=max(ha,hb))
 end
+
+# Fit the samples on both sides of the edge, holding out the edge and
+# its near continuations. In a frame along the edge a cubic describes
+# the common background. A term in |x| represents a slope jump. Its
+# magnitude may change along the edge and the ridge may curve through
+# the two endpoints. Neither endpoint height enters the fit.
+function ridge_check(E,e)
+    m = E.mesh
+    f,g = m.neighbors[e]
+    a,b = m.edges[e]
+    p,q = m.points[a],m.points[b]
+    center = (p+q)/2
+    width = norm(p-q)
+    depth = (height_over(m,f,e)+height_over(m,g,e))/2
+    h = clamp(depth,width/2,2width)
+    u = (q-p)/width
+    normal(j) = normalize(area_vector(m.points,m.facets[j]))
+    dot(normal(f),normal(g)) > 0 || return :unresolved
+    n = normalize(normal(f)+normal(g))
+    v = cross(n,u)
+    ids = Int[]
+    faces = [f,g]
+    first = 1
+    # Collect complete rings. A partial ring can depend on vertex order.
+    for _ in 1:7
+        last = length(faces)
+        for i in first:last
+            j = faces[i]
+            for k in m.facets[j]
+                k in ids || push!(ids,k)
+            end
+            for l in m.facet_edges[j]
+                other = other_facet(m,l,j)
+                other>0 && !(other in faces) && dot(normal(other),n)>0.5 && push!(faces,other)
+            end
+        end
+        first = last+1
+    end
+    # x runs across the ridge and y along the edge. The two endpoints
+    # would lie at x=0 and y=±1/2. Exclude the entire central strip.
+    A = Matrix{Float64}(undef,length(ids),13)
+    z = Vector{Float64}(undef,length(ids))
+    count = left = 0
+    for k in ids
+        d = m.points[k]-center
+        x,y = dot(d,v)/h,dot(d,u)/width
+        0.5 <= abs(x) <= 4 && abs(y) <= 3 || continue
+        left += x<0
+        count += 1
+        A[count,:] .= (1.,x,y,x*x,x*y,y*y-.25,x^3,x*x*y,x*y*y,y^3-.25y,abs(x),abs(x)*y,sign(x)*(y*y-.25))
+        z[count] = dot(d,n)/h
+    end
+    count >= 18 && min(left,count-left) >= 7 || return :unresolved
+    B = A[1:count,:]
+    w = z[1:count]
+    all(isfinite,w) || return :unresolved
+    S = try
+        svd(B)
+    catch err
+        err isa LinearAlgebra.LAPACKException || rethrow()
+        return :unresolved
+    end
+    S.S[end] >= 1e-6*S.S[1] || return :unresolved
+    G = S.V*Diagonal(inv.(S.S))*S.U'
+    c = G*w
+    residual = B*c-w
+    unc = maximum(abs,residual)
+    noise = E.resolution/h
+    # In the chosen basis only the constant and the y coefficient affect
+    # the two endpoint heights. The absolute row sums bound the effect
+    # of the coordinate noise in the fitted normal direction.
+    offset = abs(c[1])+0.5abs(c[3])
+    gain = sum(abs,G[1,:])+0.5sum(abs,G[3,:])
+    # Compare the signed angle between the cross-edge slopes at both
+    # ends. Only the |x| terms give different slopes on the two sides.
+    function jump(y)
+        mean = c[2]+y*c[5]+0.25c[9]
+        half = c[11]+y*c[12]
+        return atan(mean-half)-atan(mean+half)
+    end
+    angle = abs(E.excess[e])
+    skew = maximum(y -> abs(jump(y)-E.excess[e]), (-0.5,0.5))
+    allowance = E.settings.straight * angle
+    if max(offset+gain*noise,unc) <= allowance && skew <= angle/4
+        return :aligned
+    end
+    # An extrapolation beyond the candidate line is evidence against
+    # the trace only when both the position and the jump disagree.
+    if offset > allowance+gain*max(noise,unc) && skew > angle/4
+        return :offset
+    end
+    return :unresolved
+end

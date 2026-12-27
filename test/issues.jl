@@ -142,3 +142,50 @@ end
         end
     end
 end
+
+@testset "Prefer a parallel continuation to an equally near oblique side" begin
+    X = Point[(0,4,0),(1,3,0),(0,1,0),(1,4,0),(4,0,0),(4,1,0),(3,3,0)]
+    F = [(1,2,3),(2,4,5),(6,4,7)]
+    for t in (1,2,3), orient in (-1,1), o in ([1,4,7], [1,7,4], [4,7,1], [7,4,1])
+        Y = [circshift(v .* Point(orient,1,orient),t) for v in X]
+        gaps = MC.find_gaps(Y,F,o,collect(1:7),MC.ALLOWANCE*pi/3)
+        @test get(gaps,1,0)==7
+    end
+end
+
+@testset "A transverse facet meeting the midpoint has no wall along the edge" begin
+    X = Point[(2,0,0),(2,2,2),(1,1,0),(0,2,0),(1,0,1),(4,0,2)]
+    for e in (-1,1), s in (-1,1), k in 1:3
+        Y = [circshift(x .* Point(e,s,e*s),k) for x in X]
+        r = analyze_edges(Y,[(1,2,3),(4,5,6)],1.)
+        i = r.sides[1][1]
+        @test r.kind[i] == :boundary
+        @test r.decision[i] == :undecided && r.reason[i] == :joint
+        @test r.ray[i]
+    end
+end
+
+@testset "A shared wall with different triangulations remains internal" begin
+    A = box((1,1,1),4)
+    for B in (box((1,1,1),3), box((1,1,1),5; irregular=Dice(20)))
+        U,G = together(A,moved(B,x->x+Point(1,0,0)))
+        for patch in (false,true)
+            X,F = copy(U),copy(G)
+            if patch
+                # A separate open fan shares a corner of the first solid.
+                n = length(X)
+                append!(X,Point[(0,0,0),(-1,0,0),(0,-1,0),(-1,-1,0),(-.1,-.1,0),(-.1,-1,0)])
+                push!(F,(n+1,n+2,n+3),(n+4,n+5,n+6))
+            end
+            A0 = MeshAnalysis(X,F)
+            s = decide(A0,.3)
+            rim = [i for (i,(a,b)) in enumerate(s.edges) if X[a][1]==X[b][1]==1 &&
+                   any(k -> X[a][k]==X[b][k] && X[a][k] in (0,1),2:3)]
+            @test !isempty(rim)
+            @test !any(A0.crossed[rim])
+            @test !any(s.ray[rim])
+            @test all(==(:undecided),s.decision[rim])
+            @test any(A0.crossed) == patch
+        end
+    end
+end

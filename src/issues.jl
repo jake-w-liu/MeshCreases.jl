@@ -132,6 +132,30 @@ function crosses_cores(X,a,b)
     return possible_contact(core((p,q,r)),core((s,t,u)),Val(:interior))
 end
 
+# A closed shell can carry a consistent exterior even at a common
+# wall triangulated differently on its two sides. Test each connected
+# component of the working mesh separately. Sharing a corner with an
+# open sheet does not make a solid open.
+function open_panels(b, count)
+    m = b.mesh
+    open = falses(count)
+    all(z -> z[2] > 0, m.neighbors) && return open
+    parent = collect(eachindex(m.facets))
+    for (f,g) in m.neighbors
+        g > 0 && unite!(parent,f,g)
+    end
+    loose = falses(length(parent))
+    for f in eachindex(parent)
+        if any(e -> m.neighbors[e][2] <= 0, m.facet_edges[f])
+            loose[find_root(parent,f)] = true
+        end
+    end
+    for (f,j) in enumerate(b.connection.facet)
+        open[j] |= loose[find_root(parent,f)]
+    end
+    return open
+end
+
 # Only inspect panels already implicated by the contact search.
 function crossed_vertices(X,F,contact)
     crossed = falses(length(X))

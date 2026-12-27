@@ -52,17 +52,39 @@ function traced_ridges(E, fit, fitted, other, joint, q, a)
     # the jump. Withhold that vote after tracing the entire graph.
     # Removing it earlier could turn a fork into a simple path.
     for e in eachindex(support)
-        support[e] && fit[e] === :unresolved || continue
+        support[e] || continue
         abs(m.turns[e]) > ALLOWANCE*E.settings.steepest_turn && continue
+        # Check the inferred ridge against the samples beyond the
+        # edge. An extrapolated crease can lie between two mesh lines.
+        check = ridge_check(E,e)
+        if check === :offset
+            support[e] = false
+            continue
+        end
+        fit[e] === :unresolved || continue
         # A smooth shoulder can produce the same residual on a whole
         # chain. Compare the fitted jump with the bound from a wall
         # through both sides. When the first pass stored a raw turn,
         # test it against the combined bend on both sides instead.
         angle = abs(E.excess[e])
         raw = iszero(E.errors[e]) && angle == abs(m.turns[e])
-        support[e] = raw ? is_unexplained(m,E.rows,e; allowance=ALLOWANCE) :
-                     angle <= ALLOWANCE*E.hidden[e] &&
-                     all(row -> row.bound < angle, E.rows[e])
+        # A curved sheet can bend more in the first row than the
+        # jump itself. In this case require the residual to dominate
+        # its uncertainty and agree with the magnitude estimated
+        # before tracing the creases. A fitted jump larger than the
+        # observed turn may be an extrapolation through a round shoulder.
+        # Require the jump to have the measured sign as well.
+        resolved = 0 < E.settings.certain*E.errors[e] < angle <= abs(m.turns[e]) &&
+                   signbit(E.excess[e]) == signbit(m.turns[e]) &&
+                   abs(E.hidden[e]-angle) <= E.settings.straight*angle
+        if raw
+            support[e] = is_unexplained(m,E.rows,e; allowance=ALLOWANCE)
+        elseif angle <= ALLOWANCE*E.hidden[e]
+            local_jump = all(row -> row.bound < angle, E.rows[e])
+            support[e] = local_jump || (resolved && check === :aligned)
+        else
+            support[e] = false
+        end
     end
     return support
 end

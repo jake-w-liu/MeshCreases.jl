@@ -281,15 +281,20 @@ once.
 The assembly method allows for rounding at a joint. When checking
 whether two triangles cross, it moves each side inward by one
 thousandth of the corresponding altitude. If the interiors still
-intersect, the outer walls can be ambiguous. On input sides flagged
-as joints at a vertex of either triangle, the method uses the panel
-boundaries, folds and junctions for the ray guess. Their labels stay
-undecided. A verified flat continuation still suppresses an internal
+intersect, the outer walls can be ambiguous. On an open component
+the method uses the panel boundaries, folds and junctions for the ray
+guess at nearby joints incident to these vertices. Their labels stay
+undecided. Each closed shell retains its exterior orientation. This
+distinction matters when two solids share a wall with different
+triangulations. A verified flat continuation still suppresses an internal
 ray. A grazing intersection can fall inside the rounding allowance.
 A triangle tip resting on the midpoint of a side contributes a wall
 there only if the side's line also reaches the opposite edge of the
-triangle within the position tolerance. These rules do not repair a
-self-intersecting model. Check the exact pairs from `mesh_issues`
+triangle within the position tolerance. A transverse panel that
+meets the line at just one point supplies no wall along it. For two
+gaps of equal width the method prefers the side closer to parallel,
+then the more nearly opposed pair of inward directions.
+These rules do not repair a self-intersecting model. Check the exact pairs from `mesh_issues`
 before tracing a field.
 
 ```julia
@@ -371,9 +376,27 @@ branch. The method requires at least three consecutive edges. It
 checks the first row of neighboring facets for a competing bend when
 no independent slope fit is available. A raw chord turn must exceed the
 combined bend of both rows. A fitted slope must agree with the bound
-from fitting a wall across the edge. This test may retain a ray on
-an undecided side. It cannot establish a physical mark. An unresolved
-corner between mesh lines can still produce an extra ray.
+from fitting a wall across the edge. When the first row could account
+for the fitted jump, the jump must also have the measured sign, stay
+within the observed turn, exceed the configured uncertainty margin
+and match the earlier estimate of its magnitude.
+
+For a traced ridge with a turn up to 1.1 times `steepest_turn`,
+the method checks its position against surrounding samples. It excludes
+a strip around the edge, including both endpoints, and
+fits a cubic background to the remaining samples on the two sides.
+The model allows the slope jump to vary along the ridge and the ridge
+to curve between the endpoints. The data must predict both endpoint
+heights and the signed jump there. The height check includes the
+effect of rounding in the normal direction. A poor position estimate
+together with a conflicting jump can also defeat a vote based on the
+first row alone. Incomplete samples or an ill-conditioned fit give no
+corroboration. When the first row alone can explain the bend and
+there is no independent slope fit, a trace requires this corroboration.
+
+This check affects ray guesses on undecided sides. A rounded feature
+narrower than the sample spacing can still look like a crease, and a
+real corner between sampled lines can move the apparent ridge.
 
 The physical labels are estimates. Two different walls can have the same
 samples, and a crease can run between sample lines. The method cannot
