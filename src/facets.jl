@@ -33,7 +33,8 @@ end
 # Each stored number is an integer times a power of two. Express three or
 # four points in a single such unit *before* subtracting. This path covers
 # subnormals, very small determinants and subtraction overflow.
-function integer_frame(points...)
+integer_frame(points...) = integer_coordinates(points)
+function integer_coordinates(points)
     shift = minimum(exponent(abs(c)) for p in points for c in p if !iszero(c))
     function lift(c)
         iszero(c) && return BigInt(0)

@@ -137,18 +137,17 @@ end
 # rays must be antiparallel for their *exterior* to be a single plane.
 # Keep the physical mark undecided. A repeated or two-sided sheet can
 # have the same incidence even without solid material on both sides.
-function flat_contacts(X, F, panels, valid_faces=nothing)
+function flat_contacts(X, F, panels, valid_faces, support)
     corners = Dict{Int,Vector{Int}}()
     for (j,sides) in enumerate(panels.sides), k in 1:3
         i = sides[k]
-        i > 0 && panels.kind[i] === :junction || continue
-        valid = isnothing(valid_faces) || valid_faces[j]
-        c = valid ? F[j][next_side(next_side(k))] : 0
+        valid_faces[j] && i > 0 && support[i] === :junction || continue
+        c = F[j][next_side(next_side(k))]
         push!(get!(Vector{Int},corners,i),c)
     end
     flat = Int[]
     for (i,arms) in corners
-        length(arms) == 4 && all(!iszero,arms) || continue
+        length(arms) == 4 || continue
         # A thin panel can lose its transverse direction to cancellation
         # in a floating-point cross product. Compare the original hinges.
         p,q = panels.edges[i]

@@ -13,6 +13,7 @@ struct MeshAnalysis
     groups::Vector{AnalysisGroup}
     flat_joints::Vector{Int}
     crossed::BitVector
+    support::Vector{Symbol}
     points::Vector{Vec3}
 end
 
@@ -119,12 +120,12 @@ end
 # crease because the other happens to have a stitched endpoint. Allow
 # each border a CAD tolerance of one part per million of the group size.
 # The test can withhold a mark but cannot join points or change rays.
-function uncertain_borders!(reason,kind,Y,faces,index,tolerance)
+function uncertain_borders!(reason,incidence,Y,faces,index,tolerance)
     sides = Tuple{Int,Int,Int}[]
     for t in faces, k in 1:3
         a,b = t[k],t[next_side(k)]
         i = index(a,b)
-        kind[i] === :boundary && push!(sides,(a,b,i))
+        incidence[i] == 1 && push!(sides,(a,b,i))
     end
     length(sides) > 1 || return
     # Length is at most sqrt(3) times box span. Padding each box by
@@ -145,19 +146,68 @@ end
 # working point. Use the copy closest to the group center. Choosing the
 # first coordinate in sorted order changes the endpoints after a rotation.
 # Compare squared distances by their difference, which is small here.
-function segment_vertices(original, Y, center, vertex)
+function segment_vertices(original, source, Y, center, vertex)
     all(i -> vertex[i] == i,eachindex(vertex)) && return original
     best = collect(eachindex(vertex))
+    exact = nothing
     for i in eachindex(vertex)
         j = vertex[i]
         k = best[j]
         i == k && continue
         delta = dot(Y[i]-Y[k],(Y[i]-center)+(Y[k]-center))
-        if delta < 0 || (iszero(delta) && original[i] < original[k])
+        # A change of origin can round distinct positions to the same
+        # local coordinates. Break close comparisons in the original
+        # dyadic coordinates. A true tie retains the lexicographically
+        # first point, independent of the numbering of the input.
+        if abs(delta) <= 512eps()
+            if isnothing(exact)
+                points = integer_coordinates(source)
+                exact = (points,2 * sum(points))
+            end
+            points, twice = exact
+            a,b = points[i],points[k]
+            delta = sign(dot(a-b,length(points)*(a+b)-twice))
+        end
+        if delta < 0 || (iszero(delta) && i < k)
             best[j] = i
         end
     end
     return original[best]
+end
+
+# A discarded triangle remains in the input map and can make a side
+# degenerate there. It supplies no arm of a joint. Recount just the
+# affected sides for physical choices on intersected or touching sheets.
+function supporting_kinds(X, F, panels, valid)
+    all(valid) && return panels.kind
+    opposite = Dict{Int,Int}()
+    for j in eachindex(valid)
+        valid[j] && continue
+        for e in panels.sides[j]
+            iszero(e) || (opposite[e] = 0)
+        end
+    end
+    isempty(opposite) && return panels.kind
+    kind = copy(panels.kind)
+    for j in eachindex(valid)
+        valid[j] || continue
+        for k in 1:3
+            e = panels.sides[j][k]
+            a = get(opposite,e,-1)
+            a < 0 && continue
+            b = F[j][next_side(next_side(k))]
+            if iszero(a)
+                opposite[e] = b
+                kind[e] = :boundary
+            elseif kind[e] === :boundary
+                u,v = panels.edges[e]
+                kind[e] = panel_kind(X[u],X[v],X[a],X[b])
+            else
+                kind[e] = :junction
+            end
+        end
+    end
+    return kind
 end
 
 # An axis with no variation carries no information about the precision
@@ -196,6 +246,12 @@ function MeshAnalysis(points, triangles; settings=Settings())
         end
     end
     active = findall(valid_faces)
+    # A collapsed neighbor can hide one of two nearly coincident
+    # borders in the input map. Count only panels that remain in use.
+    incidence = zeros(Int,length(panels.edges))
+    for i in active, e in panels.sides[i]
+        incidence[e] += 1
+    end
     pending = [active[group] for group in face_groups(X,view(F,active))]
     while !isempty(pending)
         indices = pop!(pending)
@@ -211,7 +267,8 @@ function MeshAnalysis(points, triangles; settings=Settings())
             if !resolved_in_frame(Y[t[1]],Y[t[2]],Y[t[3]])
                 valid_faces[i] = false
                 for e in panels.sides[i]
-                    e == 0 || reason[e] === :joint || (reason[e] = :errors)
+                    incidence[e] -= 1
+                    reason[e] === :joint || (reason[e] = :errors)
                 end
                 continue
             end
@@ -261,7 +318,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
         if isnothing(shell)
             # Retain the actual openings. A near match can be either a gap
             # or separate exports of the same wall border.
-            uncertain_borders!(reason,panels.kind,Y,faces,index,max(b.resolution,2e-6*b.size))
+            uncertain_borders!(reason,incidence,Y,faces,index,max(b.resolution,2e-6*b.size))
         end
         if isnothing(shell) && any(contact)
             open = open_panels(b,length(faces))
@@ -297,10 +354,12 @@ function MeshAnalysis(points, triangles; settings=Settings())
             push!(mapping,(i,e))
         end
         unique!(mapping)
-        ray_vertex = segment_vertices(original,Y,center,b.connection.vertex)
+        ray_vertex = segment_vertices(original,source,Y,center,b.connection.vertex)
         push!(groups, AnalysisGroup(profile,power,mapping,original,ldexp(ulp,power),ray_vertex))
     end
-    return MeshAnalysis(panels,reason,groups,flat_contacts(X,F,panels,valid_faces),crossed,X)
+    support = supporting_kinds(X,F,panels,valid_faces)
+    flat = flat_contacts(X,F,panels,valid_faces,support)
+    return MeshAnalysis(panels,reason,groups,flat,crossed,support,X)
 end
 
 """
@@ -338,7 +397,7 @@ function decide(analysis::MeshAnalysis, wavelength::Real)
                 # Use the observed panel folds and exposed sides as
                 # guesses at these joints. No physical mark is implied.
                 if analysis.crossed[i]
-                    ray[i] = p.kind[i] in (:boundary,:crease,:junction)
+                    ray[i] = analysis.support[i] in (:boundary,:crease,:junction)
                 end
             end
             reason[i] === :none || continue

@@ -323,11 +323,12 @@ end
 ```
 
 At a joined vertex the segment list uses the input sample closest to
-the mean of the group’s input points. An exact tie goes to the lower
-input index. With nearly symmetric samples, relabeling the vertices or
-rounding a rotation can select a different representative. A segment
-uses one representative throughout. It splits at recognized hanging nodes. A fin may meet a pair of
-panels that already share a whole side. When selected segments overlap
+the mean of the group’s input points. Close comparisons use the exact
+stored coordinates. In an exact tie, the point whose coordinates come
+first in lexicographic order wins. Rotating a symmetric pair of copies
+can therefore change the representative. A segment uses one
+representative throughout. It splits at recognized hanging nodes. A fin
+may meet a pair of panels that already share a whole side. When selected segments overlap
 on exactly the same line in the representative input coordinates, the
 list splits them at their endpoints. It reports each piece once and
 records all selected parent sides.
@@ -345,8 +346,11 @@ selected paths share their ends, the method also accepts a straight
 join within a few units of floating-point roundoff. It checks the
 entire span after removing free branches. An actual bend this small
 can be lost. Proximity alone cannot combine parallel rays. No new
-points are added at crossings. Sides found only on discarded triangles
-remain in the side map with the ray flag off. A nonconforming junction may still require remeshing.
+points are added at crossings. A collapsed triangle still flags
+its sides in the input map. The method uses surviving panels alone to
+count the walls that meet at a contact or crossing and to identify open
+borders. Sides found only on discarded triangles remain in the side map
+with the ray flag off. A nonconforming junction may still require remeshing.
 
 Physical decisions take account of single-precision export and decimal
 rounding. The local estimate allows two units of single-precision roundoff

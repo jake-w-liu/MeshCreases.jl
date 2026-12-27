@@ -246,6 +246,14 @@ end
             @test all(==(open ? :none : :joint),s.reason[cols])
             h = ray_segments(a,s.ray)
             pieces = Dict(key(e)=>sort(key.(s.edges[i])) for (e,i) in zip(h.edges,h.sources))
+            # A collapsed panel can hide a boundary in the input
+            # map. The opposite wall must still see its close neighbor.
+            dirty = vcat(G,[(v[1],v[2],v[1])])
+            b = MeshAnalysis([Point(q*X[i]) for i in p],dirty)
+            t = decide(b,.31)
+            @test t.decision[findfirst(e -> key(e)==(4,5), t.edges)] == (open ? :crease : :undecided)
+            @test t.decision[findfirst(e -> key(e)==(1,2), t.edges)] === :undecided
+            @test ray_segments(b,t.ray).edges == h.edges
             if joined
                 @test sort(collect(keys(pieces))) == [(1,2),(1,3),(1,6),(2,3),(2,6)]
                 @test pieces[(1,2)] == [(1,2),(4,5)]
@@ -284,6 +292,62 @@ end
                 parts = Dict(b.parts)
                 @test all(i -> isapprox(b.joints[parts[h[i]]],atan(dz,1-g);atol=1e-13),cols)
             end
+        end
+    end
+end
+
+@testset "Discarded panels cannot hide a crossing or add a wall" begin
+    X = Point[(0,0,0),(4,0,0),(0,4,0),(1,1,0),(1,2,0),(2,1,0),
+              (0,-4,0),(0,-4,1),(3,1,0),(2,0,0)]
+    for (v,kind,ray) in ((0,:boundary,true),(7,:seam,false),
+                         (8,:crease,true),(9,:overlap,false))
+        F = [(1,2,3),(4,5,6)]
+        iszero(v) || push!(F,(2,1,v))
+        base = MeshAnalysis(X,F)
+        s = decide(base,.71)
+        @test s.kind[1] == kind
+        @test s.ray[1] == ray
+        h = ray_segments(base,s.ray)
+        for discarded in ([(2,1,1)],[(2,1,10)],[(2,2,1),(1,2,10)])
+            for G in (vcat(F,discarded),vcat(discarded,F))
+                a = MeshAnalysis(X,G)
+                t = decide(a,.71)
+                k = only(findall(==((1,2)),t.edges))
+                @test t.kind[k] === :degenerate && isnan(t.turn[k])
+                @test t.decision[k] === :undecided
+                @test t.ray[k] == ray
+                @test Set(ray_segments(a,t.ray).edges) == Set(h.edges)
+            end
+        end
+    end
+    # Four real arms, two coincident and two opposed. A zero-area
+    # triangle along the joint cannot turn it into an exterior crease.
+    G = [(1,2,3),(2,1,7),(1,2,8),(2,1,8)]
+    for F in (G,vcat(G,[(2,1,10)]))
+        a = MeshAnalysis(X,F)
+        @test 1 in a.flat_joints
+        @test !decide(a,.71).ray[1]
+    end
+end
+
+@testset "Distinct copies with indistinguishable local distances" begin
+    # The smaller positive coordinate is lost when the local origin
+    # is subtracted. In the source frame it is closer to the center
+    # for positive offsets and farther away for negative offsets.
+    for exponent in (700,1019), step in (nextfloat(0.),2.0^-300,1.), sign in (-1,1)
+        a = ldexp(1.,exponent)
+        points = Point[(-a,0,0),(0,0,0),(step,0,0),(a,0,0),(sign*a/2,a,0)]
+        for p in (collect(1:5),[3,4,1,5,2])
+            X = points[p]
+            original = sortperm(X;by=Tuple)
+            source = view(X,original)
+            Y,_ = MC.local_frame(source)
+            vertex = collect(eachindex(X))
+            i,j = findfirst(==(points[2]),source), findfirst(==(points[3]),source)
+            @test Y[i] == Y[j]
+            vertex[j] = i
+            representative = MC.segment_vertices(original,source,Y,sum(Y)/length(Y),vertex)
+            @test p[representative[i]] == (sign>0 ? 3 : 2)
         end
     end
 end
