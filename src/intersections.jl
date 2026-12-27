@@ -96,7 +96,8 @@ function possible_contact(P, Q, tol)
     return true
 end
 
-function contact_faces(X, F, tol)
+function contact_faces(X, F, tol,
+                       same_side=(a,b,c,d) -> panel_kind(X[a],X[b],X[c],X[d]) === :overlap)
     contact = falses(length(F))
     function opposite(t, v)
         k = next_side(findfirst(==(v), t))
@@ -107,17 +108,24 @@ function contact_faces(X, F, tol)
         contact[i] && contact[j] && return
         a,b = F[i],F[j]
         shared = count(v -> v in b, a)
-        # Incidence and exact same-side tests already handle common edges.
-        shared >= 2 && return
-        P,Q = map(v -> X[v],a),map(v -> X[v],b)
-        if iszero(shared)
-            possible_contact(P,Q,tol) || return
+        shared == 3 && return
+        if shared == 2
+            # A coplanar overlap can cross the other sides very near a
+            # corner, even when all four side midpoints are unobstructed.
+            k = findfirst(v -> !(v in b), a)
+            d = b[findfirst(v -> !(v in a), b)]
+            same_side(a[next_side(k)],a[next_side(next_side(k))],a[k],d) || return
         else
-            # When the apex is shared, any additional intersection must
-            # reach the opposite side of at least one triangle.
-            v = a[findfirst(k -> k in b, a)]
-            (possible_contact(opposite(a,v),Q,tol) ||
-             possible_contact(P,opposite(b,v),tol)) || return
+            P,Q = map(v -> X[v],a),map(v -> X[v],b)
+            if iszero(shared)
+                possible_contact(P,Q,tol) || return
+            else
+                # When the apex is shared, any additional intersection must
+                # reach the opposite side of at least one triangle.
+                v = a[findfirst(k -> k in b, a)]
+                (possible_contact(opposite(a,v),Q,tol) ||
+                 possible_contact(P,opposite(b,v),tol)) || return
+            end
         end
         contact[i] = contact[j] = true
     end
@@ -129,34 +137,32 @@ end
 # rays must be antiparallel for their *exterior* to be a single plane.
 # Keep the physical mark undecided. A repeated or two-sided sheet can
 # have the same incidence even without solid material on both sides.
-function flat_contacts(X, F, panels)
-    rays = Dict{Int,Vector{Vec3}}()
+function flat_contacts(X, F, panels, valid_faces=nothing)
+    corners = Dict{Int,Vector{Int}}()
     for (j,sides) in enumerate(panels.sides), k in 1:3
         i = sides[k]
         i > 0 && panels.kind[i] === :junction || continue
-        a,b = panels.edges[i]
-        c = F[j][next_side(next_side(k))]
-        p,q,r = X[a],X[b],X[c]
-        # Work in local units, including for input near the exponent limits.
-        power = -exponent(max(maximum(abs,p),maximum(abs,q),maximum(abs,r)))
-        origin = ldexp.(p,power)
-        u,v = ldexp.(q,power)-origin,ldexp.(r,power)-origin
-        transverse = cross(cross(u,v),u)
-        good = norm(transverse) > 256eps()*norm(u)^2*norm(v)
-        push!(get!(Vector{Vec3},rays,i),good ? normalize(transverse) : zero(Vec3))
+        valid = isnothing(valid_faces) || valid_faces[j]
+        c = valid ? F[j][next_side(next_side(k))] : 0
+        push!(get!(Vector{Int},corners,i),c)
     end
     flat = Int[]
-    for (i,arms) in rays
+    for (i,arms) in corners
         length(arms) == 4 && all(!iszero,arms) || continue
+        # A thin panel can lose its transverse direction to cancellation
+        # in a floating-point cross product. Compare the original hinges.
+        p,q = panels.edges[i]
+        hinge(a,b) = panel_hinge(X[p],X[q],X[arms[a]],X[arms[b]])
         # Require a unique coincidence. Four distinct arms, or a
         # duplicated fold, do not determine an exterior continuation.
         coincidences = 0
         opposite = false
         for a in 1:3, b in a+1:4
-            norm(arms[a]-arms[b]) <= TIE || continue
+            kind, turn = hinge(a,b)
+            kind === :overlap || turn >= pi-TIE || continue
             coincidences += 1
             c,d = filter(k -> k != a && k != b, (1,2,3,4))
-            opposite = norm(arms[c]+arms[d]) <= TIE
+            opposite = last(hinge(c,d)) <= TIE
         end
         coincidences == 1 && opposite && push!(flat,i)
     end
