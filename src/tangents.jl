@@ -145,6 +145,7 @@ end
 # within a factor of two. Stop if the normals cannot define one graph.
 function ridge_frame(E,e,rings)
     m = E.mesh
+    is_inner(m,e) || return nothing
     f,g = m.neighbors[e]
     a,b = m.edges[e]
     p,q = m.points[a],m.points[b]

@@ -354,6 +354,11 @@ function find_gaps(points, facets, open_sides, vertex, steepest; prefer_parallel
     found = Dict{Int,Int}()
     width = Dict{Int,Float64}()
     length(open_sides) < 2 && return found
+    # The safety margin on a user's angle can carry it past a half
+    # turn. Beyond pi the cosine reverses and the half-angle tangent
+    # changes sign. Compare directions on the physical interval.
+    limit = min(steepest, Float64(pi))
+    turn_between(u, v) = atan(norm(cross(u, v)), -dot(u, v))
     corners = Dict(c => map(v -> points[v], side_corners(facets, c)) for c in open_sides)
     directions = Dict{Int,Vector{Vec3}}()                           # of the open sides at each vertex, away from it
     for c in open_sides
@@ -365,8 +370,8 @@ function find_gaps(points, facets, open_sides, vertex, steepest; prefer_parallel
     function border_turn(v)
         d = directions[vertex[v]]
         length(d) == 2 || return 0.0
-        turn = acos(clamp(-dot(d[1], d[2]), -1, 1))
-        return turn <= steepest ? turn : 0.0                        # a larger one is a corner of the border
+        turn = turn_between(d[1], d[2])
+        return turn <= limit ? turn : 0.0                        # a larger one is a corner of the border
     end
     across(x, t) = x - dot(x, t) * t
     side_length(c) = norm(corners[c][2] - corners[c][1])
@@ -409,7 +414,7 @@ function find_gaps(points, facets, open_sides, vertex, steepest; prefer_parallel
         v = across(inward[d], t)
         norm(v) > 0 || return Inf
         v = normalize(v)
-        -dot(u, v) > cos(steepest) || return Inf
+        turn_between(u, v) < limit || return Inf
         size = min(facet_size[c], facet_size[d]) * (1 + TIE)
         gaps = map(z -> across(a + (z - s) / (e - s) * (b - a) - (p + z * t), t), (lo, hi))         # from c to d
         # Two borders can be the opposite ends of the same short sheet.
@@ -423,9 +428,15 @@ function find_gaps(points, facets, open_sides, vertex, steepest; prefer_parallel
         # Does the gap lead out of the facet, in a direction in which a smooth wall can go on?
         function ahead(gap, u)
             out = -dot(gap, u)
-            return -slack <= out <= size && norm(gap + out * u) <= tan(steepest / 2) * max(out, 0.0) + slack
+            -slack <= out <= size || return false
+            drift = norm(gap + out * u) - slack
+            return drift <= 0 || (out > TIE * norm(gap) && atan(drift, out) <= limit / 2)
         end
-        return all(gap -> norm(gap) <= slack || ahead(gap, u) && ahead(-gap, v), gaps) ? maximum(norm, gaps) : Inf
+        # Two small projections can describe arbitrarily distant
+        # parallel strips. Check the actual width at both ends.
+        span = maximum(norm, gaps)
+        span <= max(size, slack) || return Inf
+        return all(gap -> norm(gap) <= slack || ahead(gap, u) && ahead(-gap, v), gaps) ? span : Inf
     end
     # A side can be equally close to an oblique tip and to a parallel
     # continuation. Prefer the latter independently of cell traversal.

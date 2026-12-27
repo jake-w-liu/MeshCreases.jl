@@ -1,3 +1,70 @@
+# In a strip with uniform diagonals either set of cross edges can join
+# the rings. Shortest links can switch material tracks in a turning
+# band, even if the other links follow a single smooth motion.
+#
+# Predict each vertex by linear interpolation between its two neighbors
+# along a proposed track. The sum over one ring depends only on the two
+# shifts at its ends. Keep the two least sums for each final shift so
+# that a tie far back in the sequence cannot disappear on a common tail.
+function loft_shifts(X,rings,z,choices,tol)
+    r,n=length(rings),length(first(rings))
+    all(k->length(k)==1,choices) && return only.(choices)
+    function cost(l,a,b)
+        span=z[l+1]-z[l-1]
+        h=(z[l]-z[l-1])/span
+        u,v,w=rings[l-1],rings[l],rings[l+1]
+        total=bound=0.
+        for i in 1:n
+            p=X[v[i]]
+            left=X[u[mod1(i-a,n)]]-p
+            right=X[w[mod1(i+b,n)]]-p
+            total+=sum(abs2,(1-h)*left+h*right)
+            bound+=(1+norm(right-left)/span)^2
+        end
+        return total,bound
+    end
+    best=zeros(length(first(choices)))
+    next=fill(Inf,length(best))
+    parents=Vector{Vector{Int}}(undef,r-1)
+    budget=0.
+    for l in 2:r-1
+        width=length(choices[l])
+        limit=0.
+        low,high=fill(Inf,width),fill(Inf,width)
+        parent=zeros(Int,width)
+        for (j,b) in enumerate(choices[l]),(i,a) in enumerate(choices[l-1])
+            e,bound=cost(l,a,b)
+            limit=max(limit,bound)
+            t=best[i]+e
+            if t<low[j]
+                parent[j]=i
+                low[j],high[j]=t,min(low[j],next[i]+e)
+            else
+                high[j]=min(high[j],t)
+            end
+        end
+        budget+=limit
+        parents[l]=parent
+        best,next=low,high
+    end
+    value,j=findmin(best)
+    second=minimum(next)
+    for i in eachindex(best)
+        i==j || (second=min(second,best[i]))
+    end
+    # With the axis fixed, moving the samples by tol changes each
+    # height by at most tol. If h' is the new weight in [0,1],
+    # |h'-h|*span <= tol + (1-h')*tol + h'*tol. The position error
+    # adds at most 2tol more. Bound both competing residual norms.
+    sqrt(second)-sqrt(value)>4tol*sqrt(budget) || return nothing
+    offsets=zeros(Int,r-1)
+    for l in r-1:-1:1
+        offsets[l]=choices[l][j]
+        l>1 && (j=parents[l][j])
+    end
+    return offsets
+end
+
 # Recover planar cycles between two supporting rims. All vertices have
 # to belong to a cap or a cycle. Each band must consist of a single
 # strip of quadrilaterals, with either diagonal in each cell.
@@ -64,12 +131,13 @@ function loft_rows(E,planes,tol)
         abs(dot(A.axis,area))>tol*(2perimeter+n*tol) || return nothing
         dot(A.axis,area)<0 && reverse!(row)
     end
+    choices=[Int[] for _ in 1:r-1]
+    nearest=zeros(Int,r-1)
+    unique_nearest=true
     for l in 2:r
         p,q=rings[l-1],rings[l]
         all(i->1<=length(bridges[i])<=3,p) || return nothing
         sum(i->length(bridges[i]),p)==2n || return nothing
-        # Two registrations can exist when all diagonals lean the same
-        # way. Require a unique choice from the distances between rows.
         best,second,offset=Inf,Inf,0
         for j in bridges[p[1]]
             d=findfirst(==(j),q)
@@ -78,6 +146,7 @@ function loft_rows(E,planes,tol)
             all(k->at(k) in bridges[p[k]],1:n) || continue
             all(k->all(j->j in (at(k-1),at(k),at(k+1)),bridges[p[k]]),1:n) || continue
             all(k->xor(at(k+1) in bridges[p[k]], at(k) in bridges[p[mod1(k+1,n)]]),1:n) || continue
+            push!(choices[l-1],d-1)
             dist=sqrt(sum(k->sum(abs2,X[p[k]]-X[at(k)]),1:n)/n)
             if dist<best
                 best,second,offset=dist,best,d-1
@@ -85,8 +154,19 @@ function loft_rows(E,planes,tol)
                 second=min(dist,second)
             end
         end
-        isfinite(best) && second>best+8tol || return nothing
-        rings[l]=circshift(q,-offset)
+        isfinite(best) || return nothing
+        nearest[l-1]=offset
+        unique_nearest &= second>best+8tol
+    end
+    shifts=loft_shifts(X,rings,z,choices,tol)
+    if isnothing(shifts)
+        unique_nearest || return nothing
+        shifts=nearest
+    end
+    offset=0
+    for l in 2:r
+        offset=mod(offset+shifts[l-1],n)
+        rings[l]=circshift(rings[l],-offset)
     end
     return (;rings,labels,z,axis=A.axis,caps=(A.face,B.face))
 end
@@ -128,7 +208,7 @@ end
 # with J^2=-I. Estimate J from the sum of the traceless increments.
 # Reject a registration unless every centered section follows this
 # one motion and the square root of its area has a single fitted law.
-function loft_twist(E,rows,s,Y,tol)
+function loft_twist(E,rows,s,Y,tol; refine=Inf)
     length(s)>=7 || return nothing
     X=E.mesh.points
     origin(row)=sum(i->X[i],row)/length(row)
@@ -148,6 +228,15 @@ function loft_twist(E,rows,s,Y,tol)
     det(G)>1e-6*tr(G)^2 || return nothing
     H=[sum(p*q' for (p,q) in zip(V,U))*inv(G) for V in P]
     all(A->det(A)>0,H) || return nothing
+    if isfinite(refine)
+        return rotating_loft(E,rows,s,H,tol; fit_tol=refine)
+    end
+    common=common_twist(E,rows,s,Y,tol,origin,u,v,P,U,radius,H)
+    isnothing(common) || return common
+    return rotating_loft(E,rows,s,H,tol)
+end
+
+function common_twist(E,rows,s,Y,tol,origin,u,v,P,U,radius,H)
     q=sqrt.(det.(H))
     minimum(q)>1e-3maximum(q) || return nothing
     M=H./q
@@ -187,13 +276,24 @@ function loft_twist(E,rows,s,Y,tol)
     area=abs(area)
     area>0 || return nothing
     floor=max(floor,tol*(perimeter+hypot(perimeter,sqrt(length(U)*area)))/area)
+    r=scale.(s)
+    minimum_scale=minimum(r)
     if C[3]>0
         for (lo,hi,d) in ((0.,hinge,C[2]),(hinge,1.,C[2]+jump))
-            scale(clamp(-d/(2C[3]),lo,hi))>floor || return nothing
+            minimum_scale=min(minimum_scale,scale(clamp(-d/(2C[3]),lo,hi)))
         end
     end
-    r=scale.(s)
-    minimum(r)>floor || return nothing
+    minimum_scale>floor || return nothing
+    # The entire section undergoes one invertible linear map.
+    # Its normalized determinant is one, and its largest singular
+    # value is bounded by the Frobenius norm. Pull the separation
+    # tolerance back to the first ring and check the polygon once.
+    initial=zeros(3,3*length(U))
+    for (i,p) in enumerate(U)
+        initial[1,3i-2:3i-1].=p
+    end
+    guard=tol*max(sqrt(2.),norm(J))/minimum_scale
+    simple_loft((0.,1.),initial,0,Vec3(0.,0.,1.),guard) || return nothing
     a,b=r.*cos.(ω.*s),r.*sin.(ω.*s)
     for j in eachindex(P)
         T=a[j]*I+b[j]*J
@@ -220,6 +320,144 @@ function loft_twist(E,rows,s,Y,tol)
     w=co*D[4,:]+si*D[5,:]
     left=D[2,:]+2s[k]*D[3,:]+(C[2]+2s[k]*C[3])*w+ω*(a[k]*D[5,:]-b[k]*D[4,:])
     return (;k,left,jump=C[4]*w)
+end
+
+# A nonuniform sample of a section can have a moving centroid even
+# when the physical center is stationary. Look for a single material
+# point that follows a quadratic trajectory. In an affine section the
+# offset is a fixed combination of two independent centered tracks.
+# Remove the quadratic part before estimating the two coefficients.
+function section_center(X,rings,axis,A,tol)
+    n=length(first(rings))
+    μ=[sum(i->X[i],row)/n for row in rings]
+    points=permutedims(reduce(hcat,μ))
+    D=A\points
+    residual=points-A*D
+    maximum(norm,eachrow(residual))<=tol && return D
+    centered(j,i)=X[rings[j][i]]-μ[j]
+    i=argmax(k->norm(centered(1,k)),1:n)
+    u=cross(axis,centered(1,i))
+    k=argmax(l->abs(dot(u,centered(1,l))),1:n)
+    abs(dot(u,centered(1,k)))>sqrt(eps())*sum(abs2,u) || return nothing
+    track(l)=permutedims(reduce(hcat,[centered(j,l) for j in eachindex(rings)]))
+    left,right=track(i),track(k)
+    offset(V)=vec(V-A*(A\V))
+    B=hcat(offset(left),offset(right))
+    σ=svdvals(B)
+    σ[end]>max(tol,sqrt(eps())*σ[1]) || return nothing
+    a,b=B\vec(residual)
+    C=points-a*left-b*right
+    D=A\C
+    fit=A*D
+    maximum(norm,eachrow(C-fit))<=tol || return nothing
+    for j in eachindex(rings)
+        norm(view(fit,j,:)-μ[j])<=maximum(l->norm(centered(j,l)),1:n)+tol || return nothing
+    end
+    return D
+end
+
+# Successive stretches need not commute. Their product can have
+# a polar angle even in the rotating frame. Refine the proposal by
+# fitting the entire sequence of maps with and without a hinge.
+# For fixed angular velocity the other coefficients enter linearly.
+function section_speed(H,s,A,ω)
+    Z=[complex(T[1,i],T[2,i]) for T in H, i in 1:2]
+    rotated(t)=cis.(-t.*s).*Z
+    function fit(B)
+        S=svd(B)
+        S.S[end]>1e-4S.S[1] || return (Inf,ω)
+        project(Y)=Y-S.U*(S.U'*Y)
+        t=ω
+        for _ in 1:8
+            Y=rotated(t)
+            residual=project(Y)
+            norm(residual)<=64eps()*norm(Z) && break
+            gradient=project((-im.*s).*Y)
+            scale=sum(abs2,gradient)
+            scale>eps()*sum(abs2,Z) || break
+            step=real(dot(gradient,residual))/scale
+            abs(step)<pi/2 || break
+            t-=step
+            abs(step)<=16eps()*max(abs(t),1.) && break
+        end
+        return (norm(project(rotated(t))),t)
+    end
+    e,t=fit(A)
+    e<=64eps()*norm(Z) && return t
+    Y=rotated(ω)
+    D=diff(Y;dims=1)./diff(s)
+    B=diff(D;dims=1)./(s[3:end]-s[1:end-2])
+    B.-=sum(B;dims=1)/size(B,1)
+    k=argmax(map(norm,eachrow(B)))+1
+    if 4<=k<=length(s)-3
+        err,trial=fit(hcat(A,max.(0.,s.-s[k])))
+        err<e && return trial
+    end
+    return t
+end
+
+
+# A section can stretch in different directions as it rotates.
+# For an in-plane map A = R(t) S with S symmetric positive definite,
+# (tr(A), A21-A12) = tr(S) (cos(t), sin(t)). Use the polar angle of
+# each inter-ring map, so the total twist may exceed half a turn.
+# Treat the angles only as a proposal. Verify every sample against a
+# common quadratic center and the trajectories in the rotating frame.
+function rotating_loft(E,rows,s,H,tol; fit_tol=tol)
+    X=E.mesh.points
+    r,n=length(s),length(first(rows.rings))
+    axis=rows.axis
+    all(T->det(T)>sqrt(eps())*sum(abs2,T),H) || return nothing
+    ω=0.
+    for i in 1:r-1
+        A=H[i+1]*inv(H[i])
+        θ=atan(A[2,1]-A[1,2],tr(A))
+        abs(θ)<E.settings.steepest_turn || return nothing
+        ω+=θ
+    end
+    # Fit and subtract the same center from every column. Using
+    # distinct drifts would invalidate the swept chord bounds.
+    A=hcat(ones(r),s,s.^2)
+    σ=svdvals(A)
+    σ[end]>1e-4σ[1] || return nothing
+    D=section_center(X,rows.rings,axis,A,fit_tol)
+    isnothing(D) && return nothing
+    # The polar angles may cancel even on a rotating wall.
+    # Only test for zero rotation after fitting the trajectory.
+    ω=section_speed(H,s,A,ω)
+    abs(ω)>sqrt(eps()) || return nothing
+    abs(ω)*maximum(diff(s))<E.settings.steepest_turn || return nothing
+    C=A*D
+    Y=Matrix{Float64}(undef,r,3n)
+    function rotate(x,t)
+        si,co=sincos(t)
+        y=cross(axis,x)
+        return x+si*y+(1-co)*cross(axis,y)
+    end
+    for (j,ring) in enumerate(rows.rings)
+        c=Vec3(C[j,1],C[j,2],C[j,3])
+        for (i,v) in enumerate(ring)
+            Y[j,3i-2:3i].=rotate(X[v]-c,-ω*s[j])
+        end
+    end
+    law=loft_hinge(s,Y,fit_tol)
+    isnothing(law) && return nothing
+    k,B=law
+    separated_chords(s,B,k,tol) || return nothing
+    oriented_loft(s,B,k,axis,tol) || return nothing
+    simple_loft(s,B,k,axis,tol) || return nothing
+    k==0 && return (;k,left=Float64[],jump=Float64[])
+    t=s[k]
+    left,jump=zeros(3n),zeros(3n)
+    shift=Vec3(ntuple(i->D[2,i]+2t*D[3,i],3))
+    for i in 1:n
+        col(j)=Vec3(ntuple(h->B[j,3i-3+h],3))
+        point=col(1)+t*(col(2)+t*col(3))
+        speed=col(2)+2t*col(3)+ω*cross(axis,point)
+        left[3i-2:3i].=shift+rotate(speed,ω*t)
+        jump[3i-2:3i].=rotate(col(4),ω*t)
+    end
+    return (;k,left,jump)
 end
 
 # Distinct samples on every ring do not exclude a collapse between
@@ -324,7 +562,19 @@ function loft_model(E,rows,tol)
     k,C=model
     separated_chords(s,C,k,tol) || return nothing
     oriented_loft(s,C,k,rows.axis,tol) || return nothing
+    simple_loft(s,C,k,rows.axis,tol) || return nothing
     k==0 && return (;k,left=Float64[],jump=Float64[])
+    # Very slow rotation can lie inside the position tolerance while
+    # biasing the recovered derivatives. Keep the same station and
+    # require a fourfold reduction in the largest position residual
+    # before accepting the additional parameter. Keep the original
+    # tolerance for every separation and area test.
+    A=hcat(ones(r),s,s.^2,max.(0.,s.-s[k]))
+    err=loft_residual(A*C-Y)
+    if err>256eps()*maximum(abs,Y)
+        trial=loft_twist(E,rows,s,Y,tol;refine=err/4)
+        !isnothing(trial) && trial.k==k && return trial
+    end
     return (;k,left=C[2,:]+2s[k]*C[3,:],jump=C[4,:])
 end
 
@@ -352,6 +602,44 @@ end
 # Compute the angle between the two tangents to the swept chord at
 # its midpoint. The slopes include the common drift on both sides.
 # This angle supplies a ray hypothesis only.
+# A pair of triangulated strips can compare a normal at the start
+# of one panel with a normal at the far end of the next one. For a
+# fitted polar sweep compare both at the same position on the rail.
+# On the ruled strips the normals vary linearly. The dot product and
+# oriented cross product thus have three quadratic Bernstein controls.
+# At all three require sin(limit) dot > cos(limit) abs(cross).
+function ruled_turn(E,rows,index,a,b,tol)
+    k=index[a]
+    k>0 && k==index[b] || return false
+    limit=min(E.settings.steepest_turn-TIE,pi/2)
+    limit>0 || return false
+    X=E.mesh.points
+    axis=X[b]-X[a]
+    norm(axis)>100tol || return false
+    g=normalize(axis)
+    function sides(i)
+        ring=rows.rings[rows.labels[i]]
+        n=length(ring)
+        u=X[i]-X[ring[mod1(k-1,n)]]
+        v=X[ring[mod1(k+1,n)]]-X[i]
+        return u,v
+    end
+    p,q=sides(a)
+    u,v=sides(b)
+    for (x,y) in ((p,q),(u,v))
+        atan(norm(cross(x,y)),dot(x,y))<limit || return false
+    end
+    l,r=cross(g,p),cross(g,q)
+    h,j=cross(g,u),cross(g,v)
+    s,c=sincos(limit)
+    control(x,y)=Vec2(dot(x,y),dot(g,cross(x,y)))
+    bound=maximum(norm,(p,q,u,v))
+    for t in (control(l,r),control(h,j),(control(l,j)+control(h,r))/2)
+        s*t[1]>c*abs(t[2])+8tol*bound || return false
+    end
+    return true
+end
+
 function loft_turns!(turn,E,planes,generators=nothing,corners=nothing)
     m=E.mesh
     length(m.facets)>=72 && all(p->p[2]>=0,m.neighbors) || return
@@ -385,7 +673,8 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing)
             end
         end
         if polar && l>0 && rows.labels[b]>0 && l!=rows.labels[b] &&
-           is_inner(m,e) && abs(m.turns[e])<E.settings.steepest_turn-TIE
+           is_inner(m,e) && (abs(m.turns[e])<E.settings.steepest_turn-TIE ||
+                             ruled_turn(E,rows,index,a,b,tol))
             generators[e]=true
         end
         1<l<length(z) && l==rows.labels[b] || continue

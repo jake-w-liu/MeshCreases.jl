@@ -316,6 +316,7 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex)
     joint .|= (sections .== JOINED_RIM) .| (sections .== EXPOSED_RIM)
     traced = traced_ridges(E,fit,angle,alternative,joint,q,a)
     exterior = exterior_ridges(E,fit,alternative,joint,q,a,sections)
+    lattice_turns!(exterior,E,fit,sections)
     unresolved = unresolved_rulings(E,planes,alternative)
     return AnalysisGroup(profile,power,mapping,original,ray_vertex,fit,angle,alternative,joint,sections,traced,exterior,unresolved,generators,corners)
 end
@@ -430,7 +431,10 @@ function wall_choices(group::AnalysisGroup,wave)
             candidate = true
             reason = abs(E.excess[e]) <= ALLOWANCE*weak ? :weak : :hidden
         end
-        if !evidence && !s.ruling[i] && !iszero(group.exterior[e]) &&
+        # The two-scale check only contributes a new explanation
+        # when it changes the ray. Keep the original reason otherwise.
+        if !evidence && !s.ruling[i] && 0<abs(group.exterior[e])<=2 &&
+           (abs(group.exterior[e])==1 || candidate!=(group.exterior[e]>0)) &&
            !(candidate && group.exterior[e]<0 &&
              supported_section(a,e,group.angle[e],E.settings.straight))
             candidate = group.exterior[e]>0
@@ -475,6 +479,11 @@ function wall_choices(group::AnalysisGroup,wave)
             # A smooth radial section supports a ray hypothesis across
             # the band. A faceted alternative still fits these points.
             candidate=false
+            evidence=false
+            reason=:facets
+        end
+        if abs(group.exterior[e])==3 && candidate!=(group.exterior[e]>0)
+            candidate=group.exterior[e]>0
             evidence=false
             reason=:facets
         end

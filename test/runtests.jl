@@ -39,6 +39,7 @@ labels(result) = Dict(minmax(e...) => (l, p) for (e, l, p) in zip(result.edges, 
     include("assembly.jl")
     include("swept.jl")
     include("continuations.jl")
+    include("local_sheets.jl")
     include("choices.jl")
     include("issues.jl")
     include("geometry_inputs.jl")

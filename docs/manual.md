@@ -412,6 +412,12 @@ the limit can be raised with `Settings(steepest_turn=pi)`. This also
 allows sharper turns elsewhere on the mesh. Compare the two masks
 before using the wider range. The selected model remains an estimate.
 
+For open borders the 10% allowance on the turn stops at 180 degrees.
+The gap test checks the full separation at both ends of the overlap.
+A small projection onto each facet alone cannot make a wide slot
+look like a narrow slit. The test still allows for the height of a
+curved border above its chord.
+
 The assembly method also traces a weak ridge across a sequence of
 edges. Each edge needs its own slope estimate above noise. Two edges
 can continue one another when their signed jumps agree to within a
@@ -468,12 +474,46 @@ choice in place. No mesh edge follows the interior corner exactly.
 
 **Swept sections.** When a sequence of parallel rings has a consistent
 triangulation, the method compares the paths of corresponding vertices.
+A strip with uniform diagonals may admit two ways to pair the rings.
+Short links can switch tracks when the section rotates. The method
+therefore tests every sequence of cyclic shifts allowed by the triangles.
+It minimizes the sum of squared distances from each interior vertex
+to the linear interpolant of its neighbors at that height. Dynamic
+programming keeps the two best sequences ending at each shift.
+The separation test allows errors in both position and height along
+the fitted axis. If the scores overlap, the method falls back to the
+shortest links only when each band has a clear minimum in root mean
+square length. A different cap normal can change this comparison.
+
 It tests quadratic motion with zero or one common change of slope, and
-motion with rotation, scale and drift. It checks individual sample
-residuals, fitted chord lengths and the oriented area between stations.
-These tests reject collapses that can escape a check on the sampled
-rings alone. Use `mesh_issues` to check the triangles for intersections.
-The fits give no guarantee that an interpolated surface is embedded.
+motion with rotation, scale and drift. The two axes of a turning ellipse
+can grow at different rates. The method estimates a rotation from each
+pair of registered rings and tests a constant rotation rate over the
+whole tube. It fits the paths again in the rotating frame and checks
+the tangent jump at both ends of each chord.
+Changes in the directions of stretch can bias the rotation estimate.
+The method refines it using the whole sequence. Uneven sampling can
+also move the average point away from the physical center. In that
+case the method looks for one point attached to the section that
+follows a quadratic path.
+
+On a turning tube, two triangles may compare the normals at opposite
+ends of a long side. For a resolved polar section the method also
+compares normals at equal positions along that side. On the two ruled
+patches their dot product and signed cross product are quadratic.
+Bounds on all three Bernstein coefficients must support a turn below
+the configured limit, with this extra test restricted to acute turns.
+
+The method checks individual sample residuals, fitted chord lengths
+and the oriented area between stations.
+A positive area can still hide contact between opposite sides. For
+these fits the method also checks that each fitted polygon stays
+simple. It checks the winding about the center or tests separation
+of nonadjacent sides throughout each interval. If the search runs out
+of subdivisions or pair tests, the method withholds this fit. The
+local ray choice may remain. Use `mesh_issues` to check the input
+triangles for intersections. The fits give no guarantee that an
+interpolated surface is embedded.
 
 A smooth polar section must wind once, keep a positive radius and have
 enough samples to resolve the fitted angular harmonics. A second test
@@ -525,6 +565,54 @@ fit can resolve the same jump. A wider fit can then reach a second
 corner and miss the rail. The method retains the proposed ray in
 this case. Closely spaced samples, a narrow rounded shoulder or perturbations near the
 coordinate resolution can change the guess.
+
+**Nearby folds and rounded shoulders.** On an unresolved chain the method
+also fits two patches through the endpoints, with and without a change
+of slope. It removes the outermost transverse samples for the second fit.
+A stable jump can support a ray. If only one wall loses samples, the
+wider fit must also explain the measured heights to the straightness
+tolerance. Five equally spaced heights can agree with both a sharp
+fold and a quartic. A jump that moves can also indicate a
+second fold nearby. The method then tries a second change of slope at
+several offsets on either side. Comparable fits must agree on the first
+jump. The second line serves only to check the first one.
+
+A smooth shoulder can give a large turn. The method checks whether
+a smooth polynomial divided by a positive quadratic fits the samples
+more closely than a single fold. A competing pair of folds can prevent
+removal of the ray. If the smooth fit fails, a change in the estimated
+jump between patches alone cannot eliminate the ray. The wider patch
+must also disagree with the measured jump, with evidence of bending
+beneath the turn. These extra checks only affect guesses on undecided
+edges. A narrow bump can still add rays and a real fold can still be
+missed. Changing a cell diagonal can change a guess. Check the drawing
+or sample more densely near such edges.
+
+**Cropped height fields.** The four sides of a rectangular sheet can
+reveal the sampling directions even on a curved surface. The method
+checks the boundary planes and verifies each projected cell, including
+its two triangles. It compares a cubic transverse profile with and
+without a slope change at a sampled column. Both fits allow a localized
+smooth bend of unknown center, height and width. The available shapes
+are a Gaussian, a hyperbolic secant and the reciprocals of one plus
+the squared or fourth power of the scaled distance. The method also checks for a rounded corner
+whose curvature is proportional to a power of the reciprocal of one
+plus the squared distance. Both the largest height error and the root
+mean square error must be small. A single inverted or nearly collapsed
+triangle in the projection disqualifies this model.
+
+The test needs at least nine transverse samples. On a regular grid
+the method pools the rows. If the heights cannot separate into two
+profiles and a bilinear term, every row must reproduce the pooled
+choice. On a perturbed grid the method uses the measured coordinates
+and a cubic surface on grids with up to 33 points in each direction.
+For regular profiles with more than 33 samples, the largest fourth
+differences propose the search locations. Only columns aligned through
+all rows can carry a proposed fold. In either case disagreement with an earlier label
+can remove a mark. A line one cell from the boundary has support from
+the fitted background across the sheet and very little local support.
+Treat it as a ray hypothesis. More than one fold, a different kind
+of shoulder or a change between sampled lines can invalidate the fit.
 
 **Plate rims and junctions.** A single triangle can give a poor normal
 for a whole plate. The assembly method fits the plane to the plate

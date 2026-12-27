@@ -221,5 +221,29 @@ function exterior_ridges(E,fit,other,joint,q,a,sections)
         all(anchored,m.edges[e]) && ridge_check(E,e)===:aligned &&
             estimate(e)>0 && (result[e]=1)
     end
+    # Revisit only unresolved sides, using the original continuation
+    # graph so that accepting one new side cannot extend another.
+    # Signed unit votes are the original fit. Magnitude two records
+    # a second opinion which only matters if it changes the ray.
+    contrast=fill(NaN,n)
+    function correction(e)
+        isnan(contrast[e]) && (contrast[e]=slope_contrast(E,e))
+        return contrast[e]
+    end
+    for e in eachindex(eligible)
+        eligible[e] && iszero(result[e]) && fit[e]===:unresolved || continue
+        for k in 1:2
+            g=next[k,e]
+            g>0 && next[m.edges[g][1]==m.edges[e][k] ? 1 : 2,g]==e || continue
+            x=correction(e)
+            iszero(x) && continue
+            y=correction(g)
+            if x>0 && y>0 && abs(x-y)<=max(x,y)/3 && estimate(e)>=0 && estimate(g)>=0
+                result[e]=2
+            elseif x<0 && y<0 && estimate(e)<=0 && estimate(g)<=0
+                result[e]=-2
+            end
+        end
+    end
     return result
 end
