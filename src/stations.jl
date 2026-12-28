@@ -489,6 +489,9 @@ function fan_corners!(mask,generators,E,fit,planes)
         else
             jumps=short_bend(s,radius,tol,E.settings)
             if isnothing(jumps)
+                jumps=oscillating_bend(s,radius,tol,E.settings)
+            end
+            if isnothing(jumps)
                 jumps=varying_bend(s,radius,tol,E.settings)
             end
             if isnothing(jumps)

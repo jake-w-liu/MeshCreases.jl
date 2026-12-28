@@ -480,10 +480,11 @@ function wall_choices(group::AnalysisGroup,wave)
                 reason = :weak
             end
         end
-        if group.corners[e] && (E.flat[e] || (!evidence && !candidate))
-            # At a cancellation the fitted stations support a ray
-            # while the two local panels support a seam. Neither
-            # interpretation proves the physical label.
+        if group.corners[e] && (E.flat[e] || !candidate)
+            # A fold can cancel part or all of the bend of the two
+            # neighboring strips. The panels can then agree on a seam
+            # even though registered sections support a ray. Withhold
+            # the physical label whenever these explanations conflict.
             candidate=true
             evidence=false
             reason=:facets

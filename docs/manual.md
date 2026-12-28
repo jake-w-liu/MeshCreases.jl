@@ -674,6 +674,48 @@ next. In the fit with a common shape, if several alignments are possible,
 the method prefers a unique one with no rotation within the position
 tolerance. Otherwise it leaves the alignment unresolved.
 
+**A short oscillating profile.** With ten to twelve rings the method
+can also test a quadratic radius plus one sinusoid and up to three
+separated changes of slope. The changes can have either sign and must
+have the same magnitude. A combination has seven continuous parameters,
+including frequency. The method searches over the ring indices and
+signs. At each trial frequency it fits the remaining parameters by
+least squares. It refines the local minima on the frequency grid and
+compares the best fit with the smooth fit and the runner-up.
+
+The fitted oscillation must span more than a quarter of a cycle
+and less than one cycle over the strip. No radius can miss by more
+than twice the position tolerance. A smooth polynomial, a conic or
+a rounded transition can veto the fit. The linearized model must
+still resolve the slope change and frequency after removing any
+interior ring and its mirror by index. With ten samples, removing
+two leaves one more observation than the number of fitted parameters.
+With nine samples even a smooth transition as wide as the largest
+gap can give the exact samples of an apparent fold. With thirteen
+or more rings the polynomial test already has room for three
+separate slope changes above a degree-six background.
+
+A rounded profile and one with a fold can also agree on ten rings,
+even when the transition spans more than one interval. Their smooth
+oscillations can have different frequencies. The method therefore
+fits a second family with a freely moving rounded transition. It
+tries the logarithm of the hyperbolic cosine, the fourth root of
+one plus the fourth power, and the square root of one plus the
+square. The argument is the distance in height from the center
+divided by the transition width. The width ranges from three
+quarters of the largest ring spacing to half the strip length.
+The smooth oscillation may cover a quarter cycle to two cycles.
+The radius must remain positive between samples. If such a fit
+matches every radius within twice the position tolerance, the
+method proposes no interior fold from this fit. Narrow features
+or a different shape can still be ambiguous.
+
+When the rings support a fold and nearby triangles suggest a seam,
+the method keeps the ray and withholds the physical label. These
+checks compare a finite set of shapes. Other smooth profiles can
+pass through the same samples. Unequal slope changes, noise and
+closely spaced folds can still lead to missed or extra rays.
+
 Repeated grooves can defeat a test for isolated changes of slope.
 The method checks for flat runs at two radii separated by more than
 100 times the position tolerance of the ring fit. There must be at
