@@ -584,9 +584,58 @@ function ray_line(a,b,c)
     return all(abs.(d - (d[k]/width)*u) .<= tol)
 end
 
-# Only trust roundoff at an anchored junction. Segments must share end
-# vertices and give closed paths along one straight line. Prune branches
-# that end freely, then check the whole span to exclude gradual bends.
+# Two edges belong to a common simple cycle exactly when they are in
+# the same nontrivial biconnected block. Dropping only free ends leaves
+# bridges between cycles and lets cycles at one vertex mix their rays.
+# Use an explicit depth-first stack for long strings of subdivisions.
+function ray_blocks(visit, group, sides)
+    links = Dict{Int,Vector{NTuple{2,Int}}}()
+    for i in group
+        a,b,_ = sides[i]
+        push!(get!(Vector{NTuple{2,Int}},links,a),(b,i))
+        push!(get!(Vector{NTuple{2,Int}},links,b),(a,i))
+    end
+    # Every union in split_ray_overlaps shares a vertex, so this
+    # graph is connected. A tree has no alternative paths.
+    length(group) >= length(links) || return
+    root = sides[first(group)][1]
+    order = Dict(root=>1)
+    low = Dict(root=>1)
+    stack = [(root,0,1)]  # vertex, incoming side, next neighbor
+    edges = Int[]
+    while !isempty(stack)
+        v,side,k = last(stack)
+        if k <= length(links[v])
+            stack[end] = (v,side,k+1)
+            u,i = links[v][k]
+            i == side && continue
+            if !haskey(order,u)
+                order[u] = low[u] = length(order)+1
+                push!(edges,i)
+                push!(stack,(u,i,1))
+            elseif order[u] < order[v]
+                low[v] = min(low[v],order[u])
+                push!(edges,i)
+            end
+        else
+            pop!(stack)
+            isempty(stack) && break
+            p = last(stack)[1]
+            low[p] = min(low[p],low[v])
+            # No path from this subtree back above its parent. Pop
+            # the entire block, including the edge that started it.
+            if low[v] >= order[p]
+                start = findlast(==(side),edges)
+                length(edges)-start >= 2 && visit(view(edges,start:length(edges)))
+                resize!(edges,start-1)
+            end
+        end
+    end
+end
+
+# An approximate split needs two anchored paths. Test the entire
+# span of each block and never displace an exact division supplied
+# by a different line.
 function anchored_cuts!(cuts, X, sides, parent)
     groups = Dict{Int,Vector{Int}}()
     for i in eachindex(parent)
@@ -595,35 +644,22 @@ function anchored_cuts!(cuts, X, sides, parent)
     end
     for group in values(groups)
         length(group) >= 3 || continue
-        links = Dict{Int,Set{Int}}()
-        for i in group
-            a,b,_ = sides[i]
-            push!(get!(Set{Int},links,a),b)
-            push!(get!(Set{Int},links,b),a)
-        end
-        length(group) >= length(links) || continue
-        leaves = [i for (i,v) in links if length(v)==1]
-        while !isempty(leaves)
-            v = pop!(leaves)
-            for u in pop!(links,v)
-                delete!(links[u],v)
-                length(links[u])==1 && push!(leaves,u)
+        ray_blocks(group,sides) do block
+            ids = unique!(Int[v for i in block for v in sides[i][1:2]])
+            lo = reduce((a,b) -> min.(a,b), X[ids])
+            hi = reduce((a,b) -> max.(a,b), X[ids])
+            k = argmax(hi-lo)
+            sort!(ids;by=i -> X[i][k])
+            all(i -> X[ids[i-1]][k] < X[ids[i]][k], 2:length(ids)) || return
+            all(i -> ray_line(X[first(ids)],X[ids[i]],X[last(ids)]),2:length(ids)-1) || return
+            rank = Dict(v=>i for (i,v) in enumerate(ids))
+            any(i -> any(v -> !haskey(rank,v), get(cuts,sides[i][1:2],())), block) && return
+            for i in block
+                a,b,_ = sides[i]
+                l,r = minmax(rank[a],rank[b])
+                r > l+1 || continue
+                append!(get!(Vector{Int},cuts,(a,b)),view(ids,l+1:r-1))
             end
-        end
-        ids = collect(keys(links))
-        lo = reduce((a,b) -> min.(a,b), X[ids])
-        hi = reduce((a,b) -> max.(a,b), X[ids])
-        k = argmax(hi-lo)
-        sort!(ids;by=i -> X[i][k])
-        all(i -> X[ids[i-1]][k] < X[ids[i]][k], 2:length(ids)) || continue
-        all(i -> ray_line(X[first(ids)],X[ids[i]],X[last(ids)]),2:length(ids)-1) || continue
-        rank = Dict(v=>i for (i,v) in enumerate(ids))
-        # Do not displace an exact division from a different line group.
-        any(i -> any(v -> !haskey(rank,v), get(cuts,sides[i][1:2],())), group) && continue
-        for (a,others) in links, b in others
-            l,r = rank[a],rank[b]
-            r > l+1 || continue
-            append!(get!(Vector{Int},cuts,minmax(a,b)),view(ids,l+1:r-1))
         end
     end
 end

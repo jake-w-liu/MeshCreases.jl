@@ -357,10 +357,13 @@ remain available for comparison.
 
 A rotation can move a subdivision point slightly off the line. When
 selected paths share their ends, the method also accepts a straight
-join within a few units of floating-point roundoff. It checks the
-entire span after removing free branches. An actual bend this small
-can be lost. Proximity alone cannot combine parallel rays. No new
-points are added at crossings. A collapsed triangle still flags
+join within a few units of floating-point roundoff. It checks each
+set of sides that share cycles over the full span of that set. A
+single common point or one bridge between paths cannot justify a join.
+Distinct points must have distinct projections along the coordinate
+of greatest extent. A genuine bend below the tolerance can be lost.
+Proximity alone cannot combine parallel rays. No new points are added
+at crossings. A collapsed triangle still flags
 its sides in the input map. The method uses surviving panels alone to
 count the walls that meet at a contact or crossing and to identify open
 borders. Sides found only on discarded triangles remain in the side map
