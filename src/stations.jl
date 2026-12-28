@@ -379,6 +379,13 @@ function radial_peaks(s,radius,tol,settings)
         end
         (1-settings.crease_part)*peak>bend && push!(at,i+1)
     end
+    # A local peak need not coincide with a candidate jump. Even
+    # when the sharp fit has failed its pointwise check, a smooth
+    # transition elsewhere can still account for every station.
+    n=length(s)
+    if !isempty(at) && 10<=n<=min(12,settings.view_facets)
+        smooth_oscillation(s.-.5,radius,2:n-1,tol) && empty!(at)
+    end
     return at
 end
 
@@ -490,6 +497,9 @@ function fan_corners!(mask,generators,E,fit,planes)
             jumps=short_bend(s,radius,tol,E.settings)
             if isnothing(jumps)
                 jumps=oscillating_bend(s,radius,tol,E.settings)
+            end
+            if isnothing(jumps)
+                jumps=ripple_bend(s,radius,tol,E.settings)
             end
             if isnothing(jumps)
                 jumps=varying_bend(s,radius,tol,E.settings)

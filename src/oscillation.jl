@@ -4,7 +4,7 @@
 # with either sign at each selected ring. Only the frequency is nonlinear.
 # A candidate with kinks has seven real parameters regardless of the
 # locations. The choice of locations is checked against all other sets.
-function oscillation_fit(x,radius,base)
+function oscillation_fit(x,radius,base,grid=range(pi/4,5pi/2,length=19))
     Q=Matrix(qr(base).Q)
     # Every frequency uses the same background and the same scratch
     # vectors. Separate calls keep independent workspaces.
@@ -34,7 +34,6 @@ function oscillation_fit(x,radius,base)
     end
     # Include both ends and refine every minimum of the sampled curve.
     # The outer intervals guard against an optimum at a band limit.
-    grid=range(pi/4,5pi/2,length=19)
     values=score.(grid)
     best,i=findmin(values)
     frequency=grid[i]
@@ -181,7 +180,7 @@ function soft_corner(t,width,shape)
     return width*h,-d,h-t*d
 end
 
-function shoulder_fit(x,y,shape,start,lower,upper,tol)
+function shoulder_fit(x,y,shape,start,lower,upper,tol,limit=2tol)
     n=length(x)
     function evaluate(p)
         z,w,f=p
@@ -196,7 +195,7 @@ function shoulder_fit(x,y,shape,start,lower,upper,tol)
         return (;a,A,Q,R,c,e,loss=norm(e))
     end
     function supported(p,state)
-        maximum(abs,state.e)<=2tol || return false
+        maximum(abs,state.e)<=limit || return false
         # For the fourth root of 1+t^4 the second derivative is
         # 3t^2/(1+t^4)^(7/4), bounded by 3/2. Both other shapes
         # have second derivative at most one. Bound the sag over
@@ -244,14 +243,80 @@ function shoulder_fit(x,y,shape,start,lower,upper,tol)
     return false
 end
 
-function smooth_oscillation(x,y,at,tol)
+function smooth_oscillation(x,y,at,tol,limit=2tol)
     a=maximum(diff(x))
     lower=SVector(-.5,.75a,pi/2)
     upper=SVector(.5,.5,4pi)
     lower[2]<upper[2] || return false
     for k in at, shape in 1:3, f in (pi,2pi,3pi,4pi), width in (a,2a)
         start=SVector(x[k],min(.5,width),Float64(f))
-        shoulder_fit(x,y,shape,start,lower,upper,tol) && return true
+        shoulder_fit(x,y,shape,start,lower,upper,tol,limit) && return true
     end
     return false
+end
+
+# On a short strip, compare a single slope jump with the bend of
+# a cubic trend and a shorter ripple. Require at least three samples
+# per period even across the widest gap, one resolved location and
+# one residual degree of freedom after dropping any interior sample.
+function ripple_bend(s,radius,tol,settings)
+    n=length(s)
+    10<=n<=min(12,settings.view_facets) || return nothing
+    h=maximum(diff(s))
+    upper=2pi/(3h)
+    upper>2pi || return nothing
+    x=s.-.5
+    B=hcat(ones(n),x,x.^2,x.^3)
+    grid=range(3pi/2,upper+pi/2;step=pi/8)
+    noise=sqrt(n)*tol
+    smooth,_=oscillation_fit(x,radius,B,grid)
+    smooth>2noise || return nothing
+    best=second=smooth
+    chosen=nothing
+    for i in 2:n-1
+        A=hcat(B,abs.(x.-x[i])/2)
+        e,f=oscillation_fit(x,radius,A,grid)
+        if e<best
+            second,best=best,e
+            chosen=(i,A,f)
+        elseif e<second
+            second=e
+        end
+    end
+    isnothing(chosen) && return nothing
+    best<=2noise && second-best>max(2noise,SIMILAR*best) || return nothing
+    k,A,f=chosen
+    2pi<f<upper || return nothing
+    A=hcat(A,sin.(f*x),cos.(f*x))
+    cond(A)<1e4 || return nothing
+    c=A\radius
+    r=A*c
+    maximum(abs,r-radius)<=2tol || return nothing
+    height=hypot(c[6],c[7])
+    height>settings.certain*tol || return nothing
+    curvature=2abs(c[3])+3abs(c[4])+f^2*height
+    minimum(r)>100tol+curvature*h^2/8 || return nothing
+    # At a sharp corner the secant slope change is the jump plus
+    # an error bounded by half the span times the smooth curvature.
+    # Compare with twice that bound, including endpoint errors.
+    abs(c[5])>curvature*(s[k+1]-s[k-1])+8tol/minimum(diff(s)) || return nothing
+    J=hcat(A,x.*(c[6]*view(A,:,7)-c[7]*view(A,:,6)))
+    for i in 2:n-1
+        W=J[[j for j in 1:n if i!=j],:]
+        scale=map(norm,eachcol(W))
+        minimum(scale)>0 || return nothing
+        F=svd(W./scale')
+        F.S[end]>1.e-5*F.S[1] || return nothing
+        gain(j)=norm(F.Vt[:,j]./F.S)/scale[j]
+        2noise*gain(5)<abs(c[5]) || return nothing
+        noise*gain(8)<min(f-2pi,upper-f) || return nothing
+    end
+    # The rounded model has one more unknown. Check whether it
+    # matches every station as closely as the ripple, allowing for
+    # the frequency search accuracy. A fit to the position tolerance
+    # alone can involve large cancelling terms and a much larger
+    # residual than the resolved jump. This only guides ray selection.
+    limit=min(2tol,max(2best,sqrt(eps())*maximum(radius)))
+    smooth_oscillation(x,radius,2:n-1,tol,limit) && return Int[]
+    return [k]
 end

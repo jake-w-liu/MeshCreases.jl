@@ -708,16 +708,36 @@ square. The argument is the distance in height from the center
 divided by the transition width. The width ranges from three
 quarters of the largest ring spacing to half the strip length.
 The smooth oscillation may cover a quarter cycle to two cycles.
-The radius must remain positive between samples. If such a fit
-matches every radius within twice the position tolerance, the
-method proposes no interior fold from this fit. Narrow features
-or a different shape can still be ambiguous.
+The radius must remain positive between samples. If the search finds
+a smooth curve that matches every radius within twice the position
+tolerance, the method proposes no interior fold from this fit. The
+search minimizes the sum of squared residuals. It can miss a curve
+that meets the tolerance at every station.
 
 When the rings support a fold and nearby triangles suggest a seam,
 the method keeps the ray and withholds the physical label. These
 checks compare a finite set of shapes. Other smooth profiles can
 pass through the same samples. Unequal slope changes, noise and
 closely spaced folds can still lead to missed or extra rays.
+
+**Shorter ripples.** If these fits give no answer on ten to twelve
+rings, the method also tests a single jump on a cubic trend with a
+sinusoid. The ripple must span more than one cycle. The largest
+spacing must cover less than a third of a period. These eight
+continuous parameters leave at least two residual degrees of freedom.
+The method tests the sensitivity to the jump and frequency with
+each interior ring withheld in turn. It checks that the jump exceeds
+the smooth bend over the adjacent intervals, allowing for uncertainty
+in all three radii. The other locations and the fit without a jump
+must give distinctly larger residuals.
+
+A rounded profile has an extra parameter. The method prefers it
+if every error is within twice the position tolerance and also
+within twice the norm of the ripple residuals, allowing for the
+precision of the frequency search. The search starts at every
+interior ring. A less accurate smooth fit can still fall within the
+position tolerance. The selected ray cannot establish that a fold
+is present.
 
 Repeated grooves can defeat a test for isolated changes of slope.
 The method checks for flat runs at two radii separated by more than
@@ -746,7 +766,11 @@ At the first and last interior rings it also extrapolates the bend
 of a cubic radius from the next two estimates. A bend larger than
 both counts as a reversal if it opposes the nearest estimate and
 the extrapolation. The more distant estimate can lie across an
-inflection.
+inflection. Before using a local peak on ten to twelve rings the
+method checks again for a smooth oscillation. It tries starting the
+rounded transition at each interior ring because a smooth shoulder
+can produce a peak far from its center.
+
 These tests guide the binary ray choice. Close folds can hide each
 other. A sharp but smooth transition can still look like a crease.
 On sparse rings, check a weak fold with both ray choices before
