@@ -75,6 +75,31 @@ function bore_axis(a,b,tol)
     return t
 end
 
+# Estimate an unoriented line using each rim at its own scale.
+# A tilt by theta moves a sample on that circle out of plane by
+# r*sin(theta)*cos(phi), with mean square r^2*sin(theta)^2/2.
+# Add the squared transverse errors of the centers. Minimizing
+# this sum gives the largest eigenvector of the matrix below.
+# Test individual displacements afterwards, including the span
+# of the pair. No single normal is extrapolated along the tube.
+function common_band_axis(rims,tol)
+    center = sum(c -> c.origin,rims)/length(rims)
+    scale = maximum(c -> max(c.r,norm(c.origin-center)),rims)
+    scatter = sum(rims) do c
+        d = (c.origin-center)/scale
+        u = (c.r/scale)*c.axis
+        2d*d' + u*u'
+    end
+    values,Q = eigen(Symmetric(Matrix(scatter)))
+    values[3]>values[2] || return nothing
+    t = Vec3(Q[:,3])
+    for c in rims
+        c.r*norm(cross(c.axis,t))<=tol || return nothing
+        norm(SurfaceModels.project(c.origin-center,t))<=tol || return nothing
+    end
+    return t
+end
+
 function round_band(m,faces,boundary,tol; bore=false)
     rims = band_rims(m,boundary)
     isnothing(rims) && return nothing
@@ -86,11 +111,12 @@ function round_band(m,faces,boundary,tol; bore=false)
         H = dot(t,b.origin-a.origin)
         H>32tol || return nothing
     else
-        h = dot(b.origin-a.origin,a.axis)
+        axis = common_band_axis((a,b),tol)
+        isnothing(axis) && return nothing
+        h = dot(b.origin-a.origin,axis)
         abs(h)>32tol || return nothing
-        norm(b.origin-a.origin-h*a.axis)<=tol || return nothing
-        a.r*norm(cross(a.axis,b.axis))<=tol || return nothing
-        t = copysign(1.,h)*a.axis
+        norm(b.origin-a.origin-h*axis)<=tol || return nothing
+        t = copysign(1.,h)*axis
         H = abs(h)
     end
     X = m.points
@@ -119,7 +145,80 @@ function round_band(m,faces,boundary,tol; bore=false)
     return (; a,b,rims,t)
 end
 
-function joined_rims!(turn,E)
+# Translate a Float32 rounding cell to the working coordinates.
+# At powers of two its lower and upper halves can differ by a factor
+# of two. Reject extremes for which a neighbor may be infinite or
+# flushed to zero. The fit then leaves the rims exposed.
+function rounding_cell(x,power)
+    a = Float32(x)
+    a==x || return nothing
+    iszero(x) && return (0.,0.)
+    lo,hi = Float64(prevfloat(a)),Float64(nextfloat(a))
+    all(y -> floatmin(Float32)<=abs(y)<=floatmax(Float32),(lo,hi)) || return nothing
+    return ldexp(lo-x,power-1),ldexp(hi-x,power-1)
+end
+
+# When a whole regular band was stored in single precision, one
+# shared sample after rounding is necessary but insufficient. The
+# neighboring band must fit to roundoff. Continue its profile through
+# all the rounding cells with one positive length for the new band.
+function fits_rounded_band(m,source,power,low,rim,high,cap,precise,tol,shared)
+    isnothing(source) && return shared
+    ids = Set(i for f in low.faces for i in m.facets[f])
+    single(p) = Vec3(Float32.(p))
+    all(i -> single(source[i])==source[i],ids) || return shared
+    any(single(source[i])!=source[i] for e in precise for i in m.edges[e]) || return shared
+    n = length(rim)
+    levels,remainder = divrem(length(ids),n)
+    levels>=2 && remainder==0 || return false
+    samples = Set(source[i].+0. for i in rim)
+    anchors = Set(i for e in precise for i in m.edges[e] if (single(source[i]).+0.) in samples)
+    isempty(anchors) && return false
+    far = norm(low.a.origin-cap.origin)>norm(low.b.origin-cap.origin) ? low.a : low.b
+    t = copysign(1.,dot(far.origin-cap.origin,high.t))*high.t
+    H = dot(far.origin-cap.origin,t)
+    H>tol || return false
+    slope = (high.b.r-high.a.r)/dot(high.b.origin-high.a.origin,t)
+    function complete(anchor)
+        a = m.points[anchor]-cap.origin
+        u = normalize(a-dot(a,t)*t)
+        v = cross(t,u)
+        seen = falses(n,levels)
+        lo,hi = 0.,Inf
+        for i in ids
+            d = m.points[i]-cap.origin
+            k = round(Int,dot(d,t)/H*(levels-1))
+            0<=k<levels && ((k==0)==(i in rim)) || return false
+            j = mod(round(Int,atan(dot(d,v),dot(d,u))*(n/(2pi))),n)
+            seen[j+1,k+1] && return false
+            seen[j+1,k+1] = true
+            angle = 2j/n
+            r = cospi(angle)*u+sinpi(angle)*v
+            # A vertex at station k must be at cap.r*r + h*step
+            # relative to the cap center for the same h at all grid
+            # points. Intersect the intervals for h one coordinate at
+            # a time. Require a bijection with the full angular grid.
+            step = (k/(levels-1))*(t+slope*r)
+            w = d-cap.r*r
+            for l in 1:3
+                cell = rounding_cell(source[i][l],power)
+                isnothing(cell) && return false
+                lower,upper = w[l]+cell[1]-tol,w[l]+cell[2]+tol
+                if iszero(step[l])
+                    lower<=0<=upper || return false
+                else
+                    x,y = minmax(lower/step[l],upper/step[l])
+                    lo,hi = max(lo,x),min(hi,y)
+                    lo<=hi || return false
+                end
+            end
+        end
+        return hi>0
+    end
+    return any(complete,anchors)
+end
+
+function joined_rims!(turn,E,source=nothing,power=0)
     m = E.mesh
     count(z -> z[2]<=0,m.neighbors) >= 24 || return
     parent = collect(eachindex(m.facets))
@@ -139,18 +238,15 @@ function joined_rims!(turn,E)
         boundary = [e for f in faces for e in m.facet_edges[f] if !is_inner(m,e)]
         length(boundary)>=12 || return nothing
         band = round_band(m,faces,boundary,tight)
-        !isnothing(band) && return (; band..., tol=tight)
+        !isnothing(band) && return (; band..., faces, tol=tight)
         loose>tight || return nothing
         band = round_band(m,faces,boundary,loose)
-        isnothing(band) ? nothing : (; band..., tol=loose)
+        isnothing(band) ? nothing : (; band..., faces, tol=loose)
     end
     any(isnothing,bands) && return
     tol = maximum(b -> b.tol,bands)
-    axis = first(bands).a.axis
-    for band in bands, c in (band.a,band.b)
-        c.r*norm(cross(c.axis,axis))<=tol || return
-        norm(SurfaceModels.project(c.origin-first(bands).a.origin,axis))<=tol || return
-    end
+    axis = common_band_axis([c for b in bands for c in (b.a,b.b)],tol)
+    isnothing(axis) && return
     # Do not select a pair among overlapping shells or branches.
     height(c) = dot(axis,c.origin)
     ends(b) = minmax(height(b.a),height(b.b))
@@ -169,13 +265,24 @@ function joined_rims!(turn,E)
         span(c) = height(c.b)-height(c.a)
         slope(c) = (c.b.r-c.a.r)/span(c)
         uncertainty = 4tol*(inv(abs(span(left)))+inv(abs(span(right))))
-        # Working coordinates can round two distinct input samples to
-        # one position. Only a common vertex can support continuation.
+        # Test for a common sample before assuming continuity.
+        # A precise band and a quantized band may store it differently.
         samples = Set(i for e in L for i in m.edges[e])
         shared = any(i in samples for e in R for i in m.edges[e])
-        !shared && height(b)<height(a)-tight && continue
-        if !shared || height(b)-height(a)>tol || abs(a.r-b.r)>tol ||
-           abs(slope(left)-slope(right))>uncertainty
+        # A sub-resolution axial offset can switch sign under
+        # rounding. Without a common point, keep both open rims
+        # for either sign. Larger overlaps failed the span check.
+        different = abs(a.r-b.r)>tol || abs(slope(left)-slope(right))>uncertainty
+        if !different && height(b)-height(a)<=tol && left.tol!=right.tol
+            k = power+E.power
+            shared = if left.tol>right.tol
+                fits_rounded_band(m,source,k,left,samples,right,b,R,tight,shared)
+            else
+                facing = Set(i for e in R for i in m.edges[e])
+                fits_rounded_band(m,source,k,right,facing,left,a,L,tight,shared)
+            end
+        end
+        if !shared || height(b)-height(a)>tol || different
             turn[L] .= EXPOSED_RIM
             turn[R] .= EXPOSED_RIM
             continue

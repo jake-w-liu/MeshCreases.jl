@@ -680,16 +680,36 @@ At a suspected gap it looks for two simple circular rims per band,
 a common axis, and a radius that varies linearly with axial position.
 The triangles must cover a full turn with consistent orientation when
 mapped into angle and axial position. The bands must have disjoint axial
-interiors. Each band is fitted first to double precision. If that
-fails, the fit allows for single precision up to the estimated coordinate
-resolution. When both circles and the slopes agree, a shared vertex
-supports omitting the rays on the two facing rims. Distinct end planes,
-a radial step or a resolved change of slope retain rays. Equal rounded
-positions alone cannot establish a shared vertex. Without a common
-vertex an unbroken tube can still retain both rims. The corresponding
-decisions remain open. A hole, slit or bent axis can defeat this check. The local
-gap test then applies. An actual opening can be indistinguishable from
-a meshing error. Use a mask when the design specifies the gap.
+interiors. To estimate the axis, the fit uses the centers and normals
+of all the rims. It checks the distance from each center to the axis
+and the tilt of each rim over its own radius. This avoids extending a
+small normal error across a long tube. If the facing planes differ
+by less than the fitting uncertainty, a resolved radial step or
+change of slope still exposes both rims.
+
+Each band is fitted first to double precision. If that fails, the fit
+allows for single precision up to the estimated coordinate resolution.
+When both circles and the slopes agree, a shared vertex supports
+omitting the rays on the two facing rims. A resolved gap, radial step
+or change of slope retains rays. Without a common sample, an unbroken
+tube can retain both rims. Either sign of a small axial offset gives
+the same conservative choice.
+
+Two exports of the same cross section can store a common vertex
+at different precisions. If one band fits to roundoff and the other
+lies on the single precision grid, the method checks for a matching
+sample after rounding. It then tests an equally spaced angular and
+axial grid on the rounded band. Every grid point must have one sample.
+Each coordinate gives an interval of band lengths consistent with
+its rounding cell, allowing for roundoff in the fit. The intervals
+must share a positive length. For a cone, the radius at each station
+follows the slope of the more precise band.
+
+These are guesses. Both rim decisions remain open. An actual opening
+can give exactly the same exported points as a continuous tube of a
+slightly different length. Use a mask when the design specifies the
+gap. Irregular sampling, a slit or a bent axis can defeat the fit.
+If the bands cannot be fitted, the local gap test applies.
 
 A candidate swept wall must have connected straight generators or closed
 rings, with a consistent sequence of neighboring levels. The section can

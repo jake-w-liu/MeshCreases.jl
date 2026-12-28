@@ -324,7 +324,7 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source,pan
     end
     unresolved = unresolved_rulings(E,planes,alternative)
     varying=falses(n)
-    sections = profile_turns(E,normals,unit,planes,unresolved,varying)
+    sections = profile_turns(E,normals,unit,planes,unresolved,varying,source,power)
     generators=falses(n)
     corners=falses(n)
     dome = all(isnan,sections) ? domed_turns!(sections,E,planes,unit) : nothing

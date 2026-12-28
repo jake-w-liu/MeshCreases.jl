@@ -342,3 +342,110 @@ end
         end
     end
 end
+
+@testset "Long bands in a rotated single precision export" begin
+    # Derive rim membership from the construction, before quantization.
+    R = (@SMatrix [2. 2. -1.; -1. 2. 2.; 2. -1. 2.])/3
+    for (m,n,L,shift) in ((13,19,32.,2.), (6,17,128.,2.), (17,23,64.,0.)),
+        mode in (:join,:step,:gap,:cone,:taper)
+        X = Point[]
+        F = NTuple{3,Int}[]
+        middle = Bool[]
+        for (half,N) in enumerate((m,n))
+            base = length(X)
+            for k in 0:2, i in 0:N-1
+                t = k/2
+                z = L*(half-2+t)
+                r = mode===:cone ? 1. + .16*z/L : 1.
+                if half==2
+                    mode===:taper && (r-=.12t)
+                    mode===:step && (r+=.02)
+                    mode===:gap && (z+=.02)
+                end
+                p = R*Point(r*cospi(2i/N),r*sinpi(2i/N),z+shift*L)
+                push!(X,Point(Float32.(p)))
+                push!(middle,k==(half==1 ? 2 : 0))
+            end
+            for k in 0:1, i in 1:N
+                a = base+k*N+i
+                b = base+k*N+mod1(i+1,N)
+                push!(F,(a,b,a+N),(b,b+N,a+N))
+            end
+        end
+        for Y in (X,[Point(p[2],p[3],p[1]) for p in X])
+            A = MeshAnalysis(Y,F)
+            for w in (.025,2.)
+                s = decide(A,w)
+                rims = findall(e -> middle[e[1]] && middle[e[2]],s.edges)
+                @test length(rims)==m+n
+                @test all(==(:undecided),s.decision[rims])
+                @test all(==(mode in (:gap,:step,:taper)),s.ray[rims])
+                if mode in (:join,:cone)
+                    @test all(==(:joint),s.reason[rims])
+                end
+            end
+        end
+    end
+end
+
+@testset "One regular band stored in single precision" begin
+    @test MC.rounding_cell(1.,0)==(-2.0^-25,2.0^-24)
+    @test MC.rounding_cell(-1.,0)==(-2.0^-24,2.0^-25)
+    @test MC.rounding_cell(-0.,30)==(0.,0.)
+    @test isnothing(MC.rounding_cell(1. + eps(),0))
+    @test isnothing(MC.rounding_cell(Float64(floatmax(Float32)),0))
+    @test isnothing(MC.rounding_cell(Float64(floatmin(Float32)),0))
+    R = (@SMatrix [2. 2. -1.; -1. 2. 2.; 2. -1. 2.])/3
+    function pair(mode; h=1.)
+        X = Point[]
+        F = NTuple{3,Int}[]
+        middle = Bool[]
+        for (half,N) in enumerate((13,19))
+            base = length(X)
+            for k in 0:2, i in 0:N-1
+                t = k/2
+                z = half==1 ? t-1 : h*t
+                r = mode===:cone ? 1. + .125z : 1.
+                a = 2i/N
+                if half==2
+                    mode===:step && (r+=2.0^-28)
+                    mode===:gap && (z+=2.0^-28)
+                    mode===:taper && (r-=2.0^-28*t)
+                    mode===:tiny && (z+=2.0^-34)
+                    mode===:phase && (a+=.015)
+                end
+                p = R*Point(r*cospi(a),r*sinpi(a),z)
+                push!(X,half==2 ? Point(Float32.(p)) : p)
+                push!(middle,k==(half==1 ? 2 : 0))
+            end
+            for k in 0:1, i in 1:N
+                a = base+k*N+i
+                b = base+k*N+mod1(i+1,N)
+                push!(F,(a,b,a+N),(b,b+N,a+N))
+            end
+        end
+        return X,F,middle
+    end
+    # At this smaller gap the *same* stored points and triangles
+    # are also a continuous tube with a different second length.
+    @test pair(:tiny)==pair(:join;h=1. + 2.0^-33)
+    @test first(pair(:tiny))!=first(pair(:join))
+    for mode in (:join,:cone,:gap,:step,:taper,:phase,:tiny)
+        X,F,middle = pair(mode)
+        for power in (-12,0,12)
+            points = [ldexp.(p,power) for p in X]
+            triangles = power==0 ? F : reverse(reverse.(F))
+            a = MeshAnalysis(points,triangles)
+            for w in (.01,2.)
+                s = decide(a,ldexp(w,power))
+                rims = findall(e -> middle[e[1]] && middle[e[2]],s.edges)
+                @test length(rims)==32
+                @test all(==(:undecided),s.decision[rims])
+                @test all(==(:joint),s.reason[rims])
+                # No matching sample at different phases. The selector
+                # keeps both open rims as a conservative guess.
+                @test all(==(mode in (:gap,:step,:taper,:phase)),s.ray[rims])
+            end
+        end
+    end
+end

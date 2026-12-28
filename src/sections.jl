@@ -468,7 +468,7 @@ include("screw.jl")
 include("annuli.jl")
 include("corrugation.jl")
 
-function profile_turns(E,normals,unit,planes,unresolved,varying=nothing)
+function profile_turns(E,normals,unit,planes,unresolved,varying=nothing,source=nothing,power=0)
     m = E.mesh
     turn = fill(NaN,length(m.edges))
     length(m.points) >= 12 && all(n -> n[2]>=0 || n[2]==GAP,m.neighbors) || return turn
@@ -483,7 +483,7 @@ function profile_turns(E,normals,unit,planes,unresolved,varying=nothing)
     annular_turns!(turn,E,ids,planes,tol) && return turn
     screw_turns!(turn,E,ids,planes,min(tol,8eps(Float32)*E.size)) && return turn
     if any(n -> n[2]==GAP,m.neighbors)
-        joined_rims!(turn,E)
+        joined_rims!(turn,E,source,power)
         return turn
     end
     # For a translation each facet contains the axis direction. For a
