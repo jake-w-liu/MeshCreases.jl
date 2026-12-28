@@ -228,6 +228,10 @@ function profile_angles!(turn, E, ids, axis, center, tol, radial, unit)
         end
     end
     sampled = radial && any(isfinite,angles)
+    # A tangent fit can cross several short ramps before finding
+    # enough points. If it succeeds anywhere, the local section
+    # would also prevent the later station test from running.
+    sampled && !closed && stepped_section!(angles,check_hinge,P,order,tol)
     for (e,(i,j)) in enumerate(m.edges)
         if label[i] == label[j]
             k = label[i]

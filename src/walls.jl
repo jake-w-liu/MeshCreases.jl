@@ -480,8 +480,12 @@ function wall_choices(group::AnalysisGroup,wave)
                 reason = :weak
             end
         end
-        if group.corners[e] && !evidence && !candidate
+        if group.corners[e] && (E.flat[e] || (!evidence && !candidate))
+            # At a cancellation the fitted stations support a ray
+            # while the two local panels support a seam. Neither
+            # interpretation proves the physical label.
             candidate=true
+            evidence=false
             reason=:facets
         end
         if group.generators[e] && (!E.flat[e] || candidate) && !(fit in (:rim,:jump,:panel))

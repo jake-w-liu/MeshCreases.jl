@@ -196,6 +196,30 @@ function varying_bend(s,radius,tol,settings)
     n=length(s)
     9<=n<=min(48,settings.view_facets) || return nothing
     d=min(6,n-4)
+    return fit_bend(s,radius,tol,settings,d,0:min(3,n-d-4),false)
+end
+
+# On a short sequence a degree-six background can use every free
+# coefficient. Try lower degrees with the same three residual degrees
+# of freedom. Require a fit to measurement accuracy, and reject competing
+# sets of joints. A smooth fit of equal complexity still takes precedence.
+function short_bend(s,radius,tol,settings)
+    n=length(s)
+    7<=n<=min(12,settings.view_facets) || return nothing
+    result=nothing
+    for k in 1:min(3,n-6)
+        d=n-k-4
+        d<6 || continue
+        at=fit_bend(s,radius,tol,settings,d,k:k,true)
+        isnothing(at) && continue
+        isnothing(result) || return nothing
+        result=at
+    end
+    return result
+end
+
+function fit_bend(s,radius,tol,settings,d,counts,measured)
+    n=length(s)
     B=[binomial(d,j)*x^j*(1-x)^(d-j) for x in s,j in 0:d]
     cond(B)<1e4 || return nothing
     ds=diff(s)
@@ -204,7 +228,7 @@ function varying_bend(s,radius,tol,settings)
     floor=n*tol^2
     ranks=rank_hinges(s,radius,B,floor)
     isnothing(ranks) && return nothing
-    for k in 0:min(3,n-d-4)
+    for k in counts
         at=Int[]
         if k>0
             gain=ranks.best[k]
@@ -224,6 +248,7 @@ function varying_bend(s,radius,tol,settings)
         end
         bound>100tol || continue
         err=A*c-radius
+        measured && maximum(abs,err)>2tol && continue
         e=delta(err)
         norm(e)<=settings.straight*norm(change) || continue
         maximum(abs,e)<=settings.straight*maximum(abs,change) || continue
@@ -232,6 +257,129 @@ function varying_bend(s,radius,tol,settings)
         return at
     end
     return nothing
+end
+
+# Adjacent folds in a corrugation need not be isolated curvature
+# peaks. Use the entire strip to test a two-level profile. Require
+# distinct flat runs at each level and check every intervening sample
+# against the chord between them, including on a graded mesh. The
+# same samples can come from rounded grooves. Only propose rays.
+function radial_steps(z,radius,tol)
+    lo,hi=extrema(radius)
+    hi-lo>100tol || return nothing
+    level(i)=radius[i]-lo<=4tol ? -1 : hi-radius[i]<=4tol ? 1 : 0
+    n=length(z)
+    at=Int[]
+    a=1
+    low=high=0
+    while true
+        sign=level(a)
+        sign!=0 || return nothing
+        b=a
+        while b<n && level(b+1)==sign
+            b+=1
+        end
+        b>a || return nothing
+        if sign>0
+            high+=1
+        else
+            low+=1
+        end
+        b==n && break
+        a=b+1
+        while a<n && level(a)==0
+            a+=1
+        end
+        level(a)==-sign || return nothing
+        for i in b+1:a-1
+            t=(z[i]-z[b])/(z[a]-z[b])
+            abs(radius[i]-((1-t)*radius[b]+t*radius[a]))<=4tol || return nothing
+        end
+        push!(at,b,a)
+    end
+    return min(low,high)>=2 ? at : nothing
+end
+
+# The profile of a verified revolution may start and end on the
+# axis. Strip the caps, and require height to be strictly monotone
+# on the remaining part. Use the same whole-strip test as on lofts.
+function stepped_section!(angles,check_hinge,P,order,tol)
+    lo,hi=1,length(order)
+    height(i)=P[order[i]][1]
+    while lo<hi && abs(height(lo+1)-height(lo))<=4tol
+        lo+=1
+    end
+    while hi>lo && abs(height(hi)-height(hi-1))<=4tol
+        hi-=1
+    end
+    hi-lo>=7 || return
+    row=@view order[lo:hi]
+    z=[P[k][1] for k in row]
+    radius=[P[k][2] for k in row]
+    minimum(radius)>100tol || return
+    all(>(100tol),diff(z)) || all(<(-100tol),diff(z)) || return
+    at=radial_steps(z,radius,tol)
+    isnothing(at) && return
+    for k in @view row[2:end-1]
+        angles[k]=0.
+        check_hinge[k]=false
+    end
+    for i in at
+        angles[row[i]]=PARTIAL_TURN
+    end
+end
+
+# When no common radius law resolves the joint, votes from individual
+# triangles depend on the diagonals and on extra panel centers. Use a
+# single radial test on the verified homothetic sections instead.
+#
+# The second divided difference of a smooth radius averages half its
+# second derivative over three stations. A jump in slope contributes
+# only at its own station and is divided by the width of that stencil.
+# Compare it with the largest bend on the two nearest stencils on each
+# side, including the first and last available stations. A perturbation
+# of at most 2tol per radius changes this difference by at most
+# 4tol/(left*right) at fixed heights. This is a ray guess only.
+function radial_peaks(s,radius,tol,settings)
+    ds=diff(s)
+    q=diff(diff(radius)./ds)./(s[3:end]-s[1:end-2])
+    error=4tol./(ds[2:end].*ds[1:end-1])
+    high=abs.(q).+error
+    at=Int[]
+    for i in eachindex(q)
+        nearby=max(1,i-2):min(length(q),i+2)
+        # A rounded transition spreads the change over several
+        # stencils. Compare the isolated term to their joint norm.
+        bend=sqrt(sum(abs2(high[j]) for j in nearby if j!=i))
+        peak=abs(q[i])-error[i]
+        if i==1 || i==length(q)
+            # At a rim there is no second side from which to measure
+            # the background bend. A cubic radius has second divided
+            # differences affine in the sum of their three abscissae.
+            # Allow its extrapolated bend as well as the nearby values.
+            step=i==1 ? 1 : -1
+            j=i+step
+            k=j+step
+            width(l)=s[l+3]-s[l]
+            ratio=width(min(i,j))/width(min(j,k))
+            predicted=q[j]+ratio*(q[j]-q[k])
+            uncertainty=(1+ratio)*error[j]+ratio*error[k]
+            # A fold can reverse a bend. A new extremum of the
+            # opposite sign to both the nearest bend and its linear
+            # continuation lies outside the entire interval between
+            # those estimates. The farther sample can lie across an
+            # inflection, so use it in the slope and magnitude tests.
+            opposite=-sign(q[i])
+            if peak>max(high[j],high[k]) && opposite*q[j]>error[j] &&
+                    opposite*predicted>uncertainty
+                bend=zero(bend)
+            else
+                bend=max(bend,abs(predicted)+uncertainty)
+            end
+        end
+        (1-settings.crease_part)*peak>bend && push!(at,i+1)
+    end
+    return at
 end
 
 # Verify a common section shape, constant angular velocity and
@@ -261,8 +409,13 @@ function fan_corners!(mask,generators,E,fit,planes)
         r,t=rings[k],rings[k+1]
         U,V=P[k],P[k+1]
         # Only actual edges can register the two sets of samples.
-        # Refuse multiple registrations even on a perfectly regular grid.
+        # A regular grid can admit a rotation along its diagonals
+        # as well as a translation and dilation of the whole ring.
+        # Prefer the unique unrotated registration, for which opposite
+        # sides of every cell are parallel. Otherwise require uniqueness.
         choice=0
+        plain=0
+        matches=0
         candidates=filter(j->labels[j]==k+1,adj[r[1]])
         1<=length(candidates)<=3 || return
         for j in candidates
@@ -274,9 +427,18 @@ function fan_corners!(mask,generators,E,fit,planes)
             abs(rot)>0 || continue
             w=radius[k+1]/radius[k]*rot/abs(rot)
             all(i->abs(V[idx(i)]-w*U[i])<=6tol*(1+abs(w)),1:n) || continue
-            choice==0 || return
+            matches+=1
             choice=d
             phi[k+1]=phi[k]+angle(rot)
+            if all(i->abs(V[idx(i)]-abs(w)*U[i])<=6tol*(1+abs(w)),1:n)
+                plain==0 || return
+                plain=d
+            end
+        end
+        if matches>1
+            plain!=0 || return
+            choice=plain
+            phi[k+1]=phi[k]
         end
         choice!=0 || return
         shift[k+1]=mod(shift[k]+choice-1,n)
@@ -325,8 +487,17 @@ function fan_corners!(mask,generators,E,fit,planes)
         if length(s)>=9 && conic_radius(s,radius,2tol,100tol)
             jumps=Int[]
         else
-            jumps=varying_bend(s,radius,tol,E.settings)
-            isnothing(jumps) && return
+            jumps=short_bend(s,radius,tol,E.settings)
+            if isnothing(jumps)
+                jumps=varying_bend(s,radius,tol,E.settings)
+            end
+            if isnothing(jumps)
+                jumps=radial_steps(z,radius,tol)
+            end
+            if isnothing(jumps)
+                length(s)<=min(E.settings.view_facets,48) || return
+                jumps=radial_peaks(s,radius,tol,E.settings)
+            end
         end
     end
     # Use one length unit for the two transverse distances. The
@@ -341,9 +512,17 @@ function fan_corners!(mask,generators,E,fit,planes)
     c=B\y
     maximum(abs,B*c-y)<=6tol/scale || return
     if elliptic
+        # A flat chord at a bent station may result from cancellation.
+        # Retain flat labels inside the panels and on straight profiles.
+        ds=diff(s)
+        bends=abs.(diff(diff(radius)./ds)).*min.(ds[1:end-1],ds[2:end])
         for (e,(i,j)) in enumerate(m.edges)
             k=labels[i]
-            k==labels[j] && 1<k<length(z) && !(k in jumps) || continue
+            k==labels[j] && 1<k<length(z) || continue
+            if E.flat[e] && maximum(@view bends[max(1,k-2):min(k,end)])>8tol
+                fit[e]=:subdivision
+            end
+            k in jumps && continue
             abs(m.turns[e])<E.settings.steepest_turn-TIE && (generators[e]=true)
         end
     end
@@ -352,7 +531,10 @@ function fan_corners!(mask,generators,E,fit,planes)
     end
     for (e,(i,j)) in enumerate(m.edges)
         k=labels[i]
-        k==labels[j] && k in jumps && !E.flat[e] || continue
+        k==labels[j] && k in jumps || continue
+        # A real change of slope can cancel the smooth bend over the
+        # adjacent bands. The measured dihedral can then be exactly
+        # zero. Test the fitted jump against the transverse chord.
         chord=point(m.points[i]-m.points[j])
         a,b=imag(conj(chord)*dirs[i]),imag(conj(chord)*dirs[j])
         a*b>0 && min(abs(a),abs(b))>E.settings.straight*abs(chord) && (mask[e]=true)

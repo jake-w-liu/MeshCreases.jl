@@ -601,9 +601,13 @@ quarter turn in the coordinates of the first harmonic. The two bounds
 together must still satisfy the chord condition.
 
 In both fits the method also checks the jump in the velocity normal to
-the central curve at both ends of each edge. If either jump exceeds the
-combined position and tangent uncertainty, the edge stays in the ray
-set. A mixed displacement alone does not justify removing the edge.
+the central curve at both ends of each edge. If either jump exceeds a
+threshold based on the spacing at the joint, the position tolerance
+and the fitted tangent, the edge stays in the ray set. This threshold
+helps choose rays. A cluster of stations away from the joint can amplify
+position errors in the fitted velocities well beyond the threshold.
+Check the proposed edges against another mesh or the design in this
+case. A mixed displacement alone does not justify removing the edge.
 The profile and assembly classifiers also allow for roundoff at the
 30° threshold used to explain an uncertain label.
 
@@ -632,12 +636,69 @@ positions of the inserted panel centers. If the quadratic bend fails,
 the method can also fit a polynomial radius of degree five or six
 and up to three separated slope changes. This test uses 9 to 48 rings.
 It checks the changes of secant slope as well as the radii and requires
-at least three residual degrees of freedom. A regular conic or a
-smooth polynomial with comparable accuracy can veto the proposed
-change of slope. If a positive, regular branch of a conic fits at
+at least three residual degrees of freedom. This leaves room for zero,
+one, two and three changes of slope at 9–10, 11, 12 and 13 or more
+rings, respectively, at those polynomial degrees. On 7 to 12 rings
+the method also tests a lower degree if this frees enough coefficients
+for a change of slope. For each such fit it reserves three residual
+degrees of freedom, checks every radial residual against twice the
+position tolerance and rejects conflicting sets of joints. A regular
+conic or a smooth polynomial with comparable accuracy can veto the
+proposed change of slope. If a positive, regular branch of a conic fits at
 the coordinate tolerance, it also supplies a smooth interpretation
 between the rings. Near a cap or on a short sequence, a smooth bend
 can still absorb a real corner.
+
+**Flat panels at a fold.** A jump in radial slope can cancel the
+bend of the wall. For instance, the radius `1 + x² - h|x|` has the
+same value at `-h`, `0` and `h`, although the one-sided slopes at
+zero differ by `2h`. The two panels beside the middle ring then
+lie in one plane. Further rings can reveal a change in slope. When
+the fitted jump crosses the chord, the assembly can select a ray
+even on an exactly flat pair of panels and withholds a physical
+label. With too few rings, a fold may remain undetected. The reported
+panel turn still refers to the input triangles.
+
+**Changes of panel subdivision.** A trapezoid can be split along
+either diagonal or at the mean of its four vertices. This changes
+the triangles available for estimating curvature. On a regular ring
+the diagonals can also suggest a rotation of one ring relative to the
+next. In the fit with a common shape, if several alignments are possible,
+the method prefers a unique one with no rotation within the position
+tolerance. Otherwise it leaves the alignment unresolved.
+
+Repeated grooves can defeat a test for isolated changes of slope.
+The method checks for flat runs at two radii separated by more than
+100 times the position tolerance of the ring fit. There must be at
+least two runs at each radius, each with at least two rings. Every
+run lies within four tolerances of an extreme radius. Every sample
+between runs must lie within four tolerances of the line joining
+their ends in the plane of radius and height. If the runs alternate
+and span the strip, the method proposes rays at both ends of each
+ramp. Rounded grooves can give the same samples. The test therefore
+supplies no physical label.
+
+If the radius laws above give no answer, the method can use a common
+estimate for a whole ring. This requires at least seven rings, verified
+elliptical sections, consistent rotation and drift, and confirmation
+that any inserted centers agree with the corner means. The method
+divides the change in the radial secant slope by the distance between
+the two outer stations. A kink at one station contributes to only one
+of these second divided differences. A rounded shoulder can affect
+several neighbors.
+
+The method compares each magnitude with the Euclidean norm of up to
+two neighbors on each side. It allows for errors in the radii and
+requires more than the fraction `crease_part` to remain unexplained.
+At the first and last interior rings it also extrapolates the bend
+of a cubic radius from the next two estimates. A bend larger than
+both counts as a reversal if it opposes the nearest estimate and
+the extrapolation. The more distant estimate can lie across an
+inflection.
+These tests guide the binary ray choice. Close folds can hide each
+other. A sharp but smooth transition can still look like a crease.
+On sparse rings, check a weak fold with both ray choices before
+relying on the field.
 
 **Weak ridges.** A smooth bend can mask a jump in the tangent plane.
 An additional fit uses points on both sides of a strip around a candidate
