@@ -362,6 +362,20 @@ the two facets bordering a gap reach its midpoint, the method measures
 the turn from the directions into the facets. It uses the contact test
 when another panel also reaches the midpoint.
 
+A long straight rim may face a shorter rim across a narrow gap.
+A small turn between their panels can explain the overlap but leaves
+a free end. For two disjoint patches, each with one nearly straight
+run of gap edges, the selector checks the extent of each patch along
+both runs. If an end projects beyond the opposite patch by more
+than the coordinate and CAD allowances, it also checks for separation
+across the gap. A tail or a transverse separation greater than twice
+the wavelength distance tolerance can restore a ray on an undecided
+border. This choice includes the entire side. A free tail alone
+does not establish that the two patches remain separate everywhere.
+Welded vertices, split sides, fitted bands and matching spans keep
+their existing estimates. Specify the intended openings with a mask
+when the design is known.
+
 Two close border sides can be copies of one edge or opposite lips of a
 slot. Without evidence of a single stitched shell, the method withholds
 both marks if the endpoints match within the larger of the coordinate
@@ -401,10 +415,16 @@ borders one interval at a time. It keeps free pieces, omits flat seams
 and follows each parent's existing ray estimate on a fold. The physical
 label of a participating side stays undecided. A true `s.ray[i]`
 means at least one piece of side `i` contributes. The interval rule
-uses the original stored vertices. It requires a positive length of
+tests incidence using the original stored vertices. For output
+it maps the endpoints to the same representatives as the rest
+of the stitched mesh. A piece with coincident representatives
+contributes no ray. A join requires a positive length of
 contact on exactly the same line. A third incident panel, a pair on
 the same side of a plane or an internal edge excludes the connected
-overlap from this rule. Elsewhere the ordinary assembly estimates
+overlap from this rule. A panel resolved in isolation still counts
+toward that test even if the assembly fit loses it. Only a side
+supported by the assembly or by the isolated component rule below
+can contribute an automatic ray. Elsewhere the ordinary assembly estimates
 apply. Use `facet_segments` to inspect the raw panel incidence.
 
 For the two triangles in the partial join example above, the automatic
@@ -436,8 +456,10 @@ introduce a new ray if the local fit discards it.
 
 A whole component can be too thin for a wall fit. If it shares no
 vertex with a resolved face and each side is either a border or a
-regular pair after counting repeated faces once, the selector keeps
-the exact panel segments. It proposes
+regular pair, the selector keeps the exact panel segments. Copies
+of a face resolved in isolation count once. Repetitions of a face
+that already fails the local resolution test can still indicate
+overlap and disable this fallback. The method proposes
 rays along borders and folds at least as steep as `steepest_turn`.
 Every physical label in that component stays undecided. A degenerate
 side, overlap or junction prevents this fallback throughout the component.

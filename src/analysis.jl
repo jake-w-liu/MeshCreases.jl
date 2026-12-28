@@ -498,6 +498,20 @@ function MeshAnalysis(points, triangles; settings=Settings())
     end
     lost_contacts!(reason,X,panels.edges,unique!(lost))
     rims = partial_borders(X,local_faces,local_panels,local_valid,support,reason)
+    if !isempty(rims)
+        # A discarded panel can limit an adjacent rim without having
+        # support for rays of its own. Keep exactly the source indices
+        # available to the explicit mask on this mesh.
+        backed = falses(length(support))
+        for group in groups, (i,_) in group.mapping
+            backed[i] = true
+        end
+        for (i,_) in panel_only
+            backed[i] = true
+        end
+        filter!(p -> backed[first(p)],rims)
+        align_rims!(rims,groups)
+    end
     return MeshAnalysis(panels,reason,groups,flat,crossed,support,X,panel_only,rims)
 end
 
@@ -553,6 +567,13 @@ function assembly_estimates(analysis, wavelength)
             reason[i] === :none || continue
             decision[i] = s.decision[e]
             reason[i] = s.reason[e]
+        end
+        # Two surfaces may each move by the wavelength allowance.
+        # Restore only a withheld whole-side guess on a regular border.
+        tolerance = 2*(wave*group.profile.base.settings.tolerance)
+        for (i,d) in group.reaches
+            d > tolerance && analysis.support[i] === :boundary &&
+                decision[i] === :undecided && !haskey(analysis.rims,i) && (ray[i] = true)
         end
     end
     ray[analysis.flat_joints] .= false
