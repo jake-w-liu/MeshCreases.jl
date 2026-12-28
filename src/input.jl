@@ -59,10 +59,46 @@ function check_mesh(points, triangles)
     return x, t
 end
 
+# A Rational{BigInt} converted via BigFloat can lose an entire mesh
+# side at low precision. Even high fixed precision can double-round
+# a quotient just above or below a binary midpoint. Round the exact
+# quotient once on the binary64 grid, including subnormals.
+input_float(x::Real) = Float64(x)
+function input_float(x::Rational)
+    iszero(x) && return 0.0
+    neg = x < 0
+    n = abs(BigInt(numerator(x)))
+    d = BigInt(denominator(x))
+    iszero(d) && return (neg ? -Inf : Inf)
+    e = ndigits(n,base=2)-ndigits(d,base=2)
+    e > 1024 && return (neg ? -Inf : Inf)
+    e < -1075 && return (neg ? -0.0 : 0.0)
+    # floor(log2(n/d)) is e or e-1.
+    if e >= 0 ? n < (d << e) : (n << -e) < d
+        e -= 1
+    end
+    e > 1023 && return (neg ? -Inf : Inf)
+    step = max(e-52,-1074)
+    if step >= 0
+        d <<= step
+    else
+        n <<= -step
+    end
+    q,r = divrem(n,d)
+    twice = r << 1
+    if twice > d || (twice == d && isodd(q))
+        q += 1
+    end
+    # q is at most 2^53, so both the conversion and scaling are
+    # exact unless a carry into the next binade overflows.
+    y = ldexp(Float64(q),step)
+    return neg ? -y : y
+end
+
 function check_wavelength(wavelength::Real)
     standard_subnormals()
     wavelength isa Bool && throw(ArgumentError("a Boolean flag is not a wavelength"))
-    wave = Float64(wavelength)
+    wave = input_float(wavelength)
     isfinite(wave) && wave > 0 ||
         throw(ArgumentError("the wavelength must be positive and finite, got $wavelength"))
     return wave
@@ -81,7 +117,7 @@ function to_point(i, p)
     length(p) == 3 || throw(ArgumentError("point $i has $(length(p)) coordinates instead of 3"))
     a, b, c = p
     all(x -> x isa Real, (a,b,c)) || throw(ArgumentError("point $i has a coordinate that is no real number"))
-    return Vec3(a, b, c)
+    return Vec3(input_float(a), input_float(b), input_float(c))
 end
 
 function to_triangles(triangles::AbstractMatrix)

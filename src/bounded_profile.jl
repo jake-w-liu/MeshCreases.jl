@@ -1,6 +1,7 @@
 module RadialCertificates
 
 using LinearAlgebra
+using ..MeshCreases: input_float
 
 const Rat = Rational{BigInt}
 const S = big(10)^36
@@ -278,7 +279,7 @@ end
 # independently certified example counts, even at a rank deficiency.
 function centered_witness(t,y,err,scale,m,x,r)
     best,grid=propose(x,r,m)
-    limit=Float64(err)
+    limit=input_float(err)
     for (loss,f,c) in (best,grid...)
         loss<=sqrt(length(t))*limit+1.e-11 || continue
         w=certify(t,y,err,scale,m,f,c)
@@ -478,8 +479,8 @@ function analyze(heights,radius,allowance,mode,limit)
     scale=maximum(y)
     y=y./scale
     err=e/scale
-    x=Float64.(t)
-    r=Float64.(y)
+    x=input_float.(t)
+    r=input_float.(y)
     # A positive constant fits whenever the radius intervals overlap.
     # Otherwise err<1/2 in normalized units, as used in the overflow bound.
     if 1-minimum(y)<=2err

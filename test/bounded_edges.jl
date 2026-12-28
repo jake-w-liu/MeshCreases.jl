@@ -167,3 +167,29 @@ end
         @test z.lower[1]==w.lower[h] && z.upper[1]==w.upper[h]
     end
 end
+
+@testset "Bounds supplied as exact dyadics" begin
+    X = [(0.,0.,0.),(1.,0.,0.),(1.,1.,0.),(0.,1.,0.)]
+    F = [(1,2,3),(3,4,1)]
+    a = MeshAnalysis(X,F)
+    rim = [e=>:crease for e in a.panels.edges if e!=(1,3)]
+    r,err,m = nextfloat(8.),nextfloat(2.0^-12),nextfloat(.75)
+    baseline = bounded_edges(a;radius=r,position_error=err,minimum_jump=m)
+    expected = BitVector(e!=(1,3) for e in a.panels.edges)
+    Q = Rational{BigInt}
+    for mode in (RoundNearest,RoundUp,RoundDown)
+        setprecision(BigFloat,16) do
+            setrounding(BigFloat,mode) do
+                limits = (; radius=Q.([r,r]),position_error=Q(err),minimum_jump=Q(m))
+                @test isequal(bounded_edges(X,F;limits...),baseline)
+                @test confirmed_mask(a,rim;limits...) == expected
+                @test Set(confirmed_segments(a,rim;limits...).edges) == Set(a.panels.edges[expected])
+                @test_throws ArgumentError bounded_edges(a;radius=Q(r) + big(1)//(big(1)<<80))
+                @test_throws ArgumentError bounded_edges(a;radius=big(1)//big(3))
+                for v in (nextfloat(0.),prevfloat(floatmin(Float64)),floatmax(Float64))
+                    @test isequal(bounded_edges(a;radius=Q(v)),bounded_edges(a;radius=v))
+                end
+            end
+        end
+    end
+end

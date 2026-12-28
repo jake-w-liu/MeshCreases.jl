@@ -92,3 +92,38 @@ end
     @test facet_edges(points,triangles).edges == facet_edges(X,T).edges
     @test (coord[],vertex[]) == (9,3)
 end
+
+@testset "Rational inputs retain distinct sites" begin
+    q = Rational{BigInt}(nextfloat(8.0))
+    X = [(8//big(1),0,0),(q,0,0),(8//big(1),1,0)]
+    F = [(1,2,3)]
+    h = big(1)//(big(1)<<53)
+    tiny = big(1)//(big(1)<<1100)
+    gap = big(1)//(big(1)<<1074)
+    for bits in (16,256), mode in (RoundNearest,RoundUp,RoundDown)
+        setprecision(BigFloat,bits) do
+            setrounding(BigFloat,mode) do
+                p = facet_edges(X,F)
+                @test length(unique(p.vertex)) == 3
+                @test length(p.edges) == 3
+                @test MC.check_wavelength(q) == nextfloat(8.)
+                @test MC.to_point(1,(1+h-tiny,1+h,1+h+tiny)) ==
+                      SVector(1.,1.,nextfloat(1.))
+                @test MC.input_float(1+3h) == nextfloat(1.,2)
+                # Rounding these integers separately loses a unit.
+                @test MC.input_float((Int64(2)^53+3)//(Int64(2)^53+2)) == 1.
+                @test MC.input_float(5//11) == 5/11
+                @test MC.input_float(UInt(1)//UInt(3)) == 1/3
+                @test MC.input_float(typemin(Int)//3) == typemin(Int)/3
+                @test MC.input_float(gap/2+tiny) == nextfloat(0.)
+                @test MC.input_float(gap/2-tiny) == 0.
+                @test isequal(MC.input_float(-gap/2),-0.)
+                @test MC.input_float(3gap/2) == 2*nextfloat(0.)
+                @test MC.input_float(Rational{BigInt}(floatmax(Float64))) == floatmax(Float64)
+                @test_throws ArgumentError MC.check_wavelength(gap/2)
+                @test_throws ArgumentError MC.check_wavelength(1//0)
+                @test_throws ArgumentError MC.check_wavelength((big(1)<<1024)//1)
+            end
+        end
+    end
+end

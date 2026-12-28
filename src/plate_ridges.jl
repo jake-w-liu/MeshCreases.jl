@@ -20,7 +20,7 @@ end
 
 # Multiple disjoint or doubling-back contacts cannot support one line.
 function plate_line(E, sides, n, m, tol)
-    length(sides) >= 2 || return nothing
+    isempty(sides) && return nothing
     X = E.mesh.points
     axis = cross(n,m)
     angle = atan(norm(axis),dot(n,m))
@@ -64,8 +64,9 @@ function unsupported_tip!(unsupported,E,planes,normals,apex,runs,tol)
     end
     all(v -> length(v)==2,values(faces)) || return
 
-    # Sum the oriented area vectors of the triangular sides. On a
-    # planar ring this gives its area vector with the opposite sign.
+    # Cut the fan perpendicular to its oriented area vector. If the
+    # outer corners are coplanar this recovers the base normal. They
+    # need not be coplanar: stop at the first corner in this direction.
     axis = zero(Vec3)
     span = 0.
     for (p,(a,b)) in faces
@@ -78,22 +79,23 @@ function unsupported_tip!(unsupported,E,planes,normals,apex,runs,tol)
     end
     norm(axis)>4tol*span || return
     direction = normalize(axis)
-    level = sum(i -> dot(direction,X[i]-A),rays)/length(rays)
-    height = abs(level)
-    height>4tol || return
-    inward = level>0 ? direction : -direction
-    depth(i) = dot(inward,X[i]-A)
-    all(i -> abs(depth(i)-height)<=tol,rays) || return
-
-    start = height
+    # The face normals point out of a closed shell. All rays must
+    # advance inward. Do not infer a section past a reversal.
+    depth(i) = dot(direction, A-X[i])
+    start = minimum(depth,rays)
+    start > 4tol || return
     for (p,(a,b)) in faces
         u,v = X[a]-A,X[b]-A
         normal = normalize(cross(u,v))
         left,right = normalize(cross(normal,u)),normalize(cross(v,normal))
+        base = normalize(cross(normal,v-u))
         for i in planes.vertices[p]
             z = X[i]-A
             s = depth(i)
-            -tol<=s<=height+tol && abs(dot(z,normal))<=tol || return
+            # Check the triangle in its own plane, independently of
+            # the angle between its far side and the cutting plane.
+            s >= -tol && abs(dot(z,normal)) <= tol || return
+            dot(z-u,base) >= -tol || return
             distance = min(dot(z,left),dot(z,right))
             distance >= -tol || return
             distance>tol && (start=min(start,s))
@@ -153,7 +155,9 @@ function plate_ridges!(exterior,unsupported,E,planes,fit,other,unresolved)
     end
     Fan = Vector{Tuple{Int,Int,Int,Vector{Int}}}
     fans = Dict{Int,Fan}()
+    repeated = true
     for ((p,q),run) in sides
+        repeated &= length(run) >= 2
         ends = plate_line(E,run,normals[p],normals[q],tol)
         isnothing(ends) && return
         a,b = ends
@@ -174,6 +178,9 @@ function plate_ridges!(exterior,unsupported,E,planes,fit,other,unresolved)
     for (a,runs) in fans
         unsupported_tip!(unsupported,E,planes,normals,a,runs,tol)
     end
+    # A single unbroken side on the far rim can still bound the
+    # tip fan. Require repeated line samples for the ray vote only.
+    repeated || return
     for e in eachindex(exterior)
         eligible(e) || continue
         if E.flat[e]

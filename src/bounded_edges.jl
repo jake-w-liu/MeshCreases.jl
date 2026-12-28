@@ -138,8 +138,8 @@ end
 function exact_limit(x, name)
     x isa Real && !(x isa Bool) ||
         throw(ArgumentError("$name must be a real number"))
-    y = Float64(x)
-    isfinite(y) && y == x ||
+    y = input_float(x)
+    isfinite(y) && (x isa Rational ? Rational{BigInt}(y) == x : y == x) ||
         throw(ArgumentError("$name must be finite and exactly representable in Float64"))
     return y
 end

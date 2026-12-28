@@ -31,14 +31,8 @@ end
 
 function chord_coordinate(value,i)
     if value isa Rational
-        # Converting a Rational{BigInt} through BigFloat can round to
-        # the ambient precision first. A finite binary coordinate in
-        # lowest terms has a power-of-two denominator at most 2^1074.
-        d = denominator(value)
-        if ispow2(d) && trailing_zeros(d) <= 1074
-            c = ldexp(Float64(numerator(value)),-trailing_zeros(d))
-            isfinite(c) && Rational{BigInt}(c) == value && return c
-        end
+        c = input_float(value)
+        isfinite(c) && Rational{BigInt}(c) == value && return c
     elseif value isa Union{Float16,Float32,Float64,BigFloat,Integer}
         c = Float64(value)
         isfinite(c) && value == c && return c

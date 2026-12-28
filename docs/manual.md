@@ -27,6 +27,13 @@ s = select_edges(points, triangles, wavelength)
 The triangles need not share their points, and they need not have the same orientation. If something is wrong with the input, an error
 says what it is.
 
+For rational coordinates and wavelengths the package rounds the
+exact fraction to the nearest `Float64`, resolving a tie toward the
+even significand. The working precision of `BigFloat` does not
+affect that conversion. Inputs that require an exact representation,
+including the bounds for `bounded_edges`, still reject a fraction
+that would change under rounding.
+
 A point that no triangle references keeps its number in the vertex map. Its
 coordinates must be finite. The method excludes it from the geometry and from
 the estimates of coordinate precision.
@@ -720,16 +727,29 @@ ridge or drop one inside a face. These choices apply to undecided
 sides and assume the body continues to follow the planes. A tip
 rounded between the sampled lines can give the same observations.
 
-For a fan of triangular faces meeting at one tip, the selector checks
-whether the far ends of the ridges lie in a common plane. It measures
-distance from the tip in the direction normal to that plane. The
-first sample away from both ridges of any face limits the region
-with no transverse observations. If both ends of a ridge segment
-lie strictly inside that region after allowing for roundoff, the
-selector leaves the physical label undecided. The estimated ray
-can still follow the sharp panel model. This test includes fans
-whose only interior sample on each face is the face center. It
-does not rule out ambiguity beyond that first transverse sample.
+**Samples near a tip.** A single edge on the far rim can bound a
+triangular face of a fan. The selector can use that face to check
+for uncertainty even if it lacks enough samples for a ray vote.
+It cuts across the ridges of a fan with planes perpendicular to
+the sum of the oriented face area vectors. If the far corners
+share a plane, the cuts are parallel to it. Otherwise, each ridge
+can end at a different depth. The selector checks that every ridge
+advances inward and stops at the first far corner or the first
+sample off the ridges, whichever comes first.
+
+In this region, a smooth section can pass through the same points
+on the ridges. For example, take an origin inside a transverse
+polygon. Interpolate the radii of consecutive corners in angle with
+zero first and second derivatives at each corner. Scale this smooth
+section with distance from the tip. Blend back to straight chords
+before the first transverse observation. This construction can lose
+convexity. The tip itself can still be singular.
+
+When both endpoints of a ridge segment lie strictly before this
+cutoff after allowing for roundoff, the physical label stays
+undecided. The estimated ray can still follow the sharp panel
+model. This test uses one direction for each fan. Other directions
+and other smooth models can give additional ambiguities.
 
 **Extruded walls with interior vertices.** A cell may contain a
 sample of the curved wall joined to its four corners. A chain of
