@@ -1,7 +1,7 @@
 # A surface swept along a line or around an axis has a one-dimensional
 # quotient. Find it from mesh edges, without assuming that there are end
 # caps, that the profile is convex, or that it is a function of z.
-function profile_chain(m, Y, ids, axis, center, tol, radial)
+function profile_chain(m, Y, ids, axis, center, tol, radial; minimum_sites=6)
     parent = collect(eachindex(Y))
     for (i,j) in m.edges
         norm(Y[i]-Y[j]) <= 2tol && unite!(parent,i,j)
@@ -18,7 +18,7 @@ function profile_chain(m, Y, ids, axis, center, tol, radial)
         push!(fibers[label[j]],i)
     end
     nf = length(fibers)
-    nf >= 6 || return nothing
+    nf >= minimum_sites || return nothing
     section = [sum(i -> Y[i],f)/length(f) for f in fibers]
     all(i -> norm(Y[i]-section[label[i]]) <= 2tol, ids) || return nothing
     # Some meshing programs divide a quadrilateral into four triangles
@@ -111,7 +111,7 @@ function profile_chain(m, Y, ids, axis, center, tol, radial)
         isnothing(candidates) || push!(order,first(candidates))
         k == start && break
     end
-    length(order)==length(main)+length(between) && length(order) >= 6 || return nothing
+    length(order)==length(main)+length(between) && length(order) >= minimum_sites || return nothing
     return (; order,closed,section,label)
 end
 
@@ -217,11 +217,25 @@ function profile_angles!(turn, E, ids, axis, center, tol, radial, unit)
             angles[k] = 0.0
         end
     end
-    if !radial && !closed && !arc
-        proposal=supported_profile(P[order],axis,E,tol)
-        if !isnothing(proposal)
+    if !radial && !closed
+        # A remote, smooth arc need not invalidate a section check on
+        # isolated close returns. Never move an established tangent,
+        # add any ray on arc evidence, or contradict a resolved turn.
+        sparse=false
+        if arc && 9<=n<=min(E.settings.view_facets,Settings().view_facets) &&
+           any(isfinite,angles)
+            steps=norm.(diff(P[order]))
+            sparse=minimum(steps)*E.settings.uneven<upper_median(steps)
+        end
+        proposal=(!arc || sparse) ? supported_profile(P[order],axis,E,tol) : nothing
+        function consistent(j)
+            t=angles[order[j]]
+            return !isfinite(t) || (iszero(t)==iszero(proposal[j]))
+        end
+        if !isnothing(proposal) && (!arc || all(consistent,eachindex(order)))
             for j in 2:(n-1)
                 isfinite(angles[order[j]]) && continue
+                arc && !iszero(proposal[j]) && continue
                 angles[order[j]]=proposal[j]
                 check_hinge[order[j]]=false
             end
@@ -257,6 +271,7 @@ function profile_angles!(turn, E, ids, axis, center, tol, radial, unit)
 end
 
 include("screw.jl")
+include("annuli.jl")
 
 function profile_turns(E,normals,unit,planes)
     m = E.mesh
@@ -270,6 +285,7 @@ function profile_turns(E,normals,unit,planes)
     X = m.points
     center = sum(i -> X[i],ids)/length(ids)
     tol = max(4E.resolution, sqrt(eps())*E.size)
+    annular_turns!(turn,E,ids,planes,tol) && return turn
     screw_turns!(turn,E,ids,planes,min(tol,8eps(Float32)*E.size)) && return turn
     if any(n -> n[2]==GAP,m.neighbors)
         joined_rims!(turn,E)

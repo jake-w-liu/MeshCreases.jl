@@ -2,10 +2,13 @@
 MeshCreases estimates which edges of a triangular surface are physical creases.
 It compares the turn across each edge with the bending of nearby facets at a given
 wavelength. Use `decisions(result)` for crease, seam, or undecided. The binary
-guess in `result.label` remains available even on undecided edges. All results,
+guess in `result.label` remains available even on undecided edges. All estimates,
 including marked edges, depend on local geometric assumptions. For exact local
 panel incidence use facet_edges. For assemblies use MeshAnalysis or analyze_edges
-and keep the physical estimates separate from the ray choices.
+and keep the physical estimates separate from the ray choices. Use
+confirmed_segments to require design labels. For exact samples on the
+boundary of one convex solid, convex_chords reports the possibilities
+for straight segments between those samples.
 """
 module MeshCreases
 
@@ -13,6 +16,7 @@ using LinearAlgebra
 using StaticArrays
 
 export select_edges, Evidence, decide, decisions, CreaseSelection, Settings
+export ConvexChords, convex_chords, confirmed_mask, confirmed_segments
 export analyze_edges, MeshAnalysis, EdgeAnalysis, ray_segments
 export facet_edges, FacetEdges, mesh_issues
 export profile_edges, ProfileEvidence, ProfileSelection
@@ -47,5 +51,7 @@ include("oscillation.jl")
 include("stations.jl")
 include("walls.jl")
 include("analysis.jl")
+include("convex_hull.jl")
+include("convex_chords.jl")
 
 end

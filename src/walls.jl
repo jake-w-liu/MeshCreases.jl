@@ -1,3 +1,6 @@
+include("dome_votes.jl")
+include("domes.jl")
+
 # Repeating evidence of a weak slope on a chain of mesh edges.
 # A large chord turn may itself come from curvature. Here we compare
 # the residual jump, after the two adjacent wall fits. Each participating
@@ -230,6 +233,7 @@ struct AnalysisGroup
     generators::BitVector
     corners::BitVector
     varying::BitVector
+    dome::Union{Nothing,OvalShell}
 end
 
 function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex)
@@ -313,14 +317,15 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex)
     generators=falses(n)
     corners=falses(n)
     varying=falses(n)
-    loft_turns!(sections,E,planes,generators,corners,varying)
+    dome = all(isnan,sections) ? domed_turns!(sections,E,planes,unit) : nothing
+    loft_turns!(sections,E,planes,generators,corners,varying; unit)
     all(isnan,sections) && fan_corners!(corners,generators,E,fit,planes)
     joint .|= (sections .== JOINED_RIM) .| (sections .== EXPOSED_RIM)
     traced = traced_ridges(E,fit,angle,alternative,joint,q,a)
     exterior = exterior_ridges(E,fit,alternative,joint,q,a,sections)
     lattice_turns!(exterior,E,fit,sections)
     unresolved = unresolved_rulings(E,planes,alternative)
-    return AnalysisGroup(profile,power,mapping,original,ray_vertex,fit,angle,alternative,joint,sections,traced,exterior,unresolved,generators,corners,varying)
+    return AnalysisGroup(profile,power,mapping,original,ray_vertex,fit,angle,alternative,joint,sections,traced,exterior,unresolved,generators,corners,varying,dome)
 end
 
 # At a rail running from cap to cap, both section tangents and a
@@ -443,14 +448,26 @@ function wall_choices(group::AnalysisGroup,wave)
             reason = abs(E.excess[e]) <= ALLOWANCE*weak ? :weak : :hidden
         end
         theta = group.sections[e]
-        if theta==UNCERTAIN_TURN
+        annular = theta in (ANNULAR_ELBOW,ANNULAR_BEVEL,ANNULAR_SPAN)
+        if !isnothing(group.dome) && isempty(group.dome.votes)
+            level = group.dome.angle
+            if theta==PARTIAL_TURN
+                candidate = true
+                evidence = level > ALLOWANCE*weak
+                reason = level>0 ? :weak : :facets
+            else
+                evidence = evidence && !candidate && E.flat[e]
+                candidate = false
+                reason = :facets
+            end
+        elseif theta==UNCERTAIN_TURN
             evidence=false
             reason=:facets
         elseif theta in (PARTIAL_TURN,SLIDING_TURN)
             candidate=theta==PARTIAL_TURN
             evidence=false
             reason=:facets
-        elseif isfinite(theta) && !a.elliptic[e] && fit !== :boundary
+        elseif !annular && isfinite(theta) && !a.elliptic[e] && fit !== :boundary
             suggested = if theta == CROSS_BAND
                 candidate && (group.alternative[e] || !(fit in (:quadric,:unresolved)))
             else
@@ -517,12 +534,31 @@ function wall_choices(group::AnalysisGroup,wave)
             candidate=true
             reason=:facets
         end
+        # The complete meridian gives a single choice around a ring.
+        # Neither a one-cell bevel nor a polygonal approximation to
+        # a cylinder establishes the actual smoothness of the wall.
+        if annular
+            proposed = theta != ANNULAR_SPAN
+            if candidate != proposed || theta == ANNULAR_BEVEL || (!proposed && !E.flat[e])
+                evidence = false
+                reason = :facets
+            end
+            candidate = proposed
+        end
+        # A fit that smooths a resolved panel bend competes with the
+        # piecewise planar surface through the very same vertices. It
+        # can guide the ray, but cannot establish a physical seam.
+        if evidence && !candidate && !E.flat[e]
+            evidence = false
+            reason = :facets
+        end
         marked[i] |= candidate
         unmarked[i] |= !candidate
         if !evidence && why[i] === :none
             why[i] = reason === :none ? :hidden : reason
         end
     end
+    isnothing(group.dome) || agree_on_ring!(marked,unmarked,group.dome.votes)
     for i in eachindex(why)
         if why[i] !== :joint
             s.ray[i] = marked[i]

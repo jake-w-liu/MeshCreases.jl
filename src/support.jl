@@ -78,17 +78,16 @@ end
 # with those heights left free, while retaining every possible hinge
 # location. Require an equally sparse or simpler fit supported to
 # coordinate precision by every other point.
-function leave_out(x,y,A,selected,step,unit,E)
+function leave_out(x,y,A,selected,step,unit,E,burst)
     sortstep=sort(step)
     pitch=sortstep[cld(length(step),2)]
     n=length(x)
-    omitted=falses(n)
+    omitted=copy(burst)
     for k in 2:n-2
-        # A short interval can split one ordinary interval in two.
-        # Compare against the restored spacing on either side. Leave
-        # room for coordinate error before testing the remaining points.
-        local_pitch=min(step[k-1]+step[k],step[k+1]+step[k],pitch)
-        E.settings.uneven*step[k] <= ALLOWANCE*local_pitch+2unit*E.settings.uneven || continue
+        # A burst can split an interval into more than two pieces.
+        # Two adjacent short spacings are poor estimates of local pitch.
+        # Test the omitted heights against all the other stations.
+        E.settings.uneven*step[k] <= ALLOWANCE*pitch+2unit*E.settings.uneven || continue
         omitted[k:k+1].=true
     end
     if length(selected)==3 && last(selected)-first(selected)==2
@@ -118,6 +117,208 @@ function leave_out(x,y,A,selected,step,unit,E)
     return h,pos
 end
 
+# Collapse a short cluster to one observation only for a competing
+# profile. Reject chains that wander more than one short interval.
+# The caller can use this fit only if every proposed change of slope
+# lands on an original, unmerged station.
+function grouped_measurements(x,y,unit,uneven)
+    step=diff(x)
+    scale=upper_median(copy(step))
+    scale>16unit || return nothing
+    length_step=hypot.(step,diff(y))
+    close=length_step .< scale/uneven
+    any(close) || return nothing
+    groups=UnitRange{Int}[]
+    i=1
+    for j in eachindex(close)
+        close[j] && continue
+        push!(groups,i:j);i=j+1
+    end
+    push!(groups,i:length(x))
+    length(groups)>=9 || return nothing
+    all(g->sum(view(length_step,first(g):last(g)-1))<scale/uneven,groups) || return nothing
+    u=[sum(view(x,g))/length(g) for g in groups]
+    v=[sum(view(y,g))/length(g) for g in groups]
+    return u,v,groups
+end
+
+# An isolated hinge has a single impulse in the differences of
+# consecutive secant slopes. A quadratic contributes its coefficient
+# times the sum of the two spacings. Remove the median coefficient and
+# retain only peaks well above both their neighbors and a robust
+# estimate of the noise. The midpoint median changes sign on reversal.
+function separated_peaks(x,y,unit)
+    n=length(x)
+    step=diff(x)
+    s=diff(y)./step
+    d=diff(s)
+    w=step[1:end-1]+step[2:end]
+    ks=sort(d./w)
+    curvature=(ks[(n-1)÷2]+ks[n÷2])/2
+    peak=abs.(d.-curvature*w)
+    # Standard error multiplier for one difference of secants.
+    r=1 ./step
+    scale=sqrt.(r[1:end-1].^2+r[2:end].^2+(r[1:end-1]+r[2:end]).^2)
+    # 1 / Phi^-1(3/4) converts the normal median absolute deviation
+    # to a standard deviation. The result is a scale estimate only.
+    noise=max(unit,1.4826upper_median(peak./scale))
+    indices=Int[]
+    for j in 2:n-3
+        if peak[j]>max(SIMILAR*noise*scale[j],2*max(peak[j-1],peak[j+1]))
+            push!(indices,j+1)
+        end
+    end
+    return indices
+end
+
+# A hinge on top of a gradual bend should fit better than a rounded
+# transition preserving both distant straight slopes. Replace max(0,t)
+# inside |t|<r by (r+t)^2/(4r), tangent at both ends. Leave order and
+# all the other hinge positions fixed, re-fit every coefficient.
+function rounded_cost(A,x,y,ids,pitch)
+    B=copy(A)
+    width=2pitch
+    for (j,i) in ids, h in eachindex(x)
+        delta=max(0.,width-abs(x[h]-x[i]))
+        B[h,j+3]+=delta^2/(4width)
+    end
+    cond(B)<1e6 || return NaN
+    z=B\y
+    return sum(abs2,B*z-y)
+end
+
+# Independent, local slope differences from lines and one-sided
+# quadratics. The factors are the extrapolation distances of the two
+# quadratic derivatives, expressed in units of their secant spans.
+function concentrated_turn(x,y,i,g)
+    3<=i<=length(x)-2 || return false
+    d(j) = (y[j+1]-y[j])/(x[j+1]-x[j]) - (y[j]-y[j-1])/(x[j]-x[j-1])
+    first=d(i)
+    q=first-d(i-1)*(x[i]-x[i-1])/(x[i]-x[i-2]) -
+              d(i+1)*(x[i+1]-x[i])/(x[i+2]-x[i])
+    return abs(first-g)<abs(g)/2 && abs(q-g)<abs(g)/2
+end
+
+# Several changes of the same sign can approximate a single rounded
+# bend. Treat the fitted slope changes as point masses of curvature
+# in the graph coordinate. The uniform density on a centered interval
+# of half-width r has variance r^2/3. Match the first two moments and
+# compare this continuously differentiable alternative on all samples.
+function spread_changes!(sharp,A,x,y,c,selected,pitch,limit)
+    for a in 1:length(selected)-1, b in a+1:length(selected)
+        j=a+3:b+3
+        weights=c[j]
+        minimum(weights)*maximum(weights)>0 || continue
+        z=x[selected[a:b]]
+        mass=sum(weights)
+        middle=dot(weights,z)/mass
+        radius=sqrt(3dot(weights,(z.-middle).^2)/mass)
+        pitch/2<radius<4pitch || continue
+        t=x.-middle
+        H=max.(0.,t)+max.(0.,radius.-abs.(t)).^2/(4radius)
+        M=hcat(A[:,1:a+2],H,A[:,b+4:end])
+        if cond(M)<1e6 && sum(abs2,M*(M\y)-y)<limit
+            sharp[a:b].=false
+        end
+    end
+end
+
+# Test two straight panels independently of the quadratic fit. A single
+# hinge leaves all observations in place and can explain noisy scans
+# better than a smooth bend without fitting several extra turns. Test
+# the best location against a line, a quadratic and a rounded hinge.
+function single_corner(x,y,unit,pitch,E,selected)
+    n=length(x)
+    A=hcat(ones(n),x)
+    r=y-A*(A\y)
+    h=abs.(x.-x[3:end-2]')/2
+    h.-=A*(A\h)
+    gain=vec((r'*h).^2 ./ sum(abs2,h;dims=1))
+    v,i=findmax(gain)
+    k=i+2
+    isfinite(v) && v>n*unit^2 || return nothing
+    sum(t->t>v*(1-TIE),gain)==1 || return nothing
+    B=hcat(A,max.(0.,x.-x[k]))
+    cond(B)<1e6 || return nothing
+    c=B\y
+    fit=B*c-y
+    loss=sum(abs2,fit)
+    noise=max(unit,sqrt(loss/(n-3)))
+    noise<E.settings.straight*pitch/2 && maximum(abs,fit)<E.settings.straight*pitch || return nothing
+    Q=hcat(A,x.^2)
+    # Allow for an additional coefficient and the search over locations.
+    min(v,sum(abs2,Q*(Q\y)-y)-loss)>3log(n)*noise^2 || return nothing
+    R=copy(B)
+    R[:,3].+=max.(0.,2pitch.-abs.(x.-x[k])).^2/(8pitch)
+    cond(R)<1e6 && sum(abs2,R*(R\y)-y)+log(n)*noise^2>=loss || return nothing
+    # Do not move an existing isolated corner to another return in
+    # its own cluster. Recompute the slopes at the retained location.
+    near=[i for i in selected if abs(x[i]-x[k])<pitch/E.settings.uneven]
+    if length(near)==1 && only(near)!=k
+        k=only(near)
+        B[:,3].=max.(0.,x.-x[k])
+        cond(B)<1e6 || return nothing
+        c=B\y
+        maximum(abs,B*c-y)<E.settings.straight*pitch || return nothing
+    end
+    return k,abs(atan(c[2]+c[3])-atan(c[2]))
+end
+
+# A corner at one end of a close pair may appear at the other end if
+# the two observations err in opposite directions. Fit two independent
+# quadratics to four other returns on either side. Only reassign an
+# existing nearby proposal if the predictions agree on a well separated
+# intersection, the cluster lies near the branches, and one measured
+# sample is distinctly closest to the intersection.
+function localize_burst!(turn,x,y,groups,unit,straight)
+    pitch=upper_median(diff(x))
+    for g in groups
+        i,j=first(g),last(g)
+        j>i && i>=5 && j<=length(x)-4 || continue
+        near=i-1:j+1
+        any(>(0.),view(turn,g)) || continue
+        center=(x[i]+x[j])/2
+        u=(x.-center)./pitch
+        function branch(idx)
+            A=hcat(ones(4),u[idx],u[idx].^2)
+            # Interpolation weights for the next point on a uniform
+            # grid have a sum of magnitudes below 16. Refuse
+            # extrapolation with appreciably more amplification.
+            cond(A)<1e6 && sum(abs,pinv(A)[1,:])<=16 || return nothing
+            c=A\y[idx]
+            maximum(abs,A*c-y[idx])<=4unit || return nothing
+            return c
+        end
+        l=branch(i-4:i-1);r=branch(j+1:j+4)
+        (isnothing(l)||isnothing(r)) && continue
+        value(c,t)=c[1]+t*(c[2]+t*c[3])
+        slope(c,t)=c[2]+2t*c[3]
+        d=l-r
+        gap=abs(u[i]-u[j])
+        # The same quadratic can explain the two adjoining panels
+        # to within rounding, even if a pair of displaced points
+        # appears to contain a large turn.
+        if all(t->abs(value(d,t))<=32unit,(-1.,0.,1.)) &&
+           all(k->abs(y[k]-value(l,u[k]))<=straight*pitch,g)
+            turn[g].=0
+            continue
+        end
+        abs(d[2])>max(4gap*abs(d[3]),32unit/max(gap,eps())) || continue
+        z=-d[1]/d[2]
+        abs(z)<gap || continue
+        z-=value(d,z)/slope(d,z)
+        abs(z)<gap && abs(value(d,z))<4unit || continue
+        all(k->abs(y[k]-value(u[k]<z ? l : r,u[k]))<=straight*pitch,g) || continue
+        h=(value(l,z)+value(r,z))/2
+        distance=[hypot((u[k]-z)*pitch,y[k]-h) for k in g]
+        order=sortperm(distance)
+        distance[order[1]]+32unit*(1+pitch/abs(slope(d,z)))<distance[order[2]] || continue
+        turn[near].=0
+        turn[g[order[1]]]=abs(atan(slope(r,z),pitch)-atan(slope(l,z),pitch))
+    end
+    return turn
+end
+
 # An open, single-valued extrusion may admit a simpler wall than the
 # one suggested by isolated facet turns. Fit a common quadratic bend
 # with a sparse set of changes of slope. No mark follows from the fit.
@@ -132,29 +333,104 @@ function profile_window(P,axis,E,tol)
     mid=(last(P)+first(P))/2
     x=[dot(z-mid,u)/width for z in P]
     y=[dot(z-mid,v)/width for z in P]
-    step=diff(x)
     unit=tol/width
+    combined=grouped_measurements(x,y,unit,E.settings.uneven)
+    if !isnothing(combined)
+        xs,ys,groups=combined
+        compact=scan_profile(xs,ys,E,unit,BitVector(length(g)>1 for g in groups))
+        if !isnothing(compact) && all(length(g)==1 || iszero(t) for (g,t) in zip(groups,compact))
+            # Prefer individual measurements for an ordinary single
+            # bend. A cluster can reverse the projected sample order.
+            if count(>(0.),compact)>1 || minimum(diff(x))<=16unit
+                turn=zeros(n)
+                for (g,t) in zip(groups,compact)
+                    turn[first(g)]=t
+                end
+                return turn
+            end
+        end
+    end
+    proposal=scan_profile(x,y,E,unit)
+    if !isnothing(proposal) && !isnothing(combined)
+        localize_burst!(proposal,x,y,combined[3],unit,E.settings.straight)
+    end
+    return proposal
+end
+
+function scan_profile(x,y,E,unit,burst=falses(length(x)))
+    n=length(x)
+    step=diff(x)
     minimum(step)>16unit || return nothing
     A=hcat(ones(n),x,x.^2)
-    selected=slope_changes(x,y,A,unit)
-    corrected=leave_out(x,y,A,something(selected,Int[]),step,unit,E)
-    isnothing(selected) && isnothing(corrected) && return nothing
-    if !isnothing(corrected)
-        y,selected=corrected
+    pitch=upper_median(copy(step))
+    allowance=E.settings.straight*pitch
+    selected=separated_peaks(x,y,unit)
+    if length(selected)<=3
+        selected=slope_changes(x,y,A,unit)
+        corrected=leave_out(x,y,A,something(selected,Int[]),step,unit,E,burst)
+        isnothing(selected) && isnothing(corrected) && return nothing
+        if !isnothing(corrected)
+            y,selected=corrected
+        end
     end
-    for k in selected
-        A=hcat(A,max.(0.0,x.-x[k]))
-    end
+    A=hcat(A,max.(0.,x.-x[selected]'))
     cond(A)<1e6 || return nothing
     c=A\y
     residual=A*c-y
-    allowance=E.settings.straight*upper_median(copy(step))
-    norm(residual)<=allowance*sqrt(n) && maximum(abs,residual)<=SIMILAR*allowance || return nothing
-    if !isempty(selected) && norm(residual)>unit*sqrt(n)
-        smooth=hcat(ones(n),x,x.^2,x.^3,x.^4,x.^5)
-        if cond(smooth)<1e6 && norm(smooth*(smooth\y)-y)<norm(residual)/SIMILAR
-            return zeros(n)
+    # For several well-separated peaks, allow one bounded search for
+    # overlooked corners only if the existing fit is poor. Keep enough
+    # rows for the largest search and two residual degrees of freedom.
+    if length(selected)>3 && n>=size(A,2)+5 && norm(residual)>sqrt(n)*allowance/2
+        extra=slope_changes(x,y,A,unit)
+        if !isnothing(extra) && !isempty(extra) &&
+            all(i->all(j->abs(i-j)>1,selected),extra)
+            selected=sort!(vcat(selected,extra))
+            A=hcat(ones(n),x,x.^2,max.(0.,x.-x[selected]'))
+            cond(A)<1e6 || return nothing
+            c=A\y
+            residual=A*c-y
         end
+    end
+    norm(residual)<=allowance*sqrt(n) && maximum(abs,residual)<=SIMILAR*allowance || return nothing
+    ss=sum(abs2,residual)
+    turn=zeros(n)
+    noisy=ss>n*unit^2
+    if noisy || minimum(step)<pitch/E.settings.uneven
+        best=single_corner(x,y,unit,pitch,E,selected)
+        if !isnothing(best)
+            turn[first(best)]=last(best)
+            return turn
+        end
+    end
+    isempty(selected) && return turn
+    sharp=trues(length(selected))
+    # A rotated smooth quadratic need not be quadratic as a graph
+    # over its own chord. Retain the smooth competitor even if a few
+    # extra hinges bring the residual just below coordinate resolution.
+    noise2=ss/(n-size(A,2))
+    smooth=hcat(ones(n),x,x.^2,x.^3,x.^4,x.^5)
+    if cond(smooth)<1e6 && sum(abs2,smooth*(smooth\y)-y)/(n-6)<max(unit^2,noise2)
+        return turn
+    end
+    if noisy
+        # A rounded hinge with half-width 2h displaces the apex by
+        # |g|h/2. Compare that signal and the fit improvement to the
+        # residual scale with a log(n) allowance for location search.
+        # Require the local secants to corroborate a marginal result.
+        penalty=log(n)*noise2
+        gradual=rounded_cost(A,x,y,enumerate(selected),pitch)+penalty<ss
+        for (j,k) in enumerate(selected)
+            g=c[j+3]
+            dx=pitch
+            j>1 && (dx=min(dx,x[k]-x[selected[j-1]]))
+            j<length(selected) && (dx=min(dx,x[selected[j+1]]-x[k]))
+            clear=abs(g)*dx>4sqrt(penalty)
+            pure=concentrated_turn(x,y,k,g)
+            local_cost=rounded_cost(A,x,y,((j,k),),pitch)
+            score=(local_cost-ss)/penalty
+            sharp[j]=clear && ((pure && score>(gradual ? 1 : -1)) || (!gradual && score>SIMILAR))
+        end
+        spread_changes!(sharp,A,x,y,c,selected,pitch,ss+4penalty)
     end
     # Consecutive, same-sign changes a and b have the exact
     # same samples as a single change a+b inside their interval,
@@ -162,12 +438,12 @@ function profile_window(P,axis,E,tol)
     # cannot locate the physical edge. Leave the local ray rule in
     # place instead of introducing two new rays.
     for j in 2:length(selected)
-        if selected[j]==selected[j-1]+1 && c[j+2]*c[j+3]>0
+        if sharp[j] && sharp[j-1] && selected[j]==selected[j-1]+1 && c[j+2]*c[j+3]>0
             return nothing
         end
     end
-    turn=zeros(n)
     for (j,k) in enumerate(selected)
+        sharp[j] || continue
         slope=c[2]+2x[k]*c[3]
         for (l,i) in enumerate(selected)
             i<k && (slope+=c[l+3])

@@ -468,13 +468,22 @@ fits can change the proposed ray without establishing the physical label.
 
 **Open extrusions.** A section that advances along a chord can have
 a gradual bend and several sharp changes of slope. In a window of 9 to
-48 stations, the method fits a quadratic bend and tests sets of up to
-three changes of slope together. A smaller `view_facets` limits the
-window. On a longer section the method processes overlapping windows
-from both ends. Estimates that disagree leave the local choice in place.
-The fit also checks whether one displaced sample or a close pair can
-explain the apparent corners. The residual penalty is a heuristic.
-Sampling noise can move a guessed corner to a neighboring station.
+48 stations, the method fits a quadratic bend and searches jointly
+for up to three changes of slope. Where more than three isolated peaks
+stand well above the estimated noise, it fits those peaks together and
+can search for up to three more if the residual remains large. A smaller
+`view_facets` limits the window. On a longer section the method processes
+overlapping windows from both ends. Estimates that disagree leave the
+local choice in place.
+
+The fit tests whether a group of closely spaced readings can explain
+apparent corners. Two quadratic fits to the surrounding samples can
+locate a corner within a pair if their intersection is well determined.
+A smooth bend can also account for several changes of slope in the
+same direction. The algorithm compares their fit with a rounded bend
+of the same total change, mean position and variance. These residual
+comparisons affect ray choices only. Noise can move a guessed corner to
+a neighboring station.
 
 Two changes of slope in the same direction at consecutive samples
 give exactly the same heights as one corner between them. At integer
@@ -870,3 +879,201 @@ recover that missing geometry. Inspect design information at critical
 edges and compare the field with and without disputed rays. Wavelength
 controls a geometric tolerance. That tolerance gives no guarantee on
 the error in a scattered field.
+
+## What exact convex samples determine
+
+Use `convex_chords(points, triangles; exact_boundary=true)` only when the
+positions are exact samples of the boundary of one convex solid with
+nonempty interior. A crease has at least two supporting planes, a seam
+has one and an interior point has none. The test concerns each **open
+straight segment** between listed endpoints. A supporting plane through
+any point of that segment also contains both endpoints. Thus the
+classification is constant along the open segment. A rounded surface,
+or even a curved physical crease, can pass through both endpoints and
+leave that segment entirely inside.
+
+Only sites used by nonzero triangle sides count. Equal positions merge.
+The direct call requires finite, losslessly representable Float64
+coordinates. For `convex_chords(a; exact_boundary=true)`, the premise
+applies to the coordinates already stored in the `MeshAnalysis` object
+`a`. Integer predicates work on those binary values. Even a small
+rounding error in the measurements can invalidate the premise. An
+interior sample contradicts it and raises an exception. A computation
+that finishes cannot establish it.
+
+Let P be the convex hull of the samples. A supporting plane of a
+compatible solid at a sample supports P there as well. Suppose first
+that P has dimension three. A facet is a whole planar face of P.
+A sample strictly inside that face fixes its plane in every compatible
+solid because P contains a planar disk around the sample. The result
+lists such sample numbers in `witnesses`, with zero for absent entries.
+A sample strictly between the ends of a hull edge keeps the entire edge
+on the boundary, even if the sample lies outside the segment queried.
+
+| Hull facets common to both endpoints | Possible dispositions |
+|---|---|
+| None | Interior only |
+| One | Seam, also interior if that plane is unfixed |
+| Two | Crease, also seam unless both are fixed, also interior if neither is fixed and the hull edge has no sample strictly between its ends |
+
+These alternatives are exact for each side individually. Different
+sides can require different solids. To see sufficiency, P itself gives
+the seam for one facet and the crease for two. In the following
+constructions take the hull with one extra point. Every original sample
+must retain at least one supporting plane.
+
+* For one unfixed facet, move a point from its relative interior just
+  beyond its plane. Every sample on this facet also lies on another
+  facet. The extra point stays strictly below all those other planes.
+  The former seam becomes interior.
+* For a hull edge with an unfixed facet, move a point from the relative
+  interior of the edge along the other facet's plane, just beyond the
+  unfixed one. A neighborhood across the edge now lies in one face.
+  The former crease becomes a seam.
+* To make a hull edge interior, move that point just beyond both
+  adjacent planes at once, along the sum of their outward **unit**
+  normals. This direction has strictly positive dot product with both.
+  Every supporting normal along the edge is a nonzero nonnegative
+  combination of these normals. The extra point therefore removes every
+  support there. If both planes are unfixed and no sample lies strictly
+  on the edge between its ends, every sample has another supporting
+  facet. As above, take a short enough step to preserve all other planes.
+
+For planar or collinear samples, add independent apexes to form a
+three-dimensional pyramid or iterated pyramid. The original hull is a
+face. Incidence among the original sites is independent of the apex
+positions. For necessity one can choose these apexes inside any
+compatible solid. For sufficiency use the constructions above with no
+sample at either added apex. Only original sites can fix a plane.
+
+Read `possible[k]` for the three flags. A single true flag determines
+`decision[k]`. Otherwise the decision is `:undecided`. These tests make
+no assumption about sampling density or wavelength and give no field
+error bound.
+
+### Several known chords on one solid
+
+Use `constraints` for facts about **straight segments**. A straight seam
+across a square face fixes its plane. On a cube, seams across two
+adjacent faces therefore force a crease along their common edge. Three
+requests for seams there would be inconsistent. The routine rejects
+contradictory facts and returns the remaining possibilities conditional
+on the entire list.
+
+```julia
+X = [(i,j,k) for i in 0:1 for j in 0:1 for k in 0:1]
+T = [(1,2,4),(1,4,3),(1,5,6),(1,6,2),(1,3,7),(1,7,5),
+     (5,7,8),(5,8,6),(3,4,8),(3,8,7),(2,6,8),(2,8,4)]
+facts = [(1,4)=>:seam, (1,6)=>:seam]
+c = convex_chords(X,T; exact_boundary=true, constraints=facts)
+c.decision[findfirst(==((1,2)),c.edges)]  # :crease
+```
+
+All subsegments of a maximal hull edge have the same disposition.
+The vector `same` identifies each such group by its first side.
+Start with the planes forced by interior facet samples. Also require
+the plane of every requested seam whose endpoints share exactly one
+facet. An interior chord excludes every shared facet plane. It is
+impossible on a hull edge with a sample anywhere strictly between its
+ends. A seam along a hull edge forbids retaining both adjacent planes.
+A crease requires a hull edge. Retaining both planes on that edge is
+optional unless other facts force them.
+
+These tests suffice. Keep only the required facet halfspaces. On each
+hull edge that needs to be on the boundary, count the retained planes
+through it. Add one if the count is zero. Bring the count to at least
+two if a crease was requested. For these additions choose distinct
+normals strictly between the two outward facet normals, so the new
+planes touch the sample hull only along this edge. At each vertex
+without a support add a plane touching only that vertex. Intersect
+all the halfspaces with a box containing the hull strictly inside.
+The resulting solid contains the hull, keeps every sample on its
+boundary and realizes all the requests. The same proof works after
+adding apexes for lower-dimensional samples.
+
+For each remaining side the routine tests the effect of requiring its
+disposition in that construction. A seam on an adjacent edge can
+exclude a plane that would otherwise be available. The returned
+alternatives apply **one side at a time**. To check compatibility of
+several alternatives, give them together in `constraints`.
+
+### From design labels to segments
+
+`confirmed_segments(a, design)` requires an explicit physical label for
+every geometric side. It checks for missing sides, conflicting labels
+on shared intervals and a lack of mesh support. With the optional
+`exact_convex_boundary=true` premise, forced crease and seam dispositions
+fill physical labels. A curved feature can join the ends of an interior
+chord. Supply its physical label in `design` even if the solver can
+prove the chord is interior. Labels supplied this way do not force the
+corresponding chords to lie on the boundary. Use `constraints` for that.
+The routine cannot check the accuracy of the drawing, the physical
+model or the convexity premise.
+
+The hull uses exact integer coordinates after removing a common scale.
+Storage and work depend on the number of hull faces, sample incidences
+and the bit lengths of the coordinates. This is a separate, opt-in
+calculation. Ordinary calls to `decide` do not build that hull.
+
+## Annular parts and varying sections
+
+A narrow change of slope may supply only one facet on each side.
+For an annular part, two concentric boundaries of a flat face identify
+a candidate rotation axis even when the samples have unequal angular
+spacing. Projecting onto height and radius must give a closed
+meridian. The method checks axial and radial runs in both directions,
+with isolated bevels or ramps. It checks the samples along the whole
+run and asks for at least one direct right-angle junction. A single
+oblique chord also fits a rounded transition. The ray choice at its
+ends remains a hypothesis.
+
+For a stack of closed sections, a quadratic path at each sampled
+vertex can approximate a change of slope to within the coordinate
+allowance. A second fit compares that law with the same quadratic
+plus a hinge. Both the complete fit and the fit omitting the putative
+hinge station must reduce the largest residual by at least a factor
+of four. The slope change is a linear functional of the input at fixed
+station heights. Multiplying the one-norm of that row of the
+pseudoinverse by the residual scale gives a sensitivity check. The
+test changes ray choices only. Near the narrow end of an ellipse, a
+single smooth section may give a large panel turn. An affine ellipse
+fit checks angular spacing on the corresponding circle and requires
+the same samples to account for every section.
+
+
+### Closed ends and elliptic sections
+
+Two end fans can identify the axis of a family of parallel sections.
+The fan centers must close the nearest rings, one at either end.
+Every intermediate ring must trace a full ellipse with a consistent
+sense and adequate angular sampling. In the common transverse plane
+write a point as `C(s) + q(s) R(s) u`, where `s` is fractional height,
+`q(s) = 2√(s(1−s))`, and `u` is a unit vector. The center C and the
+symmetric positive definite radius matrix qR are independent of the
+starting angle and the sampling pattern.
+
+The method tests quadratic variation of C and R with an optional
+change of slope and curvature at a sampled section. A fit with a change
+must improve on a smooth quartic. A change of curvature alone leaves a
+continuous tangent. Positive definite Bernstein coefficients check that
+the fitted radius stays positive between stations. For a physical crease
+estimate, each side must also fit independently after omitting the ring
+in question, with at least four other sections per side.
+
+At the proposed shoulder the transverse normal is parallel to
+`inv(R) u`. The symmetric part J of `inv(R) ΔR′` determines the normal
+component of the velocity jump due to shape. When J is definite, its
+magnitude is bounded below by `q σmin(J) σmin(R)` before allowing for
+the center motion. The estimate subtracts the norm of the center velocity
+jump and allows for the sensitivity of the fitted derivatives. It uses
+the smallest derivative of the arctangent over the estimated slope range
+to compare the turn with the wavelength criterion. This is conditional
+on the section model and accuracy of the fit.
+
+An isolated displaced ring can have exactly the same samples as a
+one-cell rib on an otherwise smooth body. When omitting that ring
+recovers the quadratic law, the ray estimate uses the smooth body and
+withholds the physical labels. For a shell outside the fitted laws,
+a one-to-one mesh can still support a length-weighted vote on each
+ring. These choices can miss a real narrow feature. Inspect undecided
+sides or use a drawing when that ambiguity matters.

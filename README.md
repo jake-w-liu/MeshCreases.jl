@@ -118,6 +118,48 @@ Commit [0969a1f](https://github.com/jake-w-liu/MeshCreases.jl/tree/0969a1f) pres
 the original experimental classifier for reproducibility. Development changes after that
 commit affect the result. Its original evaluation does not validate the current branch.
 
+## Requiring confirmed labels
+
+Use `confirmed_segments` when an estimated ray list is unsafe. Give
+every geometric side a design label. An incomplete list, conflicting
+assignments or a selected side without mesh support raises an error.
+For example, two triangles can represent a single square plate.
+
+```julia
+plate = MeshAnalysis([(0,0,0),(1,0,0),(1,1,0),(0,1,0)], [(1,2,3),(1,3,4)])
+drawing = [(1,2)=>:crease, (2,3)=>:crease, (3,4)=>:crease,
+           (4,1)=>:crease, (3,1)=>:seam]
+rim = confirmed_segments(plate, drawing)
+length(rim.edges)                      # 4
+mask = confirmed_mask(plate, drawing)  # in plate.panels.edges order
+```
+
+The returned segments retain the original coordinates and divide
+exact collinear overlaps. The ordinary `ray_segments(plate, mask)` uses
+assembly stitching, which may change the coordinates of a subdivision.
+
+For **exact samples on the boundary of one convex solid**, the
+[convex chord test](docs/manual.md#what-exact-convex-samples-determine)
+finds the possible dispositions of each straight segment. This premise
+is external information. It does not follow from successful execution.
+
+```julia
+x = [(0,0,0),(2,0,0),(0,2,0),(0,0,2),(1,0,0)]
+tri = [(1,5,3),(5,2,3),(1,4,5),(5,4,2),(2,4,3),(1,3,4)]
+test = convex_chords(x,tri; exact_boundary=true)
+i = findfirst(==((1,5)),test.edges)
+test.possible[i]        # (crease = true, seam = true, interior = false)
+test.decision[i]        # :undecided
+```
+
+The midpoint at site 5 forces the segment between sites 1 and 2 onto
+the boundary. The samples still allow either a seam or a crease.
+`confirmed_segments(a, drawing; exact_convex_boundary=true)` fills in
+only forced crease and seam labels for the exact coordinates stored
+in `a`. The drawing must settle every other side, including interior
+chords that might connect points of a curved crease.
+
+
 ## Earlier interfaces
 
 `select_edges(points, triangles, wavelength)` returns the original local

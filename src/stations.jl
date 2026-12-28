@@ -1,7 +1,7 @@
 # A triangulator may insert an extra vertex inside a side cell. The
 # two end cycles can then identify complete stations without assuming
 # that all vertices lie on their rims. Both rims may instead be open.
-function fan_stations(E,planes)
+function fan_stations(E,planes; poles=false)
     m=E.mesh
     length(m.facets)>=108 && all(h->h[2]>=0,m.neighbors) || return nothing
     X=m.points
@@ -61,7 +61,8 @@ function fan_stations(E,planes)
         k in (1,r) && all(j->labels[j]==k,ring) || return nothing
     end
     for i in hubs
-        abs(height(i)-z[labels[first(adj[i])]])<=6tol || return nothing
+        gap = abs(height(i)-z[labels[first(adj[i])]])
+        (poles ? gap>100tol : gap<=6tol) || return nothing
     end
     for i in eachindex(adj)
         (i in hubs || isempty(adj[i])) && continue

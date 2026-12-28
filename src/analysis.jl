@@ -507,7 +507,7 @@ end
 # side can already have a partner, leaving part of another selected side
 # on top of it. Partition just the selected segments, using their actual
 # representative positions. Neither a near miss nor a crossing suffices.
-function split_ray_overlaps(entries, X)
+function split_ray_overlaps(entries, X; exact=false)
     length(entries) < 2 && return entries
     sides = [(a,b,b) for (a,b) in keys(entries)]
     cuts = Dict{NTuple{2,Int},Vector{Int}}()
@@ -520,9 +520,9 @@ function split_ray_overlaps(entries, X)
     box_pairs(X,sides,0.0) do i,j
         a,b,_ = sides[i]
         c,d,_ = sides[j]
-        if a == c || b == c
+        if !exact && (a == c || b == c)
             ray_line(X[a],X[b],X[d]) && unite!(parent,i,j)
-        elseif a == d || b == d
+        elseif !exact && (a == d || b == d)
             ray_line(X[a],X[b],X[c]) && unite!(parent,i,j)
         end
         # Compare endpoints without subtracting large translations.
@@ -536,7 +536,7 @@ function split_ray_overlaps(entries, X)
         cut(a,b,c,d,k,l,r)
         cut(c,d,a,b,k,u,v)
     end
-    anchored_cuts!(cuts,X,sides,parent)
+    exact || anchored_cuts!(cuts,X,sides,parent)
     isempty(cuts) && return entries
     # Collect all cuts before combining sources. A new piece can itself
     # have been one of the original, still undivided, segments.

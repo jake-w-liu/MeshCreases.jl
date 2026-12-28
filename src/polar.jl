@@ -3,7 +3,7 @@
 # Translation and a symmetric traceless stretch supply four parameters.
 # They replace the first two harmonics, which would be redundant at a
 # circle. At least three extra samples are required at every order.
-function polar_model(points,degree,tol,passes)
+function polar_model(points,degree,tol,passes; limit=Inf)
     n=length(points)
     Y=points
     m=1+2(degree-2)
@@ -51,7 +51,7 @@ function polar_model(points,degree,tol,passes)
             for i in eachindex(Y)
                 p,q=Y[i],Y[mod1(i+1,n)]
                 step=atan(p[1]*q[2]-p[2]*q[1],dot(p,q))
-                TIE<abs(step) && degree*abs(step)<pi-TIE || return false
+                TIE<abs(step)<limit && degree*abs(step)<pi-TIE || return false
                 total*step>=0 || return false
                 total+=step
             end
@@ -69,15 +69,15 @@ end
 # An affine map can move, stretch, or rotate a cross section. Fit a
 # common shape only if these maps account for every station. Carry
 # the residual allowance back through all maps to the input units.
-function polar_sweep(E,rows,tol)
+function polar_sweep(E,rows,tol; ellipse=false)
     # The order of the cap pair is arbitrary. With an even number of
     # rings, either middle section can supply the reference shape.
     n=length(rows.rings)
     a,b=cld(n,2),fld(n,2)+1
-    return polar_reference(E,rows,tol,a) || (a!=b && polar_reference(E,rows,tol,b))
+    return polar_reference(E,rows,tol,a;ellipse) || (a!=b && polar_reference(E,rows,tol,b;ellipse))
 end
 
-function polar_reference(E,rows,tol,anchor)
+function polar_reference(E,rows,tol,anchor; ellipse=false)
     m=E.mesh
     n=length(first(rows.rings))
     n>=8 || return false
@@ -108,6 +108,10 @@ function polar_reference(E,rows,tol,anchor)
     W=Diagonal(sqrt.((n/2)./Q.values))*Q.vectors'
     Y=[Vec2(W*p) for p in points]
     limit=tol*sqrt(n/(2Q.values[end]))/bound
+    if ellipse
+        E.settings.passes >= 2 || return false
+        return polar_model(Y,2,limit,E.settings.passes; limit=E.settings.steepest_turn-TIE)
+    end
     for d in 2:min(E.settings.passes,div(n-4,2))
         polar_model(Y,d,limit,E.settings.passes) && return true
     end

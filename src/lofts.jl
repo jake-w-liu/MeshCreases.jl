@@ -646,7 +646,9 @@ const PARTIAL_TURN = -5.0
 const SLIDING_TURN = -6.0
 const UNCERTAIN_TURN = -7.0
 
-function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=nothing)
+include("measured_hinge.jl")
+
+function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=nothing; unit=0.)
     m=E.mesh
     length(m.facets)>=72 && all(p->p[2]>=0,m.neighbors) || return
     all(isnan,turn) || return
@@ -655,11 +657,19 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=no
     isnothing(rows) && return
     model=matched_loft(E,rows,tol)
     isnothing(model) && return
+    measured = model.k == 0 ? measured_hinge(E,rows,tol,unit) : nothing
+    isnothing(measured) || (model = measured)
     polar=!isnothing(generators) && polar_sweep(E,rows,tol)
     index=zeros(Int,length(m.points))
     for row in rows.rings, (j,i) in enumerate(row)
         index[i]=j
     end
+    # An affine stretch can concentrate the measured turn at the tip
+    # of an ellipse. Check spacing in the fitted circular coordinates
+    # before using a smooth alternative on a steep longitudinal edge.
+    # The same angular samples must account for every ring.
+    elliptic = polar && any(t -> abs(t) >= E.settings.steepest_turn-TIE,m.turns) &&
+               polar_sweep(E,rows,tol;ellipse=true)
     samples=length(first(rows.rings))
     tangents=model.k>0 ? Vector{Vec3}(undef,samples) : nothing
     regular=!isnothing(varying) && (!polar || model.k>0) &&
@@ -674,6 +684,7 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=no
     h=z[end]-z[1]
     k=model.k
     err=k>0 ? 16h*tol/min(z[k]-z[k-1],z[k+1]-z[k]) : 0.
+    isnothing(measured) || (err = measured.bound)
     motion=regular && k>0 ? section_motion(rows.axis,tangents,model.jump,degree,margin,err) : nothing
     frame=if !isnothing(varying) && k>0 && (!regular || motion isa BitVector)
         moving_section(E,rows,tol,k,tangents)
@@ -696,6 +707,7 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=no
         end
         if (polar || flexible) && l>0 && rows.labels[b]>0 && l!=rows.labels[b] &&
            is_inner(m,e) && (abs(m.turns[e])<E.settings.steepest_turn-TIE ||
+                             (elliptic && index[a]==index[b]) ||
                              ruled_turn(E,rows,index,a,b,tol))
             (polar ? generators : varying)[e]=true
         end
@@ -749,6 +761,7 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=no
         min(norm(a1),norm(a2))>h*norm(axis) || continue
         # A transverse change on the straight chord can disagree
         # with a tangential change on the fitted ring.
-        turn[e]=motion===:sliding ? SLIDING_TURN : atan(norm(cross(a1,a2)),dot(a1,a2))
+        turn[e]=motion===:sliding ? SLIDING_TURN :
+                !isnothing(measured) ? PARTIAL_TURN : atan(norm(cross(a1,a2)),dot(a1,a2))
     end
 end

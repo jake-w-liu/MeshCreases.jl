@@ -37,8 +37,14 @@ function Evidence(points, triangles; settings::Settings=Settings())
     return collect_evidence(check_mesh(points, triangles)..., settings; prefer_parallel=false)
 end
 
+function standard_subnormals()
+    get_zero_subnormals() && throw(ArgumentError(
+        "mesh coordinates require gradual underflow. Disable flushing of subnormals"))
+end
+
 "Points and triangles in the form that the program uses, or an error that says what is wrong."
 function check_mesh(points, triangles)
+    standard_subnormals()
     x = to_points(points)
     t = to_triangles(triangles)
     isempty(x) && throw(ArgumentError("the mesh has no points"))
