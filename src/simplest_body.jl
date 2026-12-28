@@ -166,6 +166,106 @@ function edges_around(mesh::Surface, e, rings, seen, mark)
     return edges
 end
 
+# A narrow intervening facet can lose the direction of its area
+# vector. Test the two triangles together with the same determinant
+# used for input panels. Overlap returns NaN and breaks the run.
+function fan_turn(mesh,j)
+    X = mesh.points
+    a,b = mesh.edges[j]
+    f,g = mesh.neighbors[j]
+    apex(h) = X[mesh.facets[h][next_side(next_side(side_of(mesh,h,j)))]]
+    return last(panel_hinge(X[a],X[b],apex(f),apex(g)))
+end
+
+# A straight rim may be divided at different places on either side
+# of a slit. Follow the oriented fan at the end of each gap edge.
+# Join only consecutive gap pieces on one flat sheet. The intervening
+# triangles can also touch a midpoint that falls at the subdivision.
+function gap_runs(mesh)
+    parent = collect(eachindex(mesh.edges))
+    faces = Dict{Int,Vector{Int}}()
+    fan = Int[]
+    for (e,(f,z)) in enumerate(mesh.neighbors)
+        z == GAP || continue
+        a,b = mesh.edges[e]
+        empty!(fan)
+        g,j = f,e
+        # Each inner edge enters the next facet at b. Starting on
+        # an open edge, this walk cannot enter a closed vertex fan.
+        while true
+            push!(fan,g)
+            j = mesh.facet_edges[g][next_side(side_of(mesh,g,j))]
+            if !is_inner(mesh,j)
+                mesh.neighbors[j][2] == GAP || break
+                u,v = mesh.edges[j]
+                u == b || break
+                x,y,w = mesh.points[a],mesh.points[b],mesh.points[v]
+                dot(y-x,w-y) > 0 && ray_line(x,y,w) || break
+                unite!(parent,e,j)
+                for h in fan
+                    push!(get!(Vector{Int},faces,h),e)
+                end
+                break
+            end
+            fan_turn(mesh,j) <= 128eps() || break
+            g = other_facet(mesh,j,g)
+        end
+    end
+    return parent,faces
+end
+
+function same_gap_run(runs, mesh, e, other, found)
+    parent,faces = runs
+    group = find_root(parent,other)
+    host = first(mesh.neighbors[e])
+    for f in found
+        f == host && continue
+        any(j -> find_root(parent,j) == group, get(faces,f,())) || return false
+    end
+    return true
+end
+
+# A notch ending at the midpoint leaves two independent fans.
+# They can have opposite windings. Accept a single inward direction
+# only when both gap sides meet end to end, face this same side and
+# give the same half-plane. The fans remain separate.
+function gap_tip(mesh, facing, e, other, found)
+    length(found) >= 3 && get(facing,other,0) == e || return :check
+    f,g = mesh.neighbors[e][1],mesh.neighbors[other][1]
+    g in found || return :check
+    a,b = mesh.edges[other]
+    X = mesh.points
+    for h in found, j in mesh.facet_edges[h]
+        h != f && h != g && get(facing,j,0) == e || continue
+        u,v = mesh.edges[j]
+        if a == u || a == v
+            x,y,z = b,a,a == u ? v : u
+        elseif b == u || b == v
+            x,y,z = a,b,b == u ? v : u
+        else
+            continue
+        end
+        dot(X[y]-X[x],X[z]-X[y]) > 0 && ray_line(X[x],X[y],X[z]) || continue
+        # Several faces of the opposite fan may touch the tip.
+        # Leave other contacts for the full section test.
+        all(k -> k == f || y in mesh.facets[k], found) || continue
+        uniform = norm(gap_inward(mesh,j)-gap_inward(mesh,other)) <= 128eps()
+        # A thin triangle can lose its inward direction when its
+        # altitude is formed by subtraction. On a common line, the
+        # exact panel predicate still distinguishes the half-planes.
+        if !uniform && !has_span(X[x],X[y],X[z])
+            opposite(k,t) = X[mesh.facets[k][next_side(next_side(side_of(mesh,k,t)))]]
+            uniform = panel_kind(X[x],X[y],opposite(h,j),opposite(g,other)) === :overlap
+        end
+        # Two distinct directions across from this side supply at
+        # least three walls. Independent windings can make their
+        # section look like a single bend in just one orientation.
+        uniform || return :split
+        length(found)==3 && return :uniform
+    end
+    return :check
+end
+
 """
 For every joint the turn between the walls that meet there and the turn that these walls explain by their bend: at a gap,
 and where another wall touches an edge. The turn is infinite if more than two walls meet. All other edges get `NaN`.
@@ -182,6 +282,7 @@ function turns_at_joints(walls::Walls, across, radius; paired_borders=false)
         same = dot(direction(e), direction(other)) < 0 ? 1 : -1
         bends[e] = abs(bend(e, mesh.neighbors[e][1]) + same * bend(other, mesh.neighbors[other][1]))
     end
+    runs = nothing
     facing = paired_borders ? Dict(across) : nothing
     cells = FacetCells(mesh, radius)
     found = Int[]
@@ -196,13 +297,22 @@ function turns_at_joints(walls::Walls, across, radius; paired_borders=false)
         for f in mesh.neighbors[e]
             f > 0 && !(f in found) && push!(found, f)
         end
-        # Two separately oriented open panels need not agree on the
-        # exterior of a solid. When these are exactly the two panels of
-        # a measured gap, keep the turn and bends from their inward
-        # directions. A third panel still requires the contact test.
-        if paired_borders && length(found)==2
+        # The nearest piece of the opposite rim need not be the
+        # one at this midpoint. Preserve the inward turn for the
+        # same straight rim. A third sheet still needs the contact test.
+        if paired_borders
             other = get(facing,e,0)
-            other > 0 && mesh.neighbors[other][1] in found && continue
+            if other > 0
+                length(found)==2 && mesh.neighbors[other][1] in found && continue
+                tip = gap_tip(mesh,facing,e,other,found)
+                tip === :uniform && continue
+                if tip === :split
+                    turns[e] = Inf
+                    continue
+                end
+                isnothing(runs) && (runs = gap_runs(mesh))
+                same_gap_run(runs,mesh,e,other,found) && continue
+            end
         end
         number, turn, outer = meeting_walls(mesh, e, found, radius)
         number > 0 || continue
@@ -241,16 +351,17 @@ function distance_from_edge(mesh::Surface, e, x)
     return norm(x - a - clamp(dot(x - a, b - a) / dot(b - a, b - a), 0, 1) * (b - a))
 end
 
+"Direction from the side `j` into its facet, at right angles to the side."
+function gap_inward(mesh,j)
+    t = mesh.facets[mesh.neighbors[j][1]]
+    k = side_of(mesh, mesh.neighbors[j][1], j)
+    a, b, c = mesh.points[t[k]], mesh.points[t[next_side(k)]], mesh.points[t[next_side(next_side(k))]]
+    return normalize(c - a - dot(c - a, b - a) / dot(b - a, b - a) * (b - a))
+end
+
 "Turn between the facet at the open side `e` and the facet at the open side `other` on the other side of a gap."
 function turn_across_gap(mesh::Surface, e, other; stable=false)
-    "Direction from the side `j` into its facet, at right angles to the side."
-    function inward(j)
-        t = mesh.facets[mesh.neighbors[j][1]]
-        k = side_of(mesh, mesh.neighbors[j][1], j)
-        a, b, c = mesh.points[t[k]], mesh.points[t[next_side(k)]], mesh.points[t[next_side(next_side(k))]]
-        return normalize(c - a - dot(c - a, b - a) / dot(b - a, b - a) * (b - a))
-    end
-    a,b = inward(e),inward(other)
+    a,b = gap_inward(mesh,e),gap_inward(mesh,other)
     # The cosine alone loses a shallow turn below sqrt(eps()) and
     # can give a flat wall a spurious turn of the same size.
     stable && return atan(norm(cross(a,b)),-dot(a,b))

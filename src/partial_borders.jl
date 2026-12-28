@@ -195,6 +195,34 @@ function gap_reaches(E, sections, unit, mapping)
     # a monotone path. A cycle would have two outgoing sides at its
     # minimum along the common direction.
     axes = map(s -> normalize(direction(s)),ends)
+    # Two exports of one line can disagree in direction. If all
+    # points are within r of any one line, every triangle projects
+    # into a strip of width 2r in its plane. Its minimum altitude
+    # cannot exceed 2r. A wider triangle rules out all such lines,
+    # including those parallel to neither measured rim.
+    slit = 2e-6*minimum(s -> norm(direction(s)),ends)
+    # Use the shorter run as the reference. An arbitrarily long
+    # neighbor must not hide a transverse offset of a small part.
+    function wider(a,b,v)
+        u,r = X[b]-X[a],X[v]-X[a]
+        # Lower the cross product component by component to allow
+        # for cancellation. Compare twice the area with the longest
+        # side times the allowed width.
+        err(i,j) = 16eps()*(abs(r[i]*u[j])+abs(r[j]*u[i]))
+        pad = Vec3(err(2,3),err(3,1),err(1,2))
+        area = norm(max.(abs.(cross(r,u))-pad,0.))
+        return area > (1+16eps())*slit*max(norm(u),norm(r),norm(X[v]-X[b]))
+    end
+    # Test each gap sample against the chords and both ends of
+    # each chain. This gives a linear number of necessary tests.
+    # No violation leaves the original turn estimate in force.
+    vertices = findall(!iszero,degree)
+    separated(a,b) = any(v -> v!=a && v!=b && wider(a,b,v),vertices)
+    endpoint(e) = any(v -> degree[v]==1,m.edges[e])
+    if !any(s -> separated(s...),ends) &&
+       !any(e -> endpoint(e) && separated(m.edges[e]...),lips)
+        return result
+    end
     sense = sign(dot(axes...))
     abs(sense)==1 || return result
     t = normalize(axes[1]+sense*axes[2])

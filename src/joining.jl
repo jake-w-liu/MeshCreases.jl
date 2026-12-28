@@ -264,13 +264,32 @@ function hanging_vertices(points, open_sides, radius)
     end
     # A side is divided only if one of its parts then finds a partner.
     parts(a, line, b) = (w = [a; line; b]; [minmax(w[i], w[i+1]) for i in 1:length(w)-1])
-    times = Dict{NTuple{2,Int},Int}()
-    for (side, line) in on_line, part in parts(open_sides[side][1], line, open_sides[side][2])
-        times[part] = get(times, part, 0) + 1
+    # A matching piece may itself come from a proposed division.
+    # Count original endpoints on this piece separately. Otherwise
+    # two offset runs with different subdivisions anchor each other.
+    times = Dict{NTuple{2,Int},NTuple{3,Int}}()
+    for (side, line) in on_line
+        a,b = open_sides[side]
+        for part in parts(a,line,b)
+            n,l,r = get(times, part, (0,0,0))
+            times[part] = (n+1,l+(first(part) in (a,b)),r+(last(part) in (a,b)))
+        end
     end
+    anchored(v,span) = times[span][v==first(span) ? 2 : 3] > 1
     for (side, line) in on_line
         isempty(line) && continue
-        any(part -> times[part] > 1, parts(open_sides[side][1], line, open_sides[side][2])) && (found[side] = line)
+        a,b = open_sides[side]
+        spans = parts(a,line,b)
+        any(part -> first(times[part]) > 1, spans) || continue
+        # A split entirely inside this border has neither end to
+        # anchor the other patch. The export radius can cover both
+        # lips of a real slit. Require collinearity to arithmetic
+        # precision here and leave offset rims to the gap test.
+        if !anchored(a,first(spans)) && !anchored(b,last(spans))
+            all(v -> ray_line(points[a],points[b],points[v]) ||
+                     !has_span(points[a],points[b],points[v]), line) || continue
+        end
+        found[side] = line
     end
     return found
 end

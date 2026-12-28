@@ -144,6 +144,30 @@ function uncertain_borders!(reason,incidence,Y,faces,index,tolerance)
     return
 end
 
+# A hanging-vertex split can turn two distinct input borders into one
+# interior edge. Its fitted turn is evidence for a ray, not for the
+# existence of a joint in the drawing. Preserve both source indices.
+function uncertain_splits!(reason,incidence,base,faces,index)
+    c = base.connection
+    any(s -> 0 in s,c.side) || return
+    m = base.mesh
+    function owner(f,e)
+        s = c.side[f][side_of(m,f,e)]
+        iszero(s) && return 0
+        t = faces[c.facet[f]]
+        return index(t[s],t[next_side(s)])
+    end
+    for (e,(f,g)) in enumerate(m.neighbors)
+        g>0 || continue
+        i,j = owner(f,e),owner(g,e)
+        i==j && continue
+        for k in (i,j)
+            k>0 && incidence[k]==1 && reason[k]===:none && (reason[k]=:joint)
+        end
+    end
+    return
+end
+
 # Joining coincident borders leaves several input vertices for the same
 # working point. Use the copy closest to the group center. Choosing the
 # first coordinate in sorted order changes the endpoints after a rotation.
@@ -432,6 +456,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
             # Retain the actual openings. A near match can be either a gap
             # or separate exports of the same wall border.
             uncertain_borders!(reason,incidence,Y,faces,index,max(b.resolution,2e-6*b.size))
+            uncertain_splits!(reason,incidence,b,faces,index)
         end
         if isnothing(shell) && any(contact)
             open = open_panels(b,length(faces))
@@ -704,7 +729,7 @@ function split_ray_overlaps(entries, X; exact=false)
         cut(a,b,c,d,k,l,r)
         cut(c,d,a,b,k,u,v)
     end
-    exact || anchored_cuts!(cuts,X,sides,parent)
+    rounded = !exact && anchored_cuts!(cuts,X,sides,parent)
     isempty(cuts) && return entries
     # Collect all cuts before combining sources. A new piece can itself
     # have been one of the original, still undivided, segments.
@@ -724,7 +749,9 @@ function split_ray_overlaps(entries, X; exact=false)
             append!(get!(Vector{Int},pieces,minmax(a,b)),sources)
         end
     end
-    return pieces
+    # A rounded split can put a new interval on top of another
+    # selected segment. Partition these overlaps exactly, once.
+    return rounded ? split_ray_overlaps(pieces,X; exact=true) : pieces
 end
 
 # Separate transformations of a side and its subdivisions can leave
@@ -801,10 +828,29 @@ function ray_blocks(visit, group, sides)
     end
 end
 
+# Use the same projection margin as ray_line. Each station must
+# advance on the actual sort axis. A short step also has to resolve
+# the transverse drift, even after a large coordinate translation.
+function ordered_ray(X, ids, k)
+    a,b = X[first(ids)],X[last(ids)]
+    u = b-a
+    width = abs(u[k])
+    floatmin(Float64) <= width < Inf || return false
+    tol = min(sqrt(eps())*width,8eps()*width + 8max(eps(a[k]),eps(b[k])))
+    for i in 2:length(ids)
+        d = X[ids[i]]-X[ids[i-1]]
+        step = sign(u[k])*d[k]
+        step > 4tol || return false
+        step > 4maximum(abs,d - (d[k]/u[k])*u) || return false
+    end
+    return true
+end
+
 # An approximate split needs two anchored paths. Test the entire
 # span of each block and never displace an exact division supplied
 # by a different line.
 function anchored_cuts!(cuts, X, sides, parent)
+    added = Ref(false)
     groups = Dict{Int,Vector{Int}}()
     for i in eachindex(parent)
         p = find_root(parent,i)
@@ -818,16 +864,29 @@ function anchored_cuts!(cuts, X, sides, parent)
             hi = reduce((a,b) -> max.(a,b), X[ids])
             k = argmax(hi-lo)
             sort!(ids;by=i -> X[i][k])
-            all(i -> X[ids[i-1]][k] < X[ids[i]][k], 2:length(ids)) || return
+            ordered_ray(X,ids,k) || return
             all(i -> ray_line(X[first(ids)],X[ids[i]],X[last(ids)]),2:length(ids)-1) || return
             rank = Dict(v=>i for (i,v) in enumerate(ids))
             any(i -> any(v -> !haskey(rank,v), get(cuts,sides[i][1:2],())), block) && return
+            # Shorter sides can use a different sort axis. Check all
+            # of them before committing any cut from the block.
             for i in block
                 a,b,_ = sides[i]
                 l,r = minmax(rank[a],rank[b])
                 r > l+1 || continue
-                append!(get!(Vector{Int},cuts,(a,b)),view(ids,l+1:r-1))
+                h = argmax(abs.(X[b]-X[a]))
+                h == k || ordered_ray(X,view(ids,l:r),h) || return
+            end
+            for i in block
+                a,b,_ = sides[i]
+                l,r = minmax(rank[a],rank[b])
+                r > l+1 || continue
+                interior = get!(Vector{Int},cuts,(a,b))
+                length(unique!(interior)) == r-l-1 && continue
+                added[] = true
+                append!(interior,view(ids,l+1:r-1))
             end
         end
     end
+    return added[]
 end

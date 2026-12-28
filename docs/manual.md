@@ -357,18 +357,42 @@ triangle within the position tolerance. A transverse panel that
 meets the line at just one point supplies no wall along it. For two
 gaps of equal width the method prefers the side closer to parallel,
 then the more nearly opposed pair of inward directions.
-Two open patches can have opposite choices of outward normal. If only
-the two facets bordering a gap reach its midpoint, the method measures
-the turn from the directions into the facets. It uses the contact test
-when another panel also reaches the midpoint.
+Two open patches can have opposite choices of outward normal. At
+a gap the selector measures the turn between directions into the two
+walls.
+
+On a subdivided rim the closest opposite triangle may differ from the
+one that meets the midpoint of the side. The assembly method follows
+consecutive straight gap edges through the flat triangles they share.
+It uses the turn across the slit if all the opposite triangles there
+belong to that same run. At the tip of a notch, two gap edges on
+separate panels can supply the same turn if they meet end to end,
+face the same side and point into the same half-plane. The panels
+remain separate. If the two rims at the tip supply distinct inward
+directions, the selector counts at least three walls and retains a
+ray. The physical mark remains undecided. Other contacts still call
+for the test of how many walls meet.
 
 A long straight rim may face a shorter rim across a narrow gap.
 A small turn between their panels can explain the overlap but leaves
 a free end. For two disjoint patches, each with one nearly straight
-run of gap edges, the selector checks the extent of each patch along
-both runs. If an end projects beyond the opposite patch by more
-than the coordinate and CAD allowances, it also checks for separation
-across the gap. A tail or a transverse separation greater than twice
+run of gap edges, the selector checks whether both runs could come
+from one straight joint. It allows each vertex one part per million
+of the shorter span. If the samples lie that close to a common line,
+any three fit a strip in their plane twice that wide. Even the
+shortest altitude of their triangle must fit within that width.
+
+The test uses each end chord and each terminal edge as a base with
+every other gap vertex. One violation rules out such a line for the
+working coordinates, subject to rounding. If none is found, the
+original turn test still applies. Passing this test does not prove
+that a joint exists. A gap smaller than the rounding error of the
+input coordinates can disappear before analysis.
+
+When a triangle violates the bound and an end projects beyond the
+opposite patch by more than the coordinate and CAD allowances, the
+selector also checks for separation across the gap.
+A tail or a transverse separation greater than twice
 the wavelength distance tolerance can restore a ray on an undecided
 border. This choice includes the entire side. A free tail alone
 does not establish that the two patches remain separate everywhere.
@@ -404,9 +428,18 @@ the mean of the group’s input points. Close comparisons use the exact
 stored coordinates. In an exact tie, the point whose coordinates come
 first in lexicographic order wins. Rotating a symmetric pair of copies
 can therefore change the representative. A segment uses one
-representative throughout. It splits at recognized hanging nodes. A fin
-may meet a pair of panels that already share a whole side. When selected segments overlap
-on exactly the same line in the representative input coordinates, the
+representative throughout. It splits at recognized hanging nodes.
+
+Two nearby runs can have different subdivisions. A shared endpoint
+can support a proposed split only if it belongs to both original
+sides. Without such an endpoint, a split requires collinearity to
+arithmetic precision. This keeps the two borders of a narrow slit
+from supplying each other with artificial endpoints. When splitting
+joins two original borders in an open assembly, the join alone leaves
+their marks undecided. The estimated turn can still select a ray.
+
+A fin may meet two panels that already share a whole side. When selected
+segments overlap on exactly the same line in the representative input coordinates, the
 list splits them at their endpoints. It reports each piece once and
 records all selected parent sides.
 
@@ -445,8 +478,11 @@ selected paths share their ends, the method also accepts a straight
 join within a few units of floating-point roundoff. It checks each
 set of sides that share cycles over the full span of that set. A
 single common point or one bridge between paths cannot justify a join.
-Distinct points must have distinct projections along the coordinate
-of greatest extent. A genuine bend below the tolerance can be lost.
+The points must have a resolved order on the longest coordinate
+of the group and of each subdivided side. Otherwise the method uses
+only exact overlaps for the group. If rounding puts a new interval
+on top of another ray, the method splits the exact overlap and keeps
+both sources. A genuine bend below the tolerance can be lost.
 Proximity alone cannot combine parallel rays. No new points are added
 at crossings. A collapsed triangle still flags
 its sides in the input map. The method uses surviving panels alone to
