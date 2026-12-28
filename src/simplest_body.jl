@@ -266,6 +266,32 @@ function gap_tip(mesh, facing, e, other, found)
     return :check
 end
 
+# The assembly's search radius allows for a single-precision export.
+# A free rim near the interior of another sheet sees both halves of that
+# sheet. They can look like a smooth continuation even when the triangles
+# are separate. Keep the exposed rim as a guess only. Do not change a
+# paired gap, a possible triangle contact or a nearby opposite border.
+function detached_rim(mesh, e, middle, found, radius)
+    f, other = mesh.neighbors[e]
+    other == BORDER || return false
+    X = mesh.points
+    P = map(i -> X[i], mesh.facets[f])
+    for g in found
+        g == f && continue
+        Q = map(i -> X[i], mesh.facets[g])
+        possible_contact(P,Q,128eps()) && return false
+        # The projection must be inside every exposed side. A diagonal
+        # within the sheet can pass through the midpoint.
+        n = normalize(area_vector(X,mesh.facets[g]))
+        for k in 1:3
+            is_inner(mesh,mesh.facet_edges[g][k]) && continue
+            v = Q[next_side(k)] - Q[k]
+            dot(cross(n,v), middle-Q[k]) > 3radius*norm(v) || return false
+        end
+    end
+    return true
+end
+
 """
 For every joint the turn between the walls that meet there and the turn that these walls explain by their bend: at a gap,
 and where another wall touches an edge. The turn is infinite if more than two walls meet. All other edges get `NaN`.
@@ -274,6 +300,7 @@ function turns_at_joints(walls::Walls, across, radius; paired_borders=false)
     mesh = walls.mesh
     turns = fill(NaN, length(mesh.edges))
     bends = zeros(length(mesh.edges))
+    partial = falses(length(mesh.edges))
     bend(e, f) = first_row!(walls.patch, mesh, e, f, walls.stops, walls.settings).mean
     direction(e) = mesh.points[mesh.edges[e][2]] - mesh.points[mesh.edges[e][1]]
     for (e, other) in across
@@ -316,6 +343,10 @@ function turns_at_joints(walls::Walls, across, radius; paired_borders=false)
         end
         number, turn, outer = meeting_walls(mesh, e, found, radius)
         number > 0 || continue
+        if paired_borders && number == 2 && detached_rim(mesh,e,middle,found,radius)
+            partial[e] = true
+            continue
+        end
         turns[e] = number == 2 ? turn : Inf
         number == 2 || continue
         # The outer walls can belong to other edges at the same place. A wall that goes on there is flat.
@@ -326,7 +357,6 @@ function turns_at_joints(walls::Walls, across, radius; paired_borders=false)
     end
     # Curved rims with different chord lengths can miss one another at every midpoint,
     # even while the two end caps overlap. Keep the binary guess but withhold its mark.
-    partial = falses(length(mesh.edges))
     for f in eachindex(mesh.facets)
         sides = mesh.facet_edges[f]
         any(e -> isnan(turns[e]) && walls.stops[e], sides) || continue

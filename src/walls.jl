@@ -340,6 +340,10 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source)
        !any(corners) && !any(generators) && !any(varying) && length(m.facets)>=72
         scattered_loft!(corners,E,planes,max(4E.resolution,sqrt(eps())*E.size))
     end
+    if all(sampled) && !ellipsoid && isnothing(dome) && all(isnan,sections) && !any(joint) &&
+       !any(corners) && !any(generators) && !any(varying)
+        plate_ridges!(exterior,E,planes,fit,alternative,unresolved)
+    end
     reaches = gap_reaches(E,sections,unit,mapping,source)
     return AnalysisGroup(profile,power,mapping,original,ray_vertex,fit,angle,alternative,joint,sections,traced,exterior,unresolved,generators,corners,varying,dome,ellipsoid,reaches)
 end
@@ -666,6 +670,15 @@ function wall_choices(group::AnalysisGroup,wave,points)
             candidate |= !E.flat[e] && pair
             evidence = false
             reason = :facets
+        end
+        if !evidence && !s.ruling[i] && abs(group.exterior[e])==PLATE_RIDGE
+            if !candidate && group.exterior[e]>0 && E.mesh.turns[e] > ALLOWANCE*weak
+                candidate = true
+                reason = :facets
+            elseif candidate && group.exterior[e]<0 && abs(E.mesh.turns[e])+E.roundoff[e] < weak
+                candidate = false
+                reason = :facets
+            end
         end
         marked[i] |= candidate
         unmarked[i] |= !candidate

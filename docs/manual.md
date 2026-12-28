@@ -441,6 +441,14 @@ both original sides. Otherwise the points must lie on one line
 to arithmetic precision. A fit at a join leaves the physical mark
 undecided. The estimated turn can still select a ray.
 
+**A free edge above another panel.** When a small sheet floats
+just above a larger panel, the search for joints can find faces
+beneath its edges. A nearby face can mimic a continuation of the
+sheet. If the incident triangles are separated and the midpoint
+lies well inside the other panel, the selector can keep the
+free-edge ray and leave the label undecided. This check does
+not extend to paired gaps or possible triangle contacts.
+
 **Two borders with common tips.** A narrow opening can taper to
 zero at both ends. The method follows each nearly straight border
 through vertices with two incident boundary sides. Two paths with
@@ -699,6 +707,18 @@ real corner between sampled lines can move the apparent ridge.
 The local turn, the estimated physical crease and the ray choice answer
 different questions. A ray can survive on an undecided side. The following
 fits can change the proposed ray without establishing the physical label.
+
+**A convex body with samples inside each flat face.** On a taper,
+the triangles near the tip may leave the local direction of a ridge
+uncertain. The selector can use the other samples when the whole
+shell fits a set of supporting planes. Each plane needs a sample
+surrounded by triangles of that plane, with no point outside it
+beyond the fit tolerance. Each pair of adjacent planes must meet
+along a connected line with at least two mesh sides. The selector
+checks the turns along that line. It can then retain a ray on the
+ridge or drop one inside a face. These choices apply to undecided
+sides and assume the body continues to follow the planes. A tip
+rounded between the sampled lines can give the same observations.
 
 **Extruded walls with interior vertices.** A cell may contain a
 sample of the curved wall joined to its four corners. A chain of

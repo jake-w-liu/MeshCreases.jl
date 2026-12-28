@@ -317,3 +317,38 @@ end
         end
     end
 end
+
+@testset "The same export can describe a slit or a shared side" begin
+    # Both paths sample the same straight line before rounding.
+    # Read literally, one stored path stays below the other.
+    unit = 2.0^-23
+    sample(x) = Point(Float32(x),Float32(1.5+(8x-5/11)*unit),0)
+    X = Point[(.5,2.,0.)]
+    append!(X,sample.(collect(0:8)./8))
+    append!(X,Point[(1.,2.5,0.),(0.,2.5,0.),(.5,1.,0.)])
+    append!(X,sample.(collect(1:8)./9))
+    append!(X,Point[(1.,.5,0.),(0.,.5,0.),(.5,2.5,.5),(0.,2.5,1.),(1.,2.5,1.),
+                    (.5,1.5,1.),(0.,.5,1.),(1.,.5,1.),(.5,.5,.5),(0.,1.5,.5),(1.,1.5,.5)])
+    p,q = collect(2:10), [2;14:21;10]
+    @test all(i -> X[i][2]==1.5+8unit*X[i][1],p)
+    @test all(i -> X[i][2]<1.5+8unit*X[i][1],q[2:end-1])
+    F = NTuple{3,Int}[]
+    for (center,path) in ((1,[p;11;12]),(13,[q;22;23]),(24,[12,25,26,11]),
+                          (27,[25,28,29,26]),(30,[28,23,22,29]),
+                          (31,[2,12,25,28,23]),(32,[10,11,26,29,22]))
+        for (a,b) in zip(path,circshift(path,-1))
+            push!(F,(a,b,center))
+        end
+    end
+    @test length(F)==45
+    for faces in (F,reverse(F))
+        h = facet_segments(X,faces)
+        borders = findall(==(:boundary),h.kind)
+        want = Set(minmax(i,j) for path in (p,q) for (i,j) in zip(path,path[2:end]))
+        @test length(borders)==length(want)==17
+        @test Set(h.edges[borders])==want
+        @test all(i -> length(h.sources[i])==length(h.incidence[i])==1,borders)
+        d = analyze_edges(X,faces,2.0^-28)
+        @test all(i -> d.decision[only(h.sources[i])]==:undecided,borders)
+    end
+end
