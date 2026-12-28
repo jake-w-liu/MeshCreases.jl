@@ -962,6 +962,29 @@ checks for the same polygonal corner repeated around the section.
 Identical samples can describe a panel joint or a continuous curved
 wall. The method can withhold the label even when it proposes a ray.
 
+**Through holes in a closed part.** A thin triangle on a round bore
+can turn sharply relative to its neighbor. The selector looks for two
+circular rims on separate flat portions of the part. At each rim the
+flat face must extend away from the bore. The intervening triangles
+must cover a cylinder once, without folds in angle and height.
+
+The same rims can bound a polygonal hole. To test that alternative,
+project both sets of rim vertices onto a common cross section. A wall
+sample strictly between the ends can rule out the prism spanned by
+these points if it projects beyond their convex hull. The selector
+requires such samples in directions that no semicircle contains. It
+compares their radial support with that of the nearest rim angles
+and allows for coordinate uncertainty. Samples confined to the rims
+or to straight chords do not pass this test.
+
+This fit can remove a guessed ray between two bore triangles. It
+preserves the rim choices and supplies no definite physical label.
+If the wavelength exceeds the fitted radius including the positional
+allowance, the selector can report `:wave` on an undecided wall side
+even when the fitted cylinder suggests omitting the ray.
+Other faceted walls can pass through the same samples. Use known
+edges of a manufactured part when available.
+
 **Changing cross sections.** A tube can change shape as it turns.
 If no single polar shape fits all the rings, the method fits both
 transverse coordinates by Fourier series in the registered sample

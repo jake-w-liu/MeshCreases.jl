@@ -239,6 +239,7 @@ struct AnalysisGroup
     generators::BitVector
     corners::BitVector
     varying::BitVector
+    bore_radius::Union{Nothing,Vector{Float64}}
     dome::Union{Nothing,OvalShell}
     ellipsoid::Bool
     reaches::Vector{Tuple{Int,Float64}}
@@ -348,8 +349,9 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source,pan
        !any(corners) && !any(generators) && !any(varying)
         plate_ridges!(exterior,unsupported,E,planes,fit,alternative,unresolved)
     end
+    bore_radius = any(joint) ? nothing : drilled_walls!(varying,E,planes)
     reaches = gap_reaches(E,sections,unit,mapping,source)
-    return AnalysisGroup(profile,power,mapping,original,ray_vertex,panel_vertex,ray_paths,fit,angle,alternative,joint,sections,traced,exterior,unsupported,unresolved,generators,corners,varying,dome,ellipsoid,reaches)
+    return AnalysisGroup(profile,power,mapping,original,ray_vertex,panel_vertex,ray_paths,fit,angle,alternative,joint,sections,traced,exterior,unsupported,unresolved,generators,corners,varying,bore_radius,dome,ellipsoid,reaches)
 end
 
 # At a rail running from cap to cap, both section tangents and a
@@ -438,6 +440,7 @@ function wall_choices(group::AnalysisGroup,wave,points)
     s = decide(profile,wave)
     n = length(s.edges)
     weak = 16*E.settings.tolerance*wave/(pi*E.size)
+    local_wave = working_wave(E,wave)
     why = fill(:none,n)
     marked, unmarked = falses(n),falses(n)
     # Combine independently along all parts of a subdivided edge. Any
@@ -687,6 +690,12 @@ function wall_choices(group::AnalysisGroup,wave,points)
         if e in group.unsupported && evidence
             evidence = false
             reason = :facets
+        end
+        # A resolved small radius is relevant even if a smooth
+        # alternative removed the local ray. Leave the decision alone.
+        if !evidence && !isnothing(group.bore_radius) && local_wave>group.bore_radius[e] &&
+           reason in (:facets,:weak)
+            reason = :wave
         end
         marked[i] |= candidate
         unmarked[i] |= !candidate

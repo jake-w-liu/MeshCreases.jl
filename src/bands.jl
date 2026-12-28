@@ -153,3 +153,110 @@ function joined_rims!(turn,E)
         turn[R] .= JOINED_RIM
     end
 end
+
+# A drilled wall between two flat faces may have narrow triangles
+# that turn steeply along an apparently smooth cylinder. Seek two
+# circular rims and independent samples outside the prism generated
+# by their vertices. No physical mark follows from this model.
+function drilled_wall(m,faces,boundary,plates,capface,tol)
+    band = round_band(m,faces,boundary,tol)
+    isnothing(band) && return nothing
+    a,b = band.a,band.b
+    abs(a.r-b.r)<=2tol || return nothing
+    r = (a.r+b.r)/2
+    t = normalize(b.origin-a.origin)
+    X = m.points
+    project(v) = v-dot(t,v)*t
+    rim = unique!([k for e in boundary for k in m.edges[e]])
+    # Each lid must extend outside the hole and meet exactly one rim.
+    caps = Int[]
+    for (ring,base) in zip(band.rims,(a,b))
+        cap = 0
+        for e in ring
+            u,v = m.edges[e]
+            f,g = m.neighbors[e]
+            if capface[g]
+                f = g
+            end
+            p = plates.byface[f]
+            (iszero(cap) || p==cap) || return nothing
+            cap = p
+            other = m.facets[f][next_side(next_side(side_of(m,f,e)))]
+            l = project(X[u]-base.origin)
+            d = project(X[v]-X[u])
+            c = project(X[other]-X[u])
+            # The other corner must lie on the far side of the chord.
+            radial = dot(t,cross(d,l))
+            abs(radial)>tol*norm(d) || return nothing
+            copysign(1.,radial)*dot(t,cross(d,c))>tol*norm(d) || return nothing
+        end
+        cap in caps && return nothing
+        push!(caps,cap)
+        all(i -> abs(dot(t,X[i]-base.origin))<=4tol,plates.vertices[cap]) || return nothing
+    end
+    u = normalize(project(X[first(rim)]-a.origin))
+    v = cross(t,u)
+    phi(p) = atan(dot(v,p),dot(u,p))
+    h = norm(b.origin-a.origin)
+    # Check all vertices against the common radius below. A rim point
+    # has support at most (r+2tol)max(0,cos(delta)) in direction d, where
+    # delta is its angular distance to d. Test all rim points by
+    # checking the two closest angles on the circle.
+    angles = sort!([phi(X[i]-a.origin) for i in rim])
+    good = Float64[]
+    for i in unique!([i for f in faces for i in m.facets[f]])
+        p = X[i]-a.origin
+        abs(norm(project(p))-r)<=2tol || return nothing
+        4tol < dot(t,p) < h-4tol || continue
+        x = phi(p)
+        k = searchsortedfirst(angles,x)
+        left = k==1 ? last(angles)-2pi : angles[k-1]
+        right = k>length(angles) ? first(angles)+2pi : angles[k]
+        delta = min(x-left,right-x)
+        2r*sin(delta/2)^2>8tol && push!(good,x)
+    end
+    # Require support around the cylinder, beyond any semicircle.
+    length(good)>=3 || return nothing
+    sort!(good)
+    max(first(good)+2pi-last(good),maximum(diff(good))) < pi-8tol/r || return nothing
+    return r+2tol
+end
+
+function drilled_walls!(varying,E,plates)
+    m = E.mesh
+    # Restrict this alternative to closed assemblies that can contain
+    # a through hole. Unused coordinate rows do not affect the count.
+    length(used_points(E))+length(m.facets)<=length(m.edges) || return
+    all(is_inner(m,e) for e in eachindex(m.edges)) || return
+    # Remove the two-dimensional plates, then find each strip by
+    # adjacency. The two ends must both belong to planar patches.
+    mask = [length(plates.vertices[k])>=6 for k in plates.byface]
+    count(mask)>=2 || return
+    parent = collect(eachindex(mask))
+    for (f,g) in m.neighbors
+        mask[f] || mask[g] || unite!(parent,f,g)
+    end
+    parts = Dict{Int,Vector{Int}}()
+    for f in eachindex(mask)
+        mask[f] || push!(get!(Vector{Int},parts,find_root(parent,f)),f)
+    end
+    tol = max(E.resolution,512eps(E.size))
+    radii = nothing
+    for faces in values(parts)
+        length(faces)>=12 || continue
+        boundary = Int[]
+        for f in faces, e in m.facet_edges[f]
+            mask[other_facet(m,e,f)] && push!(boundary,e)
+        end
+        length(boundary)>=12 || continue
+        limit = drilled_wall(m,faces,boundary,plates,mask,tol)
+        isnothing(limit) && continue
+        isnothing(radii) && (radii=fill(Inf,length(m.edges)))
+        for f in faces, e in m.facet_edges[f]
+            mask[other_facet(m,e,f)] && continue
+            varying[e] = true
+            radii[e] = limit
+        end
+    end
+    return radii
+end
