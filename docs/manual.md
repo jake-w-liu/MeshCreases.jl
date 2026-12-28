@@ -968,6 +968,15 @@ circular rims on separate flat portions of the part. At each rim the
 flat face must extend away from the bore. The intervening triangles
 must cover a cylinder once, without folds in angle and height.
 
+Each closed sheet is checked separately after welding. Two parts
+that meet only at a vertex have separate face counts and vertex
+counts. A loose sheet near the part cannot change those counts.
+For a thin plate, small errors in the fitted centers can make the
+line between them nearly useless as an estimate of the bore axis.
+The selector combines this direction with the two rim normals.
+It weights the center direction by the squared center separation
+and each normal by the squared radius.
+
 The same rims can bound a polygonal hole. To test that alternative,
 project both sets of rim vertices onto a common cross section. A wall
 sample strictly between the ends can rule out the prism spanned by

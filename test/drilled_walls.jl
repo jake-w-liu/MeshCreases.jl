@@ -114,4 +114,72 @@
             @test isnothing(group.bore_radius)
         end
     end
+
+    @testset "Welded corners and neighboring sheets" begin
+        # The plate has a single handle. Add a corner copy, a second
+        # closed sheet sharing one vertex, or a nearby open triangle.
+        for extra in (:copy,:weld,:touch,:sheet,:near), tilt in (false,true)
+            X,F,sides,_ = drill(6,:round,1)
+            p = X[13]
+            if extra in (:copy,:weld)
+                push!(X,p+Point(extra==:copy ? 0. : 2.0^-28,0.,0.))
+                F[1] = (1,2,length(X))
+            else
+                a = 13
+                if extra==:near
+                    p += Point(1.e-4,0.,0.)
+                    push!(X,p)
+                    a = length(X)
+                end
+                push!(X,p+Point(.8,.1,0.),p+Point(.4,.6,.1))
+                b,c = length(X)-1,length(X)
+                push!(F,(a,b,c))
+                if extra==:touch
+                    push!(X,p+Point(.25,0.,-.6))
+                    d = length(X)
+                    push!(F,(a,c,d),(a,d,b),(b,d,c))
+                end
+            end
+            if tilt
+                X = [Point(2x+2y-z,-x+2y+2z,2x-y+2z)/3 for (x,y,z) in X]
+            end
+            a = MeshAnalysis(X,F)
+            g = only(a.groups)
+            E = g.profile.base
+            @test count(MC.closed_handle_faces(E.mesh,g.joint))==60
+            @test count(isfinite,g.bore_radius)==30
+            @test E.connection.joined==Int(extra==:weld)
+            s = decide(a,1.e-4)
+            ids = [get(sides,minmax(e...),nothing)==[:bore,:bore] for e in s.edges]
+            @test count(ids)==30
+            @test !any(s.ray[ids])
+            @test all(==(:undecided),s.decision[ids])
+        end
+    end
+
+    @testset "Round, tapered and oblique holes in shallow and deep plates" begin
+        for n in (6,12), outer in (2.,12.), mode in (:round,:cone,:straight,:oblique),
+            height in (.001,.003,.75,18.,80.), tilt in (false,true)
+            X,F,sides,_ = drill(n,mode,1)
+            for (i,(x,y,z)) in pairs(X)
+                factor = hypot(x,y)>1.5 ? outer/2 : 1.
+                u,v,w = x*factor,y*factor,z*height/.75
+                mode==:oblique && (u+=.1w)
+                q = tilt ? Point(2u+2v-w,-u+2v+2w,2u-v+2w)/3 : Point(u,v,w)
+                X[i] = Point(Float32.(q))
+            end
+            a = MeshAnalysis(X,F)
+            g = only(a.groups)
+            if mode==:round
+                @test count(isfinite,g.bore_radius)==5n
+                s = decide(a,1.e-4)
+                ids = [sides[minmax(e...)]==[:bore,:bore] for e in s.edges]
+                @test count(ids)==5n
+                @test !any(s.ray[ids])
+                @test all(!=(:crease),s.decision[ids])
+            else
+                @test isnothing(g.bore_radius)
+            end
+        end
+    end
 end

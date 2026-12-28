@@ -349,7 +349,7 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source,pan
        !any(corners) && !any(generators) && !any(varying)
         plate_ridges!(exterior,unsupported,E,planes,fit,alternative,unresolved)
     end
-    bore_radius = any(joint) ? nothing : drilled_walls!(varying,E,planes)
+    bore_radius = drilled_walls!(varying,E,planes,joint)
     reaches = gap_reaches(E,sections,unit,mapping,source)
     return AnalysisGroup(profile,power,mapping,original,ray_vertex,panel_vertex,ray_paths,fit,angle,alternative,joint,sections,traced,exterior,unsupported,unresolved,generators,corners,varying,bore_radius,dome,ellipsoid,reaches)
 end

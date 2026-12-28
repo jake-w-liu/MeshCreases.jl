@@ -51,17 +51,48 @@ function band_circle(m,ring,tol)
     return (; origin,axis,r)
 end
 
-function round_band(m,faces,boundary,tol)
+function bore_axis(a,b,tol)
+    abs(a.r-b.r)<=2tol || return nothing
+    r = (a.r+b.r)/2
+    # For a shallow bore, a small error in either center divided by
+    # the plate thickness can give an inaccurate axis. The normal of
+    # a rim has a lever arm of one radius. Weight the three directions
+    # by the squared lengths used to obtain them, after orienting both
+    # normals toward the far rim. Work in dimensionless ratios.
+    axis = b.origin-a.origin
+    h = norm(axis)
+    h>32tol || return nothing
+    direction = axis/h
+    normal(v) = copysign(1.,dot(direction,v))*v
+    scale = max(h,r)
+    t = normalize((h/scale)^2*direction +
+                  (r/scale)^2*(normal(a.axis)+normal(b.axis)))
+    # Measure the possible displacement at each rim. Extrapolating
+    # either normal over a deep hole magnifies angular roundoff.
+    norm(axis-dot(axis,t)*t)<=tol || return nothing
+    a.r*norm(cross(a.axis,t))<=tol || return nothing
+    b.r*norm(cross(b.axis,t))<=tol || return nothing
+    return t
+end
+
+function round_band(m,faces,boundary,tol; bore=false)
     rims = band_rims(m,boundary)
     isnothing(rims) && return nothing
     a,b = map(r -> band_circle(m,r,tol),rims)
     (isnothing(a) || isnothing(b)) && return nothing
-    h = dot(b.origin-a.origin,a.axis)
-    abs(h)>32tol || return nothing
-    norm(b.origin-a.origin-h*a.axis)<=tol || return nothing
-    a.r*norm(cross(a.axis,b.axis))<=tol || return nothing
-    t = copysign(1.,h)*a.axis
-    H = abs(h)
+    if bore
+        t = bore_axis(a,b,tol)
+        isnothing(t) && return nothing
+        H = dot(t,b.origin-a.origin)
+        H>32tol || return nothing
+    else
+        h = dot(b.origin-a.origin,a.axis)
+        abs(h)>32tol || return nothing
+        norm(b.origin-a.origin-h*a.axis)<=tol || return nothing
+        a.r*norm(cross(a.axis,b.axis))<=tol || return nothing
+        t = copysign(1.,h)*a.axis
+        H = abs(h)
+    end
     X = m.points
     # In the angle-height plane every triangle must have the same
     # orientation, with no fold through the axis, and the area must be
@@ -85,7 +116,7 @@ function round_band(m,faces,boundary,tol)
         area += part/2
     end
     abs(abs(area)-2pi*H)<=max(32tol,64length(faces)*eps(H)) || return nothing
-    return (; a,b,rims)
+    return (; a,b,rims,t)
 end
 
 function joined_rims!(turn,E)
@@ -159,12 +190,11 @@ end
 # circular rims and independent samples outside the prism generated
 # by their vertices. No physical mark follows from this model.
 function drilled_wall(m,faces,boundary,plates,capface,tol)
-    band = round_band(m,faces,boundary,tol)
+    band = round_band(m,faces,boundary,tol; bore=true)
     isnothing(band) && return nothing
     a,b = band.a,band.b
-    abs(a.r-b.r)<=2tol || return nothing
     r = (a.r+b.r)/2
-    t = normalize(b.origin-a.origin)
+    t = band.t
     X = m.points
     project(v) = v-dot(t,v)*t
     rim = unique!([k for e in boundary for k in m.edges[e]])
@@ -197,7 +227,7 @@ function drilled_wall(m,faces,boundary,plates,capface,tol)
     u = normalize(project(X[first(rim)]-a.origin))
     v = cross(t,u)
     phi(p) = atan(dot(v,p),dot(u,p))
-    h = norm(b.origin-a.origin)
+    h = dot(t,b.origin-a.origin)
     # Check all vertices against the common radius below. A rim point
     # has support at most (r+2tol)max(0,cos(delta)) in direction d, where
     # delta is its angular distance to d. Test all rim points by
@@ -222,23 +252,70 @@ function drilled_wall(m,faces,boundary,plates,capface,tol)
     return r+2tol
 end
 
-function drilled_walls!(varying,E,plates)
+# Work on each edge-connected sheet separately. A point shared
+# with another sheet cannot change the topology of a through hole.
+# Count vertices actually used by the assembled facets after welding.
+function closed_handle_faces(m,joint)
+    seen = falses(length(m.facets))
+    eligible = falses(length(m.facets))
+    visited = zeros(Int,length(m.points))
+    faces = Int[]
+    for seed in eachindex(seen)
+        seen[seed] && continue
+        seen[seed] = true
+        empty!(faces)
+        push!(faces,seed)
+        closed = true
+        vertices = 0
+        head = 1
+        while head<=length(faces)
+            f = faces[head]
+            head += 1
+            for v in m.facets[f]
+                if visited[v]!=seed
+                    visited[v] = seed
+                    vertices += 1
+                end
+            end
+            for e in m.facet_edges[f]
+                g = other_facet(m,e,f)
+                if g<=0
+                    closed = false
+                    continue
+                end
+                !isnothing(joint) && joint[e] && (closed=false)
+                if !seen[g]
+                    seen[g] = true
+                    push!(faces,g)
+                end
+            end
+        end
+        # On a closed triangular sheet 2E = 3F. A through hole needs
+        # V - E + F <= 0. This condition alone does not identify it.
+        closed && vertices<=length(faces)÷2 || continue
+        for f in faces
+            eligible[f] = true
+        end
+    end
+    return eligible
+end
+
+function drilled_walls!(varying,E,plates,joint=nothing)
     m = E.mesh
-    # Restrict this alternative to closed assemblies that can contain
-    # a through hole. Unused coordinate rows do not affect the count.
-    length(used_points(E))+length(m.facets)<=length(m.edges) || return
-    all(is_inner(m,e) for e in eachindex(m.edges)) || return
+    count(v -> length(v)>=6,plates.vertices)>=2 || return
+    eligible = closed_handle_faces(m,joint)
+    any(eligible) || return
     # Remove the two-dimensional plates, then find each strip by
     # adjacency. The two ends must both belong to planar patches.
     mask = [length(plates.vertices[k])>=6 for k in plates.byface]
-    count(mask)>=2 || return
     parent = collect(eachindex(mask))
     for (f,g) in m.neighbors
+        eligible[f] || continue
         mask[f] || mask[g] || unite!(parent,f,g)
     end
     parts = Dict{Int,Vector{Int}}()
     for f in eachindex(mask)
-        mask[f] || push!(get!(Vector{Int},parts,find_root(parent,f)),f)
+        eligible[f] && !mask[f] && push!(get!(Vector{Int},parts,find_root(parent,f)),f)
     end
     tol = max(E.resolution,512eps(E.size))
     radii = nothing
