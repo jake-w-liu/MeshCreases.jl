@@ -521,6 +521,17 @@ sources on the inferred assembly. When that assembly closes the slit,
 selecting both paths still yields one set of shared intervals.
 If rounding has erased the opening, use the design coordinates.
 
+At a stitched junction all arms of a ray share endpoint numbers.
+The panel geometry used to decide physical labels keeps its own
+vertices. If moving a ray endpoint would break a resolved overlap,
+the ray follows the original subdivision through the new endpoint
+numbers. The route uses all supported sides in the group, even if
+the mask selects just the long side. The largest displacement must
+be less than a quarter of the smallest projected step and the
+intervals must still advance in order. Otherwise the method checks
+overlap at the final positions. For literal drawing coordinates use
+`confirmed_segments` or `confirmed_intervals`.
+
 A fin may meet two panels that already share a whole side. When selected
 segments overlap on exactly the same line in the representative input coordinates, the
 list splits them at their endpoints. It reports each piece once and

@@ -141,7 +141,7 @@ function align_rims!(rims,groups)
     moved = Dict{Int,Int}()
     for g in groups
         c = g.profile.base.connection
-        iszero(c.joined) && continue
+        g.ray_vertex === g.original && continue
         for (j,r) in enumerate(c.vertex)
             v,w = g.original[j],g.ray_vertex[r]
             v == w || (moved[v] = w)

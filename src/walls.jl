@@ -225,6 +225,8 @@ struct AnalysisGroup
     mapping::Vector{Tuple{Int,Int}}
     original::Vector{Int}
     ray_vertex::Vector{Int}
+    panel_vertex::Vector{Int}
+    ray_paths::Union{Nothing,Dict{Int,Vector{Int}}}
     fit::Vector{Symbol}
     angle::Vector{Float64}
     alternative::BitVector
@@ -242,7 +244,7 @@ struct AnalysisGroup
     reaches::Vector{Tuple{Int,Float64}}
 end
 
-function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source)
+function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source,panel_vertex=ray_vertex,ray_paths=nothing)
     E, q, a = profile.base, profile.quadrics, profile.axes
     m = E.mesh
     n = length(m.edges)
@@ -347,7 +349,7 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source)
         plate_ridges!(exterior,unsupported,E,planes,fit,alternative,unresolved)
     end
     reaches = gap_reaches(E,sections,unit,mapping,source)
-    return AnalysisGroup(profile,power,mapping,original,ray_vertex,fit,angle,alternative,joint,sections,traced,exterior,unsupported,unresolved,generators,corners,varying,dome,ellipsoid,reaches)
+    return AnalysisGroup(profile,power,mapping,original,ray_vertex,panel_vertex,ray_paths,fit,angle,alternative,joint,sections,traced,exterior,unsupported,unresolved,generators,corners,varying,dome,ellipsoid,reaches)
 end
 
 # At a rail running from cap to cap, both section tangents and a
@@ -665,7 +667,7 @@ function wall_choices(group::AnalysisGroup,wave,points)
             candidate=false
             reason=:facets
         end
-        pair = lone_hinge(E,e,group.ray_vertex,points)
+        pair = lone_hinge(E,e,group.panel_vertex,points)
         if !isnothing(pair)
             # Even a coplanar pair can hide a fold between curved
             # patches. Keep the choice separate from a physical mark.

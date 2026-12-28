@@ -167,3 +167,90 @@ end
         end
     end
 end
+
+@testset "One ray endpoint on every arm of a stitched junction" begin
+    F = [(1,2,3),(2,1,4),(5,6,7)]
+    for d in (2.0^-35,-2.0^-35,2.0^-6), flip in (false,true)
+        X = [(-2.,0.,0.),(2.,0.,0.),(0.,1.,0.),(0.,-1.,0.),
+             (-2.,0.,d),(2.,0.,d),(0.,0.,sign(d)+d)]
+        a = flip ? MeshAnalysis([(-x,y,-z) for (x,y,z) in X],reverse(reverse.(F))) :
+                   MeshAnalysis(X,F)
+        p = a.panels
+        design = [e=>:crease for e in p.edges]
+        original = confirmed_segments(a,design)
+        @test Set(original.edges)==Set(p.edges)
+        mask = confirmed_mask(a,design)
+        joined = ray_segments(a,mask)
+        # The two fin vertices are the copies closer to the group center.
+        base = only(findall(==((5,6)),joined.edges))
+        if abs(d)<2.0^-6
+            @test Set(p.edges[joined.sources[base]])==Set([(1,2),(5,6)])
+            @test (1,2) ∉ joined.edges
+        else
+            @test p.edges[joined.sources[base]]==[(5,6)]
+            @test (1,2) in joined.edges
+        end
+        for sides in p.sides
+            selected = falses(length(mask))
+            selected[collect(sides)] .= true
+            h = ray_segments(a,selected)
+            @test Set(Iterators.flatten(h.sources))==Set(sides)
+            @test length(h.edges)==3
+            @test all(v -> count(e -> v in e,h.edges)==2,Iterators.flatten(h.edges))
+        end
+    end
+
+    # One arm is divided at vertex 5. The fin side must connect to
+    # the same end as the nearest subdivision and both adjacent panels.
+    X = [(-6.,0.,0.),(6.,0.,0.),(0.,5.,0.),(-3.,0.,0.),(2.,0.,0.),
+         (-2.,-3.,0.),(nextfloat(-3.),0.,0.),(4.,0.,0.),(3.,0.,3.)]
+    a = MeshAnalysis(X,[(1,2,3),(5,4,6),(7,8,9)])
+    fin = falses(length(a.panels.edges))
+    fin[collect(last(a.panels.sides))] .= true
+    @test Set(ray_segments(a,fin).edges)==Set([(5,7),(5,8),(7,9),(8,9)])
+    literal = confirmed_segments(a,[e=>:crease for e in a.panels.edges])
+    @test (4,7) in literal.edges
+end
+
+@testset "Resolved overlap before a junction endpoint changes" begin
+    e=2.0^-27
+    X=[(-2.,0.,0.),(2.,0.,0.),(0.,1.,-2.),(0.,-1.,-2.),
+       (-2.,0.,e),(2.,0.,e),(0.,0.,1+e),(-1.5,0.,.25+e),(-.5,0.,.75+e),(-1.,0.,1.25+e)]
+    F=[(1,2,3),(2,1,4),(5,6,7),(8,9,10)]
+    for reflect in (false,true)
+        a=reflect ? MeshAnalysis([(-x,y,-z) for (x,y,z) in X],reverse(reverse.(F))) :
+                    MeshAnalysis(X,F)
+        p=a.panels
+        parents(h,e)=Set(p.edges[h.sources[only(findall(==(e),h.edges))]])
+        drawing=[edge=>:crease for edge in p.edges]
+        literal=confirmed_segments(a,drawing)
+        stitched=ray_segments(a,confirmed_mask(a,drawing))
+        for h in (literal,stitched)
+            @test parents(h,(8,9))==Set([(5,7),(8,9)])
+            @test parents(h,(7,9))==Set([(5,7)])
+        end
+        @test parents(literal,(5,8))==Set([(5,7)])
+        @test parents(stitched,(1,8))==Set([(5,7)])
+        @test (1,7) ∉ stitched.edges
+        # The same pieces must remain on the fin when only its
+        # three sources are active.
+        fin = ray_segments(a,[all(in(5:7),edge) for edge in p.edges])
+        @test parents(fin,(8,9))==Set([(5,7)])
+        @test parents(fin,(1,8))==Set([(5,7)])
+        @test parents(fin,(7,9))==Set([(5,7)])
+        automatic=ray_segments(a,1.)
+        @test (8,9) ∉ automatic.edges
+        @test parents(automatic,(1,8))==Set([(5,7)])
+        @test parents(automatic,(7,9))==Set([(5,7)])
+    end
+end
+
+@testset "An unresolved step cannot move a cut through the next one" begin
+    e=2.0^-27
+    for start in (0.,4.)
+        next=start==0. ? 1. : -1.
+        x=MeshCreases.Vec3[(start,0,0),(4-start,0,0),(start+next*e/8,0,0),
+                           (start+next*3,0,0),(start+next*e,e,0)]
+        @test isnothing(MeshCreases.junction_path(x,[1,3,4,2],Dict(1=>5)))
+    end
+end

@@ -522,7 +522,7 @@ slits. `rounding` is the rounding error of the coordinates, `steepest` the large
 wall at one edge. The third result holds the pairs of edges that lie on both sides of a gap.
 """
 function connect(input_points, input_facets, rounding, steepest, used=used_indices(input_points, input_facets);
-                 supplied=0.0, valid_faces=nothing, prefer_parallel=true, source=input_points, aperture=nothing, straight=0.)
+                 supplied=0.0, valid_faces=nothing, prefer_parallel=true, source=input_points, aperture=nothing, straight=0., ray_junctions=nothing)
     points = copy(input_points)
     has_area(t) = norm(area_vector(points, t)) > 2rounding * longest_side(points, t)
     keep = [(isnothing(valid_faces) || valid_faces[i]) && has_area(t) for (i,t) in enumerate(input_facets)]
@@ -621,6 +621,14 @@ function connect(input_points, input_facets, rounding, steepest, used=used_indic
         if other < 0
             for q in groups[key(side)]
                 edge_of[q] = length(edges)
+                # All these arms already share one segment. Keep its
+                # endpoint correspondence for the ray list, without
+                # orienting or averaging the incident walls together.
+                isnothing(ray_junctions) && continue
+                c,d,_ = side_corners(facets,q)
+                copy_of[a] == copy_of[c] || ((c,d) = (d,c))
+                vertex[a] == vertex[c] || push!(ray_junctions,(a,c))
+                vertex[b] == vertex[d] || push!(ray_junctions,(b,d))
             end
         end
     end

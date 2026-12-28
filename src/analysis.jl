@@ -201,6 +201,33 @@ function segment_vertices(original, source, Y, center, vertex)
     return original[best]
 end
 
+# Preserve a resolved partial contact when a junction moves an
+# endpoint off its former line. A displacement below a quarter of
+# every projected step preserves their order. Also require the new
+# path to advance by more than its transverse drift and roundoff.
+function junction_path(X,ids,moved)
+    any(i -> haskey(moved,i),ids) || return nothing
+    k = argmax(abs.(X[last(ids)]-X[first(ids)]))
+    path = [get(moved,i,i) for i in ids]
+    drift = maximum(i -> maximum(abs,X[path[i]]-X[ids[i]]),eachindex(ids))
+    step = minimum(i -> abs(X[ids[i]][k]-X[ids[i-1]][k]),2:length(ids))
+    return 4drift < step && ordered_ray(X,path,k) ? path : nothing
+end
+
+# Use all supported sides in this group, including unselected ones.
+# The route of a long edge must not change when a child is masked.
+function junction_paths(X,b,panel,ray)
+    moved = Dict(panel[i]=>ray[i] for i in eachindex(ray) if ray[i]!=panel[i])
+    ids = unique!(Int[e for (_,e) in b.parts])
+    sides = [map(v -> panel[v],b.mesh.edges[e]) for e in ids]
+    paths = Dict{Int,Vector{Int}}()
+    for (k,line) in facet_cuts(X,sides)
+        path = junction_path(X,line,moved)
+        isnothing(path) || (paths[ids[k]] = path)
+    end
+    return isempty(paths) ? nothing : paths
+end
+
 # A discarded triangle remains in the input map and can make a side
 # degenerate there. It supplies no arm of a joint. Recount just the
 # affected sides for physical choices on intersected or touching sheets.
@@ -440,7 +467,8 @@ function MeshAnalysis(points, triangles; settings=Settings())
         span = maximum(p -> norm(p-center),Y)
         supplied = max(supplied,2sqrt(3)*eps(Float32)*span)
         aperture = Dict{Tuple{Int,Int},Float64}()
-        profile = ProfileEvidence(collect_evidence(Y,faces,settings;supplied,source,aperture))
+        ray_junctions = NTuple{2,Int}[]
+        profile = ProfileEvidence(collect_evidence(Y,faces,settings;supplied,source,aperture,ray_junctions))
         b = profile.base
         shell = stitched_shell(b,Y,faces)
         # Reuse the exact incidence test. Only at a junction or a side
@@ -493,8 +521,25 @@ function MeshAnalysis(points, triangles; settings=Settings())
             push!(mapping,(i,e))
         end
         unique!(mapping)
-        ray_vertex = segment_vertices(original,source,Y,center,b.connection.vertex)
-        group = AnalysisGroup(profile,power,mapping,original,ldexp(ulp,power),ray_vertex,source)
+        panel_vertex = segment_vertices(original,source,Y,center,b.connection.vertex)
+        ray_vertex = panel_vertex
+        paths = nothing
+        if !isempty(ray_junctions)
+            # Preserve the representatives used for panel decisions.
+            # Only the ray endpoints need all arms of a junction to
+            # agree, including their incident edges and partial borders.
+            roots = copy(b.connection.vertex)
+            for (i,j) in ray_junctions
+                unite!(roots,i,j)
+            end
+            for i in eachindex(roots)
+                roots[i] = find_root(roots,i)
+            end
+            ray_vertex = segment_vertices(original,source,Y,center,roots)[roots]
+            paths = junction_paths(X,b,panel_vertex,ray_vertex)
+        end
+        group = AnalysisGroup(profile,power,mapping,original,ldexp(ulp,power),
+                              ray_vertex,source,panel_vertex,paths)
         for ((u,v),distance) in aperture
             i = index(u,v)
             reason[i] = :joint
@@ -688,9 +733,17 @@ function selected_segments(analysis, mask; automatic=false)
         end
         for (j,e) in b.parts
             haskey(chosen,j) || continue
-            a,c = b.mesh.edges[e]
-            key = minmax(group.ray_vertex[a],group.ray_vertex[c])
-            append!(get!(Vector{Int},entries,key),chosen[j])
+            path = isnothing(group.ray_paths) ? nothing : get(group.ray_paths,e,nothing)
+            if isnothing(path)
+                a,c = b.mesh.edges[e]
+                key = minmax(group.ray_vertex[a],group.ray_vertex[c])
+                append!(get!(Vector{Int},entries,key),chosen[j])
+            else
+                for k in 2:length(path)
+                    key = minmax(path[k-1],path[k])
+                    append!(get!(Vector{Int},entries,key),chosen[j])
+                end
+            end
         end
     end
     entries = split_ray_overlaps(entries,analysis.points)
