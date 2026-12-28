@@ -537,8 +537,11 @@ method compares fractions exactly in the stored coordinates, with
 both copies oriented toward the same end. Joining the two interior
 points requires the displacement on each affected triangle to be
 less than a quarter of its smallest altitude. The method also checks
-the order of the cuts. Matching fractions alone cannot establish
-that the two original walls touch.
+the order of the cuts. If either check fails, all dependent moves
+are discarded together. Two moves depend on each other if they
+share a path or move vertices of the same triangle. A separate
+junction can still use its own cuts. Matching fractions alone
+cannot establish that the two original walls touch.
 
 A transferred path requires the largest displacement to be less
 than a quarter of the smallest projected step, with all pieces

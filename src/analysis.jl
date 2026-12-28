@@ -252,7 +252,7 @@ end
 
 # Compare movement with a quarter of the smallest altitude of
 # each affected face. Use integers so the guard works at any scale.
-function safe_stations(X,m,panel,ray,next)
+function safe_stations(X,m,panel,ray,next,failed=Int[])
     for face in m.facets
         any(i -> ray[i]!=next[i],face) || continue
         a,b,c = face
@@ -261,9 +261,12 @@ function safe_stations(X,m,panel,ray,next)
         step = max(dot(p-u,p-u),dot(q-v,q-v),dot(r-w,r-w))
         longest = max(dot(p-q,p-q),dot(p-r,p-r),dot(q-r,q-r))
         area = cross(q-p,r-p)
-        16step*longest < dot(area,area) || return false
+        16step*longest < dot(area,area) && continue
+        for i in face
+            ray[i] == next[i] || push!(failed,i)
+        end
     end
-    return true
+    return isempty(failed)
 end
 
 function station_candidate(X,m,panel,ray,moved,tracks,frame)
@@ -287,8 +290,33 @@ function station_candidate(X,m,panel,ray,moved,tracks,frame)
         parent[j] = find_root(parent,j)
     end
     next = segment_vertices(original,source,Y,center,parent)[parent]
-    safe_stations(X,m,panel,ray,next) || return nothing
-    return next,affected
+    failed = Int[]
+    safe_stations(X,m,panel,ray,next,failed) || length(affected)>1 || return nothing
+    return next,affected,parent,index,failed
+end
+
+# Search boxes can contain unrelated junctions. Couple only proposals
+# that share a track or move corners of the same triangle. Thus a failed
+# spacing or altitude check rolls back every dependent move together.
+function retain_stations!(ray,next,m,tracks,parent,index,failed)
+    for lines in values(tracks)
+        a = index[first(first(lines))]
+        for line in lines, v in line
+            unite!(parent,a,index[v])
+        end
+    end
+    for face in m.facets
+        a = 0
+        for v in face
+            ray[v] == next[v] && continue
+            iszero(a) || unite!(parent,a,v)
+            a = v
+        end
+    end
+    blocked = Set(find_root(parent,i) for i in failed)
+    for i in eachindex(ray)
+        find_root(parent,i) in blocked || (ray[i] = next[i])
+    end
 end
 
 # An assembled edge may have several complete copies. Before their
@@ -311,13 +339,20 @@ function junction_paths(X,b,panel,ray,frame)
     end
     trial = station_candidate(X,m,panel,ray,moved,tracks,frame)
     if !isnothing(trial)
-        next,affected = trial
+        next,affected,parent,index,failed = trial
         proposed = Dict(panel[i]=>next[i] for i in eachindex(next) if next[i]!=panel[i])
         alt = Dict(e=>copy(lines) for (e,lines) in tracks)
         routes = assemble_paths(X,m,proposed,alt,arms,cuts)
-        if !isnothing(routes) && all(e -> haskey(routes,e),affected)
+        for e in affected
+            !isnothing(routes) && haskey(routes,e) && continue
+            push!(failed,index[first(first(tracks[e]))])
+        end
+        if isempty(failed)
             copyto!(ray,next)
             return routes
+        elseif length(affected)>1
+            retain_stations!(ray,next,m,alt,parent,index,failed)
+            moved = Dict(panel[i]=>ray[i] for i in eachindex(ray) if ray[i]!=panel[i])
         end
     end
     return assemble_paths(X,m,moved,tracks,arms,cuts)

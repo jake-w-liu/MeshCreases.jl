@@ -385,3 +385,35 @@ end
         @test isempty(MC.interior_pairs(y,[[1,3,2],[5,6,4]],moved))
     end
 end
+
+@testset "A bad transfer cannot veto a separate resolved station" begin
+    # Two disjoint junctions in the same search box. Prohibit the
+    # second transfer by a small altitude or a nearly coincident cut.
+    e = 2.0^-28
+    X = [(-4.,0.,0.),(4.,0.,0.),(0.,3.,-2.),
+         (-4.,0.,e),(4.,0.,e),(0.,-3.,-2+e),
+         (-4.,0.,2e),(4.,0.,2e),(0.,0.,2+2e),
+         (-3.,0.,e),(0.,0.,e),(-1.5,2.,-1+e),
+         (0.,0.,2e),(3.,0.,2e),(1.5,1.,1+2e)]
+    for thin in (true,false)
+        Y = vcat(X,[(x+8.5,y,z) for (x,y,z) in X])
+        if thin
+            Y[30] = (10.,e,2e)
+        else
+            Y[25] = (4.5+3e,0.,e)
+        end
+        a = MeshAnalysis(Y,[(i,i+1,i+2) for i in 1:3:length(Y)])
+        @test length(a.groups)==1
+        ids = first.(a.panels.sides)
+        bases = ids[1:5]
+        mask = [i in ids for i in eachindex(a.panels.edges)]
+        expected = Dict((1,10)=>ids[1:3], (2,14)=>ids[1:3],
+                        (10,11)=>ids[1:4], (11,14)=>ids[[1,2,3,5]])
+        for h in (ray_segments(a,mask),ray_segments(a,.001))
+            first_join = Dict(s=>p for (s,p) in zip(h.edges,h.sources) if !isdisjoint(p,bases))
+            @test first_join == expected
+        end
+        # The unsafe junction still needs both distinct tips.
+        @test issubset((26,28),Set(Iterators.flatten(ray_segments(a,mask).edges)))
+    end
+end
