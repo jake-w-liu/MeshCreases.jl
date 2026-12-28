@@ -215,7 +215,7 @@ open. If the points lie beside the line, as on a curved border, there is a gap (
 
 `open_sides` maps the number of each open side to its two vertices.
 """
-function hanging_vertices(points, open_sides, radius)
+function hanging_vertices(points, open_sides, radius, extra=nothing)
     found = Dict{Int,Vector{Int}}()
     linked = Dict{Int,Vector{Int}}()                                # open sides at each vertex, by their other end
     for (a, b) in values(open_sides)
@@ -286,8 +286,11 @@ function hanging_vertices(points, open_sides, radius)
         # lips of a real slit. Require collinearity to arithmetic
         # precision here and leave offset rims to the gap test.
         if !anchored(a,first(spans)) && !anchored(b,last(spans))
-            all(v -> ray_line(points[a],points[b],points[v]) ||
-                     !has_span(points[a],points[b],points[v]), line) || continue
+            if any(v -> has_span(points[a],points[b],points[v]) &&
+                        !ray_line(points[a],points[b],points[v]),line)
+                isnothing(extra) || (extra[side] = line)
+                continue
+            end
         end
         found[side] = line
     end
@@ -516,7 +519,7 @@ slits. `rounding` is the rounding error of the coordinates, `steepest` the large
 wall at one edge. The third result holds the pairs of edges that lie on both sides of a gap.
 """
 function connect(input_points, input_facets, rounding, steepest, used=used_indices(input_points, input_facets);
-                 supplied=0.0, valid_faces=nothing, prefer_parallel=true)
+                 supplied=0.0, valid_faces=nothing, prefer_parallel=true, source=input_points, aperture=nothing, straight=0.)
     points = copy(input_points)
     has_area(t) = norm(area_vector(points, t)) > 2rounding * longest_side(points, t)
     keep = [(isnothing(valid_faces) || valid_faces[i]) && has_area(t) for (i,t) in enumerate(input_facets)]
@@ -556,8 +559,25 @@ function connect(input_points, input_facets, rounding, steepest, used=used_indic
         for side in eachindex(mate)
             is_open(side) && times[minmax(ends_of(side)...)] == 1 && (open_sides[side] = ends_of(side))
         end
-        hanging = isempty(open_sides) ? Dict{Int,Vector{Int}}() : hanging_vertices(points, open_sides, radius)
-        if !isempty(hanging)
+        extra = Dict{Int,Vector{Int}}()
+        hanging = isempty(open_sides) ? Dict{Int,Vector{Int}}() : hanging_vertices(points, open_sides, radius, extra)
+        trial = nothing
+        intact = !isempty(open_sides) && isempty(lost) && iszero(refused) &&
+                 all(v -> copy_of[v]==v,eachindex(copy_of))
+        if intact && !isnothing(aperture)
+            rail_lips!(aperture,points,open_sides,straight)
+            for (side,(u,v)) in open_sides
+                haskey(aperture,minmax(u,v)) || continue
+                delete!(extra,side)
+                delete!(hanging,side)
+            end
+        end
+        if intact && !isempty(extra) && (isnothing(aperture) || isempty(aperture))
+            trial = closed_division(facets,from,sides,open_sides,hanging,extra,points,copy_of,radius,rounding,source)
+        end
+        if !isnothing(trial)
+            facets,from,sides,mate = trial
+        elseif !isempty(hanging)
             divide!(facets, from, sides, hanging, points, copy_of, rounding)
             mate = pair_by_number(facets)
         end

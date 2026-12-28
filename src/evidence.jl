@@ -62,7 +62,7 @@ function look_at_both_sides!(walls::Walls, edges)
     end
 end
 
-function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, settings::Settings; supplied=0.0, prefer_parallel=true)
+function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, settings::Settings; supplied=0.0, prefer_parallel=true, source=points, aperture=nothing)
     # A zero-area face cannot set the working scale of the other faces.
     # Keep its original index for the side map and hole checks in connect.
     # The largest coordinate is at least half the span of every face.
@@ -96,7 +96,7 @@ function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, set
         power = 0
     end
     mesh, connection, across = connect(points, triangles, 4sqrt(3) * eps(largest_coordinate(coordinates)),
-                                       ALLOWANCE * settings.steepest_turn, used; supplied, valid_faces, prefer_parallel)
+                                       ALLOWANCE * settings.steepest_turn, used; supplied, valid_faces, prefer_parallel, source, aperture, straight=settings.straight)
     n = length(mesh.edges)
     inner = [e for e in 1:n if is_inner(mesh, e)]
     sensitivities = [is_inner(mesh, e) ? sensitivity(mesh, e) : 0.0 for e in 1:n]

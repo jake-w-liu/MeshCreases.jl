@@ -439,7 +439,8 @@ function MeshAnalysis(points, triangles; settings=Settings())
         center = sum(Y)/length(Y)
         span = maximum(p -> norm(p-center),Y)
         supplied = max(supplied,2sqrt(3)*eps(Float32)*span)
-        profile = ProfileEvidence(collect_evidence(Y,faces,settings;supplied))
+        aperture = Dict{Tuple{Int,Int},Float64}()
+        profile = ProfileEvidence(collect_evidence(Y,faces,settings;supplied,source,aperture))
         b = profile.base
         shell = stitched_shell(b,Y,faces)
         # Reuse the exact incidence test. Only at a junction or a side
@@ -493,7 +494,13 @@ function MeshAnalysis(points, triangles; settings=Settings())
         end
         unique!(mapping)
         ray_vertex = segment_vertices(original,source,Y,center,b.connection.vertex)
-        push!(groups, AnalysisGroup(profile,power,mapping,original,ldexp(ulp,power),ray_vertex))
+        group = AnalysisGroup(profile,power,mapping,original,ldexp(ulp,power),ray_vertex,source)
+        for ((u,v),distance) in aperture
+            i = index(u,v)
+            reason[i] = :joint
+            push!(group.reaches,(i,distance))
+        end
+        push!(groups,group)
     end
     support = supporting_kinds(X,F,panels,valid_faces)
     # A copy has the same altitude as its surviving representative,

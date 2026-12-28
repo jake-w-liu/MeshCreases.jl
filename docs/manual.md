@@ -383,9 +383,14 @@ any three fit a strip in their plane twice that wide. Even the
 shortest altitude of their triangle must fit within that width.
 
 The test uses each end chord and each terminal edge as a base with
-every other gap vertex. One violation rules out such a line for the
-working coordinates, subject to rounding. If none is found, the
-original turn test still applies. Passing this test does not prove
+every other gap vertex. It also tests bases from each end to an
+interior point farthest from the chord. If several points tie within
+roundoff, it tries both ends of the tied set when it can order them.
+The selector compares the squared areas and lengths exactly on
+the original samples, before changing the coordinate origin.
+It adds 16 times the Float64 machine epsilon to the relative width.
+One violation rules out a common line within the allowance.
+If none is found, the original turn test still applies. Passing this test does not prove
 that a joint exists. A gap smaller than the rounding error of the
 input coordinates can disappear before analysis.
 
@@ -430,13 +435,49 @@ first in lexicographic order wins. Rotating a symmetric pair of copies
 can therefore change the representative. A segment uses one
 representative throughout. It splits at recognized hanging nodes.
 
-Two nearby runs can have different subdivisions. A shared endpoint
-can support a proposed split only if it belongs to both original
-sides. Without such an endpoint, a split requires collinearity to
-arithmetic precision. This keeps the two borders of a narrow slit
-from supplying each other with artificial endpoints. When splitting
-joins two original borders in an open assembly, the join alone leaves
-their marks undecided. The estimated turn can still select a ray.
+Two nearby runs can have different subdivisions. Ordinarily a
+split within the export tolerance needs an endpoint shared by
+both original sides. Otherwise the points must lie on one line
+to arithmetic precision. A fit at a join leaves the physical mark
+undecided. The estimated turn can still select a ray.
+
+**Two borders with common tips.** A narrow opening can taper to
+zero at both ends. The method follows each nearly straight border
+through vertices with two incident boundary sides. Two paths with
+the same ends can reveal a slit if the interiors run parallel to
+the common chord, remain apart beyond roundoff and overlap along
+that chord. Each needs at least two interior samples. The selector
+keeps the two paths separate. On each side, if either endpoint is
+farther from the opposite path than twice the wavelength distance
+tolerance after allowing for roundoff, it can retain the entire ray.
+An explicit mask can select the two paths independently. A bend
+or an extra branch inside a path can defeat this test.
+
+**A rounded straight joint on a closed shell.** A second check
+covers two differently subdivided paths on a single straight edge.
+The proposed divisions must pair every interval, share both original
+ends and give a closed orientable triangulation with a single fan at
+each vertex. The method checks the resulting triangles before it uses
+the new divisions. It skips this recovery if it must discard a face,
+weld near copies, or account for a separate opening.
+
+For each such path pair the original positions must admit one straight
+line through all the rounding intervals of a single-precision export.
+The selector first tries constant spacing on each path. For uneven
+spacing it seeks a common station along the line. Each varying
+coordinate is affine in that station, so after reversing decreasing
+coordinates the station can be written as a positive scale times the
+coordinate plus an offset. The intervals in station must overlap
+at each vertex. Pairwise overlap gives linear inequalities in the
+scales and offsets. The test uses integer arithmetic and excludes
+rounding ties.
+
+This check establishes compatibility with a straight edge. Different
+physical borders can still produce the same stored samples. Changing
+the frame after export can also erase the evidence of single
+precision. Supply the original positions to preserve that evidence.
+A failure to join two paths can leave duplicate rays near one another.
+Check both the endpoints and `sources` when counting rays.
 
 A fin may meet two panels that already share a whole side. When selected
 segments overlap on exactly the same line in the representative input coordinates, the

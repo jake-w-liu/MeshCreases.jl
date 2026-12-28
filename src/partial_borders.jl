@@ -160,7 +160,7 @@ end
 # of a longer rim. Use two disjoint patches with a single, nearly
 # straight gap run each. A weld, a split side or a fitted band keeps
 # the existing choice. Distances here concern rays only.
-function gap_reaches(E, sections, unit, mapping)
+function gap_reaches(E, sections, unit, mapping, source)
     m = E.mesh
     result = Tuple{Int,Float64}[]
     iszero(E.connection.joined) && iszero(E.power) || return result
@@ -200,27 +200,74 @@ function gap_reaches(E, sections, unit, mapping)
     # into a strip of width 2r in its plane. Its minimum altitude
     # cannot exceed 2r. A wider triangle rules out all such lines,
     # including those parallel to neither measured rim.
-    slit = 2e-6*minimum(s -> norm(direction(s)),ends)
-    # Use the shorter run as the reference. An arbitrarily long
-    # neighbor must not hide a transverse offset of a small part.
+    # Changing the origin can round a gap open or closed. Work
+    # on the stored coordinates before this subtraction. A fixed
+    # allowance at the scale of the assembly can erase the entire
+    # shorter rim. Allow 16 ulps of a unit length on that rim.
+    vertices = findall(!iszero,degree)
+    coords = integer_coordinates(source[vertices])
+    rank = Dict(v=>i for (i,v) in enumerate(vertices))
+    delta(u,v) = coords[rank[v]]-coords[rank[u]]
+    square(x) = dot(x,x)
+    short2 = minimum(s -> square(delta(s...)),ends)
+    # (2e-6 + 16eps())^2 as a ratio of integers. Squaring the
+    # altitude test avoids a square root near the decision point.
+    scale = big(1)<<48
+    width2 = (scale+500_000)^2*short2
+    unit2 = (500_000*scale)^2
     function wider(a,b,v)
-        u,r = X[b]-X[a],X[v]-X[a]
-        # Lower the cross product component by component to allow
-        # for cancellation. Compare twice the area with the longest
-        # side times the allowed width.
-        err(i,j) = 16eps()*(abs(r[i]*u[j])+abs(r[j]*u[i]))
-        pad = Vec3(err(2,3),err(3,1),err(1,2))
-        area = norm(max.(abs.(cross(r,u))-pad,0.))
-        return area > (1+16eps())*slit*max(norm(u),norm(r),norm(X[v]-X[b]))
+        u,r = delta(a,b),delta(a,v)
+        area2 = square(cross(u,r))
+        return area2*unit2 > width2*max(square(u),square(r),square(r-u))
     end
     # Test each gap sample against the chords and both ends of
-    # each chain. This gives a linear number of necessary tests.
-    # No violation leaves the original turn estimate in force.
-    vertices = findall(!iszero,degree)
+    # each chain. No violation leaves the original turn estimate
+    # in force unless an interior base supplies a witness.
+
     separated(a,b) = any(v -> v!=a && v!=b && wider(a,b,v),vertices)
     endpoint(e) = any(v -> degree[v]==1,m.edges[e])
+    # Two bulges inside the opposing chains can be farther apart
+    # than either bulge is from an end chord. Try bases from both
+    # endpoints to the farthest interior sample of each chain.
+    # On a plateau keep both projection extremes. This choice only
+    # proposes triangles. The area test still has to exclude a line.
+    function interior(k)
+        ia,ib = ends[k]
+        axis = axes[k]
+        twice(v) = (X[v]-X[ia]) + (X[v]-X[ib])
+        height(v) = norm(cross(axis,twice(v)))
+        peak = 0.
+        for v in parts[k]
+            degree[v]==2 && (peak = max(peak,height(v)))
+        end
+        tie = 64eps()*norm(X[ib]-X[ia])
+        peak > tie || return false
+        lo,hi = Inf,-Inf
+        low,high = 0,0
+        for v in parts[k]
+            degree[v]==2 && height(v)>=peak-tie || continue
+            at = dot(axis,twice(v))
+            if at < lo
+                lo,low = at,v
+            elseif at == lo
+                low = 0
+            end
+            if at > hi
+                hi,high = at,v
+            elseif at == hi
+                high = 0
+            end
+        end
+        for v in (low,high)
+            iszero(v) && continue
+            (separated(ia,v) || separated(ib,v)) && return true
+            low==high && break
+        end
+        return false
+    end
     if !any(s -> separated(s...),ends) &&
-       !any(e -> endpoint(e) && separated(m.edges[e]...),lips)
+       !any(e -> endpoint(e) && separated(m.edges[e]...),lips) &&
+       !any(interior,eachindex(parts))
         return result
     end
     sense = sign(dot(axes...))

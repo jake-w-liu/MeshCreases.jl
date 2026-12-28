@@ -27,6 +27,7 @@ export profile_edges, ProfileEvidence, ProfileSelection
 
 include("settings.jl")
 include("mesh.jl")          # the mesh and its lengths and angles
+include("rails.jl")         # roundoff at shared borders and resolved openings
 include("joining.jl")       # which facets belong together
 include("unfolding.jl")     # turns and curvature, and the search for the turns nearby
 include("first_row.jl")     # the bend that the first row behind an edge permits
