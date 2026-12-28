@@ -59,6 +59,7 @@ labels(result) = Dict(minmax(e...) => (l, p) for (e, l, p) in zip(result.edges, 
     include("choices.jl")
     include("ray_junctions.jl")
     include("convex_chords.jl")
+    include("chord_questions.jl")
     include("issues.jl")
     include("geometry_inputs.jl")
     haskey(ENV, "MESHCREASES_REFERENCE") && include("reference.jl")

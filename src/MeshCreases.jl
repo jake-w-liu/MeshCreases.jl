@@ -16,7 +16,7 @@ using LinearAlgebra
 using StaticArrays
 
 export select_edges, Evidence, decide, decisions, CreaseSelection, Settings
-export ConvexChords, convex_chords, confirmed_mask, confirmed_segments
+export ConvexChords, convex_chords, chord_questions, confirmed_mask, confirmed_segments
 export analyze_edges, MeshAnalysis, EdgeAnalysis, ray_segments
 export facet_edges, FacetEdges, mesh_issues
 export profile_edges, ProfileEvidence, ProfileSelection

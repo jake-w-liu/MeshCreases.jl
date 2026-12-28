@@ -1044,6 +1044,62 @@ exclude a plane that would otherwise be available. The returned
 alternatives apply **one side at a time**. To check compatibility of
 several alternatives, give them together in `constraints`.
 
+### Which straight segments need a design check?
+
+A drawing can resolve many straight segments at once. Call
+`chord_questions` under the same exact convex boundary premise as
+`convex_chords`. Each returned pair names an input side. There are two
+lists.
+
+* `facets` gives one side through the relative interior of each hull
+  facet whose status remains open. A seam retains the plane of the
+  facet. An interior chord excludes it.
+* `ridges` gives one side on each unresolved hull edge. Any subdivision
+  along that edge has the same disposition.
+
+For the cube above, suppose the drawing confirms a seam along every
+diagonal of a square face. These six answers force all twelve ridges.
+
+```julia
+pending = chord_questions(X,T; exact_boundary=true)
+@assert length(pending.facets)==6 && length(pending.ridges)==12
+# Assume the drawing supplies these seam labels.
+answers = [edge=>:seam for edge in pending.facets]
+remaining = chord_questions(X,T; exact_boundary=true, constraints=answers)
+@assert isempty(remaining.facets) && isempty(remaining.ridges)
+frame = confirmed_segments(MeshAnalysis(X,T);
+                           exact_convex_boundary=true, constraints=answers)
+@assert length(frame.edges)==12
+```
+
+A single batch of answers to both lists always suffices. If checking
+each side is expensive, first answer the facet questions and call
+`chord_questions` again with the accumulated facts. Only the remaining
+ridges need another check.
+
+**Why the worst case needs both lists.** Suppose each check gives the
+true disposition of one listed straight segment. Start with the required
+facet planes and drop every optional one. Make every free hull edge a
+crease. This is a feasible completion by the construction above. Each
+unresolved facet now has interior chords. Retaining just that facet
+changes them to seams. A previously requested seam on a neighboring
+ridge cannot block this change, since then the other plane was required
+and the facet would already have been excluded.
+
+Independently, each unresolved hull edge can change to a seam while the
+required planes stay fixed. Keep its one required support if present.
+Otherwise give that edge one private support. Either change affects a
+single group of sides. Skipping the group leaves two feasible answers,
+even for a strategy that chooses each question after seeing all previous
+answers. The sum of the two list lengths is therefore the least possible
+worst-case number of checks.
+
+This count is for all three dispositions of the straight segments.
+The number for a particular solid can be smaller. A binary mask can
+also require different information. An interior chord leaves open
+whether a curved physical crease joins its endpoints. No question
+about a straight segment settles that issue.
+
 ### From design labels to segments
 
 `confirmed_segments(a, design)` requires an explicit physical label for

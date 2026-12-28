@@ -162,6 +162,12 @@ only forced crease and seam labels for the exact coordinates stored
 in `a`. The drawing must settle every other side, including interior
 chords that might connect points of a curved crease.
 
+For this convex model, [`chord_questions`](docs/manual.md#which-straight-segments-need-a-design-check)
+identifies the input sides to check against a drawing. For example,
+on a triangulated cube the six face diagonals can settle all twelve
+ridges. Check the diagonals first and ask again with those answers.
+The worst case requires all eighteen dispositions.
+
 
 ## Earlier interfaces
 

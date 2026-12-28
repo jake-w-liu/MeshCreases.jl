@@ -83,18 +83,57 @@ list the possibilities one side at a time, conditional on these facts.
 See [`ConvexChords`](@ref) for the result.
 """
 function convex_chords(points, triangles; exact_boundary::Bool, constraints=())
+    return solve_chords(nothing,exact_boundary,constraints,points,triangles)
+end
+function convex_chords(a::MeshAnalysis; exact_boundary::Bool, constraints=())
+    return solve_chords(nothing,exact_boundary,constraints,a)
+end
+
+"""
+    chord_questions(points, triangles; exact_boundary=true, constraints=())
+    chord_questions(analysis::MeshAnalysis; exact_boundary=true, constraints=())
+
+Which straight segments still need a design check? Under the same exact
+convex boundary premise as [`convex_chords`](@ref), return two lists of
+side indices `(i,j)`. Neither list supplies the answers.
+
+* `facets` has one representative per unresolved hull facet crossed by a side.
+  The open chord can be a seam or interior.
+* `ridges` has one representative per unresolved hull edge containing a side.
+  The open chord can also be a crease.
+
+A consistent disposition for each listed side, added to `constraints`,
+determines all straight chords in the mesh. No strategy can require fewer
+single-side answers in the worst case. For a particular solid, checking
+`facets` first and calling this function again can shorten `ridges`.
+An interior chord leaves the physical label of a curved feature open.
+"""
+function chord_questions(points, triangles; exact_boundary::Bool, constraints=())
+    return ask_chords(exact_boundary,constraints,points,triangles)
+end
+function chord_questions(a::MeshAnalysis; exact_boundary::Bool, constraints=())
+    return ask_chords(exact_boundary,constraints,a)
+end
+
+function ask_chords(exact_boundary,constraints,args...)
+    questions = (facets=NTuple{2,Int}[], ridges=NTuple{2,Int}[])
+    solve_chords(questions,exact_boundary,constraints,args...)
+    return questions
+end
+
+function solve_chords(questions,exact_boundary,constraints,points,triangles)
     standard_subnormals()
     exact_boundary || throw(ArgumentError("exact convex boundary samples required"))
     X,F = check_mesh(chord_points(points),triangles)
-    return chord_decisions(X,panel_incidence(X,F),constraints)
+    return chord_decisions(X,panel_incidence(X,F),constraints,questions)
 end
-function convex_chords(a::MeshAnalysis; exact_boundary::Bool, constraints=())
+function solve_chords(questions,exact_boundary,constraints,a::MeshAnalysis)
     standard_subnormals()
     exact_boundary || throw(ArgumentError("exact convex boundary samples required"))
-    return chord_decisions(a.points,a.panels,constraints)
+    return chord_decisions(a.points,a.panels,constraints,questions)
 end
 
-function chord_decisions(X,panels,constraints)
+function chord_decisions(X,panels,constraints,questions=nothing)
     edges = copy(panels.edges)
     decision = fill(:undecided,length(edges))
     possible = ChordPossibilities[]
@@ -150,6 +189,22 @@ function chord_decisions(X,panels,constraints)
         push!(possible,(; crease,seam,interior))
         if crease + seam + interior == 1
             decision[k] = crease ? :crease : seam ? :seam : :interior
+        end
+    end
+    if !isnothing(questions)
+        # One plane controls all crossings of a facet. Even a complete
+        # set of crease answers need not fix any of those planes.
+        # All pieces of one maximal hull edge have the same supports.
+        seen = falses(nf)
+        for (k,shared) in enumerate(incident)
+            decision[k] === :undecided || continue
+            if length(shared)==1
+                h = only(shared)
+                seen[h] || push!(questions.facets,edges[k])
+                seen[h] = true
+            elseif k==same[k]
+                push!(questions.ridges,edges[k])
+            end
         end
     end
     return result
