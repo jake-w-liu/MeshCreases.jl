@@ -631,9 +631,10 @@ times the longest edge of that face, and all sides of the isolated
 components retained above. A positive-length overlap on exactly the
 same line in the original coordinates leaves a surviving whole side
 undecided with reason `:errors` if it had no earlier warning. A
-shared point alone does not count. The check on missing faces
-affects only the marks. The separate partial join rule above can
-still select the exposed pieces of a border.
+shared point alone does not count. Only a retained side of a
+discarded panel can shorten a ray on a neighboring rim. A shorter
+side can still obstruct a join between two other walls. An explicit
+mask continues to select the full supported side.
 
 Two triangles sharing a side with four free borders provide no
 independent estimate of curvature. A plane can fit four points to a

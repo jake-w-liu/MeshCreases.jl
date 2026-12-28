@@ -119,3 +119,26 @@
         @test decisions(decide(b,.2)) == fill(:crease,6)
     end
 end
+
+@testset "Missing faces constrain the same subspans for labels and rays" begin
+    # The inactive face has sides 1, h and sqrt(1+h²). Only h can
+    # overlap the vertical border. Its length must strictly exceed
+    # 128 eps times the longest side. The middle pose scales by 3.
+    for k in (96.,prevfloat(128.),128.,nextfloat(128.),192.), pose in 1:3
+        turn(x,y,z) = pose==1 ? Point(x,y,z) :
+            pose==2 ? Point(2x+2y-z,-x+2y+2z,2x-y+2z) : Point(z,-x,y)
+        X = [turn(0.,0.,0.),turn(16.,0.,0.),turn(0.,1.,0.),
+             turn(-1.,0.,0.),turn(0.,k*eps(),0.)]
+        a = MeshAnalysis(X,[(1,2,3),(1,4,5)])
+        s = decide(a,.01)
+        h = ray_segments(a,.01)
+        split = k > 128
+        @test s.reason[4:6] == fill(:errors,3)
+        @test s.ray[3]
+        @test s.decision[3] === (split ? :undecided : :crease)
+        @test s.reason[3] === (split ? :errors : :none)
+        @test [e for (e,v) in zip(h.edges,h.sources) if 3 in v] ==
+              [split ? (3,5) : (1,3)]
+        @test ray_segments(a,s.ray).edges == [(1,2),(1,3),(2,3)]
+    end
+end

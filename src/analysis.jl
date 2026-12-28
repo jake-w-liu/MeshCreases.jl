@@ -790,7 +790,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
         push!(lost,e)
     end
     lost_contacts!(reason,X,panels.edges,unique!(lost))
-    rims = partial_borders(X,local_faces,local_panels,local_valid,support,reason)
+    rims = partial_borders(X,local_faces,local_panels,local_valid,support,reason,lost)
     if !isempty(rims)
         # A discarded panel can limit an adjacent rim without having
         # support for rays of its own. Keep exactly the source indices

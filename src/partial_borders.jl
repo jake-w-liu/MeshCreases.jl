@@ -13,9 +13,10 @@ RimPieces() = RimPieces(NTuple{2,Int}[], NTuple{2,Int}[])
 # Exclude an entire connected overlap if there is a third face, a
 # same-side overlap, a side with no support or an internal panel edge.
 # A collapsed copy along a supported side supplies no extra arm.
-function partial_borders(X, F, panels, valid, support, reason)
+function partial_borders(X, F, panels, valid, support, reason, lost)
     result = Dict{Int,RimPieces}()
     (count(==(:boundary),support) >= 2 || any(==(:boundary),panels.kind)) || return result
+    retained = BitSet(lost)
     other = zeros(Int,length(support))
     occupied = falses(length(support))
     for (j,sides) in enumerate(panels.sides)
@@ -30,6 +31,13 @@ function partial_borders(X, F, panels, valid, support, reason)
             iszero(i) && continue
             occupied[i] = true
             resolved || continue
+            # A discarded wall can obstruct a join, but only a side
+            # retained by the missing-contact check may shorten a rim.
+            # An end below the face's own resolution supplies no cut.
+            if !valid[j] && !(i in retained)
+                other[i] = -1
+                continue
+            end
             support[i] === :boundary || panels.kind[i] === :boundary || continue
             # A recount can leave one supported neighbor on an
             # originally internal or irregular side. Do not discard
