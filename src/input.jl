@@ -8,7 +8,7 @@ uncertain edges undecided. A mark records agreement with the local tests and may
 
 - `points`: a vector of points with three coordinates each, or a 3 x N matrix. Every real number
   type is accepted and converted to `Float64`.
-- `triangles`: a vector of triples of vertex numbers, or a 3 x M matrix. The numbers start at 1.
+- `triangles`: a vector of triples of vertex numbers, or a 3 x M matrix. The numbers start at 1. Boolean masks are invalid.
 - `wavelength`: in the unit of the points.
 
 The triangles need not share their vertices, and they need not have the same orientation. At a
@@ -60,6 +60,7 @@ function check_mesh(points, triangles)
 end
 
 function check_wavelength(wavelength::Real)
+    wavelength isa Bool && throw(ArgumentError("a Boolean flag is not a wavelength"))
     wave = Float64(wavelength)
     isfinite(wave) && wave > 0 ||
         throw(ArgumentError("the wavelength must be positive and finite, got $wavelength"))
@@ -77,8 +78,8 @@ end
 function to_point(i, p)
     applicable(length, p) || throw(ArgumentError("point $i needs 3 coordinates"))
     length(p) == 3 || throw(ArgumentError("point $i has $(length(p)) coordinates instead of 3"))
-    all(c -> c isa Real, p) || throw(ArgumentError("point $i has a coordinate that is no real number"))
     a, b, c = p
+    all(x -> x isa Real, (a,b,c)) || throw(ArgumentError("point $i has a coordinate that is no real number"))
     return Vec3(a, b, c)
 end
 
@@ -93,11 +94,14 @@ end
 function to_triangle(i, t)
     applicable(length, t) || throw(ArgumentError("triangle $i needs 3 corners"))
     length(t) == 3 || throw(ArgumentError("triangle $i has $(length(t)) corners instead of 3"))
-    for v in t
+    # Validate the same values that we convert. A generator need not
+    # return the same values on a second traversal.
+    a, b, c = t
+    for v in (a,b,c)
+        v isa Bool && throw(ArgumentError("triangle $i has a Boolean vertex number"))
         v isa Integer || throw(ArgumentError("triangle $i has a vertex number that is no integer"))
         typemin(Int) <= v <= typemax(Int) ||
             throw(ArgumentError("triangle $i refers to vertex $v, outside the supported index range"))
     end
-    a, b, c = t
     return (Int(a), Int(b), Int(c))
 end

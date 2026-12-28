@@ -313,7 +313,8 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex)
             end
         end
     end
-    sections = profile_turns(E,normals,unit,planes)
+    unresolved = unresolved_rulings(E,planes,alternative)
+    sections = profile_turns(E,normals,unit,planes,unresolved)
     generators=falses(n)
     corners=falses(n)
     varying=falses(n)
@@ -324,7 +325,6 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex)
     traced = traced_ridges(E,fit,angle,alternative,joint,q,a)
     exterior = exterior_ridges(E,fit,alternative,joint,q,a,sections)
     lattice_turns!(exterior,E,fit,sections)
-    unresolved = unresolved_rulings(E,planes,alternative)
     return AnalysisGroup(profile,power,mapping,original,ray_vertex,fit,angle,alternative,joint,sections,traced,exterior,unresolved,generators,corners,varying,dome)
 end
 
@@ -537,7 +537,11 @@ function wall_choices(group::AnalysisGroup,wave)
         # The complete meridian gives a single choice around a ring.
         # Neither a one-cell bevel nor a polygonal approximation to
         # a cylinder establishes the actual smoothness of the wall.
-        if annular
+        if theta == CORRUGATED_TURN
+            candidate = true
+            evidence = false
+            reason = :facets
+        elseif annular
             proposed = theta != ANNULAR_SPAN
             if candidate != proposed || theta == ANNULAR_BEVEL || (!proposed && !E.flat[e])
                 evidence = false

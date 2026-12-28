@@ -88,6 +88,9 @@ Use `facet_edges(points, triangles)` for just the panel geometry. To reuse the
 geometric analysis at several wavelengths, construct `a = MeshAnalysis(points, triangles)`
 once and call `decide(a, wavelength)` for each wavelength. A ray choice is a
 hypothesis. Check the undecided edges and contacts before using them in a field sum.
+Since version 0.4.7 a measurable panel turn can prevent a seam mark even
+when the estimated wall is smooth. For an explicit set of physical labels
+see [Requiring confirmed labels](#requiring-confirmed-labels).
 On loose meshes, several input sides can correspond to one physical edge.
 Use `ray_segments(a, wavelength)` to get distinct stitched segments and the
 original side numbers associated with each segment.
@@ -146,10 +149,10 @@ is external information. It does not follow from successful execution.
 ```julia
 x = [(0,0,0),(2,0,0),(0,2,0),(0,0,2),(1,0,0)]
 tri = [(1,5,3),(5,2,3),(1,4,5),(5,4,2),(2,4,3),(1,3,4)]
-test = convex_chords(x,tri; exact_boundary=true)
-i = findfirst(==((1,5)),test.edges)
-test.possible[i]        # (crease = true, seam = true, interior = false)
-test.decision[i]        # :undecided
+chords = convex_chords(x,tri; exact_boundary=true)
+side = findfirst(==((1,5)),chords.edges)
+chords.possible[side]   # (crease = true, seam = true, interior = false)
+chords.decision[side]   # :undecided
 ```
 
 The midpoint at site 5 forces the segment between sites 1 and 2 onto

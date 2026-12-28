@@ -147,7 +147,7 @@ end
 # times the sum of the two spacings. Remove the median coefficient and
 # retain only peaks well above both their neighbors and a robust
 # estimate of the noise. The midpoint median changes sign on reversal.
-function separated_peaks(x,y,unit)
+function separated_peaks(x,y,unit; noise_only=false)
     n=length(x)
     step=diff(x)
     s=diff(y)./step
@@ -162,6 +162,7 @@ function separated_peaks(x,y,unit)
     # 1 / Phi^-1(3/4) converts the normal median absolute deviation
     # to a standard deviation. The result is a scale estimate only.
     noise=max(unit,1.4826upper_median(peak./scale))
+    noise_only && return noise
     indices=Int[]
     for j in 2:n-3
         if peak[j]>max(SIMILAR*noise*scale[j],2*max(peak[j-1],peak[j+1]))
@@ -223,6 +224,25 @@ function spread_changes!(sharp,A,x,y,c,selected,pitch,limit)
     end
 end
 
+# Compare the total residual per effective degree of freedom by
+# generalized cross-validation. Each searched hinge has a slope
+# and a position. The score is a heuristic for selection.
+function simple_bend(x,y,unit,ss,parameters)
+    n=length(x)
+    n>=2parameters || return false
+    for p in (4,7)
+        n>=2(p+1) || continue
+        S=hcat(ones(n),x,x.^2,x.^3,x.^4)
+        if p>4
+            S=hcat(S,x.^5,x.^6,x.^7)
+        end
+        cond(S)<1e6 || continue
+        loss=sum(abs2,S*(S\y)-y)
+        loss/(n-p-1)^2<max(ss,n*unit^2)/(n-parameters)^2 && return true
+    end
+    return false
+end
+
 # Test two straight panels independently of the quadratic fit. A single
 # hinge leaves all observations in place and can explain noisy scans
 # better than a smooth bend without fitting several extra turns. Test
@@ -251,6 +271,7 @@ function single_corner(x,y,unit,pitch,E,selected)
     R=copy(B)
     R[:,3].+=max.(0.,2pitch.-abs.(x.-x[k])).^2/(8pitch)
     cond(R)<1e6 && sum(abs2,R*(R\y)-y)+log(n)*noise^2>=loss || return nothing
+    simple_bend(x,y,unit,loss,4) && return nothing
     # Do not move an existing isolated corner to another return in
     # its own cluster. Recompute the slopes at the retained location.
     near=[i for i in selected if abs(x[i]-x[k])<pitch/E.settings.uneven]
@@ -276,7 +297,8 @@ function localize_burst!(turn,x,y,groups,unit,straight)
         i,j=first(g),last(g)
         j>i && i>=5 && j<=length(x)-4 || continue
         near=i-1:j+1
-        any(>(0.),view(turn,g)) || continue
+        local_only=isnan(turn[i])
+        local_only || any(>(0.),view(turn,g)) || continue
         center=(x[i]+x[j])/2
         u=(x.-center)./pitch
         function branch(idx)
@@ -300,7 +322,7 @@ function localize_burst!(turn,x,y,groups,unit,straight)
         # appears to contain a large turn.
         if all(t->abs(value(d,t))<=32unit,(-1.,0.,1.)) &&
            all(k->abs(y[k]-value(l,u[k]))<=straight*pitch,g)
-            turn[g].=0
+            turn[local_only ? near : g].=0
             continue
         end
         abs(d[2])>max(4gap*abs(d[3]),32unit/max(gap,eps())) || continue
@@ -317,6 +339,32 @@ function localize_burst!(turn,x,y,groups,unit,straight)
         turn[g[order[1]]]=abs(atan(slope(r,z),pitch)-atan(slope(l,z),pitch))
     end
     return turn
+end
+
+# A varying background may dominate the residual of the common
+# quadratic. Two one-sided derivative estimates still have to agree
+# on an unusually strong, isolated change in direction. Require regular
+# neighbor spacing, and no competing change at the adjacent stations.
+function local_peaks!(turn,x,y,unit,E)
+    n=length(x)
+    step=diff(x)
+    minimum(step)>16unit || return
+    slope=diff(y)./step
+    for i in separated_peaks(x,y,unit)
+        any(>(0.),view(turn,i-1:i+1)) && continue
+        localsteps=view(step,i-2:i+1)
+        maximum(localsteps)<=E.settings.uneven*minimum(localsteps) || continue
+        g=slope[i]-slope[i-1]
+        abs(g)>SIMILAR*E.settings.straight && concentrated_turn(x,y,i,g) || continue
+        5<=i<=n-4 || continue
+        other(i,j)=(y[j]-y[i])/(x[j]-x[i])
+        a=other(i-2,i)
+        b=other(i,i+2)
+        l=a+(a-other(i-4,i-2))*(x[i]-x[i-2])/(x[i]-x[i-4])
+        r=b-(other(i+2,i+4)-b)*(x[i+2]-x[i])/(x[i+4]-x[i])
+        abs((r-l)-g)<abs(g)/SIMILAR || continue
+        turn[i]=abs(atan(r)-atan(l))
+    end
 end
 
 # An open, single-valued extrusion may admit a simpler wall than the
@@ -351,7 +399,19 @@ function profile_window(P,axis,E,tol)
         end
     end
     proposal=scan_profile(x,y,E,unit)
-    if !isnothing(proposal) && !isnothing(combined)
+    if !isnothing(proposal)
+        local_peaks!(proposal,x,y,unit,E)
+    end
+    if !isnothing(combined)
+        # Even if the wider profile admits no common quadratic,
+        # a short measured excursion may be bracketed by accurate
+        # independent fits. Leave all other estimates untouched.
+        if isnothing(proposal)
+            minimum(diff(x))>16unit || return nothing
+            proposal=fill(NaN,n)
+            localize_burst!(proposal,x,y,combined[3],unit,E.settings.straight)
+            return any(isfinite,proposal) ? proposal : nothing
+        end
         localize_burst!(proposal,x,y,combined[3],unit,E.settings.straight)
     end
     return proposal
@@ -361,6 +421,18 @@ function scan_profile(x,y,E,unit,burst=falses(length(x)))
     n=length(x)
     step=diff(x)
     minimum(step)>16unit || return nothing
+    # With a resolved reversal at every interior sample, an odd
+    # number of stations can give a spurious majority curvature.
+    # A quadratic plus hinges on alternate sites then interpolates
+    # even a uniform zigzag. No two consecutive changes of slope
+    # support the background bend. Retain the local ray rule.
+    slopes = atan.(diff(y),step)
+    turns = diff(slopes)
+    uncertainty = 2atan(2unit,minimum(step)-2unit)
+    if minimum(abs,turns)>max(uncertainty,E.settings.straight*maximum(abs,turns)) &&
+       all(k->signbit(turns[k])!=signbit(turns[k-1]),2:length(turns))
+        return nothing
+    end
     A=hcat(ones(n),x,x.^2)
     pitch=upper_median(copy(step))
     allowance=E.settings.straight*pitch
@@ -413,10 +485,12 @@ function scan_profile(x,y,E,unit,burst=falses(length(x)))
         return turn
     end
     if noisy
+        simple_bend(x,y,unit,ss,3+2length(selected)) && return turn
         # A rounded hinge with half-width 2h displaces the apex by
         # |g|h/2. Compare that signal and the fit improvement to the
         # residual scale with a log(n) allowance for location search.
         # Require the local secants to corroborate a marginal result.
+        sensor=separated_peaks(x,y,unit;noise_only=true)
         penalty=log(n)*noise2
         gradual=rounded_cost(A,x,y,enumerate(selected),pitch)+penalty<ss
         for (j,k) in enumerate(selected)
@@ -424,7 +498,7 @@ function scan_profile(x,y,E,unit,burst=falses(length(x)))
             dx=pitch
             j>1 && (dx=min(dx,x[k]-x[selected[j-1]]))
             j<length(selected) && (dx=min(dx,x[selected[j+1]]-x[k]))
-            clear=abs(g)*dx>4sqrt(penalty)
+            clear=abs(g)*dx>4sqrt(log(n))*max(sqrt(noise2),sensor)
             pure=concentrated_turn(x,y,k,g)
             local_cost=rounded_cost(A,x,y,((j,k),),pitch)
             score=(local_cost-ss)/penalty
@@ -475,6 +549,9 @@ function supported_profile(P,axis,E,tol)
         fit=profile_window(view(P,first:last),axis,E,tol)
         isnothing(fit) && continue
         for j in (first==1 ? 2 : 4):(last==n ? w-1 : w-3)
+            # A local pair fit can leave the rest of this window
+            # unestimated. Preserve finite evidence in overlapping fits.
+            isfinite(fit[j]) || continue
             i=first+j-1
             low[i]=min(low[i],fit[j])
             high[i]=max(high[i],fit[j])

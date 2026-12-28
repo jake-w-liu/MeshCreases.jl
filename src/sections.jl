@@ -152,11 +152,91 @@ function profile_tangent(P, normal, tol, limit)
     return zero(Vec3)
 end
 
+# A line may meet a conic between samples, and may itself turn on
+# reaching the first sample past the contact. Fitting through that
+# station can manufacture or lose the corner. Fit the conic on six
+# other samples. In coordinates along and normal to the measured line
+# it has equation u^2 + a*u + b + v*(c+d*u+e*v)=0. A tangent v=m*u
+# through the measured station requires a double root in u. Require
+# a unique contact point in the gap, with overdetermined fits and
+# roundoff-level residuals. This gives only a ray hypothesis.
+function contact_turn(line,arc,normal,scale,tol,limit,rivals=nothing)
+    length(line)>=4 && length(arc)>=7 || return NaN
+    point=first(line)
+    width=norm(last(arc)-point)
+    width>100tol || return NaN
+    norm(point-line[2])>tol || return NaN
+    u=normalize(point-line[2])
+    v=cross(normal,u)
+    noise=512eps(scale)/width
+    all(i->dot(line[i-1]-line[i],u)>tol &&
+           abs(dot(line[i]-point,v))<=noise*width,3:4) || return NaN
+    x=[dot(q-point,u)/width for q in arc[2:7]]
+    y=[dot(q-point,v)/width for q in arc[2:7]]
+    first(x)>0 && minimum(diff(x))>0 || return NaN
+    # If the first conic sample still lies on the incoming line, a
+    # corner at that sample and a tangent reached earlier can agree on
+    # every measured point. Do not introduce an extra corner here.
+    radius=max(tol/width,noise)
+    on_line=abs(first(y))<=radius
+    maximum(abs,y)>radius || return NaN
+    A=hcat(ones(6),x,y,x.*y,y.^2)
+    cond(A)<1e6 || return NaN
+    z=A\(-x.^2)
+    b,a,c,d,e=z
+    # The conic can already pass through the station. Bound the
+    # linear and quadratic terms throughout its tolerance disk.
+    # A gap is resolved only if the constant term dominates both.
+    abs(b)>radius*hypot(a,c)+radius^2*(1+abs(d)+abs(e)) || return NaN
+    dy=c.+d.*x.+2 .* e .* y
+    minimum(dy)*maximum(dy)>0 || return NaN
+    maximum(abs,(A*z+x.^2)./dy)<=noise || return NaN
+    # On the chosen branch, the derivative in v cannot vanish
+    # between the point of contact and the final conic sample.
+    C=c^2-4b*e
+    D=a*c-2b*d
+    F=a^2-4b
+    delta=D^2-C*F
+    C>noise && delta>noise*(1+D^2+abs(C*F)) || return NaN
+    q=-D-copysign(sqrt(delta),D)
+    angle=NaN
+    for m in (q/C,F/q)
+        h=1+d*m+e*m^2
+        abs(h)>sqrt(eps()) || continue
+        t=-(a+c*m)/(2h)
+        0<t<first(x) || continue
+        (c+d*t+2*e*m*t)*first(dy)>0 || continue
+        if d^2>4*e
+            s=clamp((2a*e-c*d)/(d^2-4*e),t,last(x))
+            (c+d*s)^2-4*e*(s^2+a*s+b)>noise || continue
+        end
+        if on_line
+            if !isnothing(rivals)
+                mask,i,j=rivals
+                mask[i]=mask[j]=true
+            end
+            return NaN
+        end
+        isnan(angle) || return NaN
+        angle=abs(atan(m))
+    end
+    angle<limit || return NaN
+    angle<=8noise/first(x) && return 0.0
+    return angle>16tol/(width*first(x)) ? angle : NaN
+end
+
+# A conic through three collinear samples can be a pair of lines.
+# Never let the order of the two trials resolve competing contacts.
+function unique_contact(a,b)
+    isfinite(a)==isfinite(b) && return NaN
+    return isfinite(a) ? a : b
+end
+
 # An edge joining distinct levels of a verified revolution crosses a
 # band. Section turns on ring edges themselves are always nonnegative.
 const CROSS_BAND = -1.0
 
-function profile_angles!(turn, E, ids, axis, center, tol, radial, unit)
+function profile_angles!(turn, E, ids, axis, center, tol, radial, unit, unresolved)
     m = E.mesh
     Y = zeros(Vec3,length(m.points))
     for i in ids
@@ -171,12 +251,22 @@ function profile_angles!(turn, E, ids, axis, center, tol, radial, unit)
     n = length(order)
     angles = fill(NaN,length(P))
     check_hinge = falses(length(P))
+    rivals = falses(length(P))
     arc=false
+    contacts=Pair{Int,Float64}[]
     for (i,k) in enumerate(order)
         function samples(sign)
             return [P[order[mod1(j,n)]] for j in i:sign:(i+min(n-1,6)*sign) if closed || 1<=j<=n]
         end
         left,right = samples(-1),samples(1)
+        if !radial && !closed && min(length(left),length(right))>=4
+            first_contact=contact_turn(left,right,normal,E.size,tol,E.settings.straight,
+                                       (rivals,k,order[i+1]))
+            last_contact=contact_turn(right,left,normal,E.size,tol,E.settings.straight,
+                                       (rivals,k,order[i-1]))
+            contact=unique_contact(first_contact,last_contact)
+            isfinite(contact) && push!(contacts,k=>contact)
+        end
         # For an elliptical arc the small singular value separating
         # ellipses from circles can itself be smaller than the position
         # allowance. Test the measured coordinates first. Use the full
@@ -230,16 +320,22 @@ function profile_angles!(turn, E, ids, axis, center, tol, radial, unit)
         proposal=(!arc || sparse) ? supported_profile(P[order],axis,E,tol) : nothing
         function consistent(j)
             t=angles[order[j]]
-            return !isfinite(t) || (iszero(t)==iszero(proposal[j]))
+            return !isfinite(t) || !isfinite(proposal[j]) || (iszero(t)==iszero(proposal[j]))
         end
         if !isnothing(proposal) && (!arc || all(consistent,eachindex(order)))
             for j in 2:(n-1)
                 isfinite(angles[order[j]]) && continue
+                isfinite(proposal[j]) || continue
                 arc && !iszero(proposal[j]) && continue
                 angles[order[j]]=proposal[j]
                 check_hinge[order[j]]=false
             end
         end
+    end
+    for (k,t) in contacts
+        isfinite(angles[k]) && angles[k]>=E.settings.straight && continue
+        angles[k]=t
+        check_hinge[k]=false
     end
     sampled = radial && any(isfinite,angles)
     # A tangent fit can cross several short ramps before finding
@@ -249,6 +345,7 @@ function profile_angles!(turn, E, ids, axis, center, tol, radial, unit)
     for (e,(i,j)) in enumerate(m.edges)
         if label[i] == label[j]
             k = label[i]
+            unresolved[e] |= rivals[k]
             # In a thin section, roundoff in the average of a whole
             # ring can mimic a tiny jump. Only retain that weak ray
             # when the directly measured hinge confirms its size.
@@ -272,8 +369,9 @@ end
 
 include("screw.jl")
 include("annuli.jl")
+include("corrugation.jl")
 
-function profile_turns(E,normals,unit,planes)
+function profile_turns(E,normals,unit,planes,unresolved)
     m = E.mesh
     turn = fill(NaN,length(m.edges))
     length(m.points) >= 12 && all(n -> n[2]>=0 || n[2]==GAP,m.neighbors) || return turn
@@ -296,13 +394,14 @@ function profile_turns(E,normals,unit,planes)
     N = sum(n -> n*n',normals)/length(normals)
     v,V = eigen(Symmetric(Matrix(N)))
     if v[1] < 1e-6v[3] && v[2] > 1e-6v[3]
-        profile_angles!(turn,E,ids,Vec3(V[:,1]),center,tol,false,unit) && return turn
+        corrugated_turns!(turn,E,ids,center,tol) && return turn
+        profile_angles!(turn,E,ids,Vec3(V[:,1]),center,tol,false,unit,unresolved) && return turn
     end
     C = sum(i -> (X[i]-center)*(X[i]-center)',ids)/length(ids)
     w,W = eigen(Symmetric(Matrix(C)))
     a,b = w[2]-w[1],w[3]-w[2]
     if min(a,b) < 1e-5w[3] && max(a,b) > 1e-5w[3]
-        profile_angles!(turn,E,ids,Vec3(W[:,a < b ? 3 : 1]),center,tol,true,unit) && return turn
+        profile_angles!(turn,E,ids,Vec3(W[:,a < b ? 3 : 1]),center,tol,true,unit,unresolved) && return turn
     end
     # A sample added at the center of a curved cell tips the side
     # normals out of the plane normal to a translation. In a symmetric
@@ -318,7 +417,7 @@ function profile_turns(E,normals,unit,planes)
                 norm(SurfaceModels.project(X[i]-X[j],t)) <= 2tol
             end
             parallel >= 4 || continue
-            profile_angles!(turn,E,ids,t,center,tol,false,unit) && return turn
+            profile_angles!(turn,E,ids,t,center,tol,false,unit,unresolved) && return turn
         end
     end
     return turn

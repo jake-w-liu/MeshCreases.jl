@@ -66,3 +66,29 @@ end
         @test occursin("wavelength", message(() -> decide(Evidence(points, triangles), w)))
     end
 end
+
+@testset "Vertex indices, flags and single traversal" begin
+    X = [(0,0,0),(1,0,0),(0,1,0)]
+    T = [(1,2,3)]
+    for f in (facet_edges,mesh_issues,Evidence,MeshAnalysis,ProfileEvidence,
+              (x,t) -> convex_chords(x,t; exact_boundary=true),
+              (x,t) -> analyze_edges(x,t,.3), (x,t) -> profile_edges(x,t,.3),
+              (x,t) -> select_edges(x,t,.3))
+        for bad in ([(true,2,3)], [(1,false,3)], [(1,2,true)], trues(3,1))
+            @test_throws ArgumentError f(X,bad)
+        end
+    end
+    for f in (select_edges,profile_edges,analyze_edges), flag in (false,true)
+        @test_throws ArgumentError f(X,T,flag)
+    end
+    # Ordinary integer coordinates and logical corner coordinates can
+    # both describe a binary grid. Only indices must be non-Boolean.
+    F = [(Int8(1),UInt64(2),big(3))]
+    @test facet_edges(X,T).edges == facet_edges([Bool.(p) for p in X],F).edges
+    coord = Ref(0)
+    vertex = Ref(0)
+    points = [((coord[]+=1; v) for v in p) for p in X]
+    triangles = [((vertex[]+=1; v) for v in only(T))]
+    @test facet_edges(points,triangles).edges == facet_edges(X,T).edges
+    @test (coord[],vertex[]) == (9,3)
+end

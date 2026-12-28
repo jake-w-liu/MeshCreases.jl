@@ -377,6 +377,13 @@ feature. Inspect `kind` and `turn` to see the actual folds. Groups far
 apart have separate length scales. A small part attached to a much larger
 part can still be unresolved.
 
+A smooth wall and the faceted surface through its samples may account
+for the same measured bend. The assembly method withholds a seam mark
+on a part whose panel turn exceeds its roundoff bound, even when a fit
+suggests omitting the ray. This reduces the number of marks on curved
+walls. Conversely, a turn small enough to be lost in roundoff does
+not establish that a hidden physical crease is absent.
+
 The assembly method also checks open tubes meshed in separate bands.
 At a suspected gap it looks for two simple circular rims per band,
 a common axis, and a radius that varies linearly with axial position.
@@ -484,6 +491,46 @@ same direction. The algorithm compares their fit with a rounded bend
 of the same total change, mean position and variance. These residual
 comparisons affect ray choices only. Noise can move a guessed corner to
 a neighboring station.
+
+A small change of direction may precede the point of contact with a
+curved panel. In this case six samples beyond a straight run can
+determine a conic independently of the last point on that run.
+In coordinates along and across the incoming line, the method looks
+for a line through the last point tangent to the conic before the next
+sample. Substituting the candidate line into the quadratic must give
+a double root. Only one regular branch with a unique contact and a
+resolved angle or a tangent continuation can supply a vote.
+If the next sample still lies on the incoming line within the position
+tolerance, a corner at that sample could explain the observations.
+In that case the extrapolation supplies no vote at the previous sample.
+If a tangent can touch the conic in the gap, the two stations are
+both left undecided. A flat strip of triangles can hide a real fold.
+For example, the line `y = 3x/64` can meet `y = -x²/2` at zero.
+The same line can also turn at `x = -1/8` and follow `y = x/16 + 1/512`
+to the point of tangency at `x = -1/16`. At multiples of `1/8` the
+sampled profiles agree. A drawing can settle this choice.
+
+The conic must also miss the current sample's tolerance disk. The
+constant term of its equation must exceed the sum of upper bounds
+on the magnitudes of the linear and quadratic terms inside the disk.
+If both directions of traversal produce candidates, neither gets a vote.
+
+A regular zigzag illustrates a second ambiguity. With an odd number of
+stations, one sign of second difference occurs more often than the other.
+The fitted quadratic can then account for all the turns of that sign.
+Adding hinges only at the remaining stations reproduces the samples
+exactly. If every interior station shows a resolved reversal relative
+to its neighbors, the fit lacks independent observations of the
+background curvature. The sparse fit then leaves the local choices
+in place.
+
+An open corrugated sheet admits a separate test. The large measured
+turns must lie along parallel lines. Projecting along those lines must
+give a chain whose even and odd stations lie on two distinct parallel
+lines, with room for measured drift. The test checks every segment
+of every interior fold. It uses those lines as ray hypotheses and
+leaves the fold labels undecided. A smooth oscillation through the
+same extrema can give exactly the same observations.
 
 Two changes of slope in the same direction at consecutive samples
 give exactly the same heights as one corner between them. At integer
