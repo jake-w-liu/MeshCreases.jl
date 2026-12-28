@@ -19,6 +19,7 @@ export select_edges, Evidence, decide, decisions, CreaseSelection, Settings
 export ConvexChords, convex_chords, chord_questions, confirmed_mask, confirmed_segments
 export analyze_edges, MeshAnalysis, EdgeAnalysis, ray_segments
 export facet_edges, FacetEdges, mesh_issues, bounded_edges
+export bounded_profile
 export profile_edges, ProfileEvidence, ProfileSelection
 
 include("settings.jl")
@@ -53,6 +54,7 @@ include("elliptic_shells.jl")
 include("walls.jl")
 include("analysis.jl")
 include("bounded_edges.jl")  # physical changes of normal with declared error bounds
+include("bounded_profile.jl")
 include("convex_hull.jl")
 include("convex_chords.jl")
 

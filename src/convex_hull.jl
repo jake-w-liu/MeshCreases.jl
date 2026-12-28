@@ -41,8 +41,7 @@ end
 
 # Each outside point needs one visible face. Removing the visible patch
 # exposes the horizon, with the orientation of each removed triangle.
-function chord_hull!(X)
-    simplex = chord_simplex!(X)
+function chord_hull!(X, simplex=chord_simplex!(X))
     faces = Dict{Int,ChordFace}()
     across = Dict{NTuple{2,Int},Int}()
     pending = Int[]

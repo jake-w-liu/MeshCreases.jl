@@ -144,17 +144,23 @@ function exact_limit(x, name)
     return y
 end
 
+include("normal_groups.jl")
+
 # Around a closed vertex the sequence of physical unit normals
 # returns to the first normal. Each chord is at most the sum of
 # the others, and at least any other chord minus the sum of the
 # remaining ones. A proven seam fixes both endpoint gaps to zero.
-function close_normal_fans!(decision, lower, upper, excluded, panels, minimum)
+function close_normal_fans!(decision, lower, upper, excluded, panels, minimum, pairs, X, radii, tol)
     links = [Tuple{Int,Int}[] for _ in panels.vertex]
     closed = trues(length(links))
+    joined = falses(length(links))
     for (e,(i,j)) in enumerate(panels.edges)
         if panels.kind[e] in (:crease,:seam)
             push!(links[i],(e,1))
             push!(links[j],(e,2))
+            if decision[e]===:seam
+                joined[i] = joined[j] = true
+            end
         else
             closed[i] = closed[j] = false
         end
@@ -163,10 +169,10 @@ function close_normal_fans!(decision, lower, upper, excluded, panels, minimum)
     # Even the largest indexable fan fits in an Int128 sum.
     units(x) = Int128(ldexp(x,52))
     gap(u) = ldexp(Float64(u),-52)
-    pending = findall(closed)
-    waiting = copy(closed)
+    waiting = closed .| joined
+    pending = findall(waiting)
     function revisit(i)
-        if closed[i] && !waiting[i]
+        if (closed[i] || joined[i]) && !waiting[i]
             push!(pending,i)
             waiting[i] = true
         end
@@ -191,19 +197,26 @@ function close_normal_fans!(decision, lower, upper, excluded, panels, minimum)
         waiting[i] = false
         fan = links[i]
         isempty(fan) && continue
-        total = sum(t->units(upper[t[1]][t[2]]),fan)
-        for (e,k) in fan
-            bound = total - units(upper[e][k])
-            if bound < units(upper[e][k])
-                upper[e] = Base.setindex(upper[e],gap(bound),k)
-                total = 2bound
-                break
-            end
+        if joined[i]
+            joined_normals!(decision,upper,excluded,panels,i,fan,pairs,X,radii,tol)
+            joined[i] = false
         end
-        strongest = maximum(t->units(lower[t[1]][t[2]]) + units(upper[t[1]][t[2]]),fan)
+        if closed[i]
+            total = sum(t->units(upper[t[1]][t[2]]),fan)
+            for (e,k) in fan
+                bound = total - units(upper[e][k])
+                if bound < units(upper[e][k])
+                    upper[e] = Base.setindex(upper[e],gap(bound),k)
+                    total = 2bound
+                    break
+                end
+            end
+            strongest = maximum(t->units(lower[t[1]][t[2]]) + units(upper[t[1]][t[2]]),fan)
+        end
         for (e,k) in fan
             high = units(upper[e][k])
-            low = max(units(lower[e][k]),strongest - (total - high))
+            low = units(lower[e][k])
+            closed[i] && (low = max(low,strongest - (total - high)))
             if high < low || (iszero(high) && excluded[e][k])
                 throw(ArgumentError("incompatible normal bounds in the fan at vertex $i"))
             end
@@ -217,6 +230,7 @@ function close_normal_fans!(decision, lower, upper, excluded, panels, minimum)
                 decision[e] = :seam
                 upper[e] = (0.,0.)
                 for j in panels.edges[e]
+                    joined[j] = true
                     revisit(j)
                 end
             elseif must
@@ -261,7 +275,9 @@ stays `:undecided` unless the caller supplies a design label.
 
 Optional `design` entries of the form `(i,j) => :seam` or
 `(i,j) => :crease` are independent facts about the same physical
-sides. They constrain the endpoint jumps and can resolve more sides
+sides. Declarations must agree on any exactly collinear overlap of
+positive length in the measured coordinates, including a proper
+subdivision. They constrain the endpoint jumps and can resolve more sides
 around a vertex. Detected contradictions throw `ArgumentError`. The caller
 must establish the assumptions even if no contradiction is found.
 
@@ -281,7 +297,16 @@ end
 
 function bounded_sides(X,p,radius,position_error,minimum_jump,design)
     decisions = fill(:undecided,length(p.edges))
-    design === () || add_labels!(decisions,p,design,false)
+    if design !== ()
+        add_labels!(decisions,p,design,false)
+        # A long segment and its subdivisions may have different
+        # indices. Compare only declared side labels in the original
+        # coordinates, just as for a completed drawing.
+        if :crease in decisions && :seam in decisions
+            known=findall(!=(:undecided),decisions)
+            check_source_labels(X,p.edges[known],decisions[known])
+        end
+    end
     return bound_labels!(decisions,X,p,radius,position_error,minimum_jump)
 end
 
@@ -302,7 +327,7 @@ function bound_labels!(decision,X,p,radius,position_error,minimum_jump)
     excluded = fill((false,false),n)
     lower = fill((NaN,NaN),n)
     upper = copy(lower)
-    first = fill((0,0),n)
+    pairs = fill((0,0),n)
     for (f,t) in enumerate(p.sides), k in 1:3
         e = t[k]
         iszero(e) && continue
@@ -312,11 +337,12 @@ function bound_labels!(decision,X,p,radius,position_error,minimum_jump)
         i,j = p.edges[e]
         a,b = p.edges[t[next_side(k)]]
         v = a==i || a==j ? b : a
-        g,w = first[e]
+        g,w = pairs[e]
         if g == 0
-            first[e] = (f,v)
+            pairs[e] = (f,v)
             continue
         end
+        pairs[e] = (g,f)
         a,b,c,d,scale = integer_frame(X[i],X[j],X[w],X[v],Vec3(radii[g],radii[f],tol))
         ex,lo,hi = normal_bounds(b-a,c-a,d-a,scale...)
         ey,ly,hy = normal_bounds(a-b,c-b,d-b,scale...)
@@ -329,6 +355,6 @@ function bound_labels!(decision,X,p,radius,position_error,minimum_jump)
         decision[e] = crease ? :crease : seam ? :seam : :undecided
         seam && (upper[e] = (0.,0.))
     end
-    close_normal_fans!(decision,lower,upper,excluded,p,minimum)
+    close_normal_fans!(decision,lower,upper,excluded,p,minimum,pairs,X,radii,tol)
     return (; p.edges,p.kind,p.turn,p.sides,p.vertex,decision,excluded,lower,upper)
 end

@@ -159,7 +159,18 @@ both endpoint gaps to zero. This can reveal a crease on another
 side of the same vertex. The [folded fan](docs/manual.md#completing-a-partial-drawing)
 shows how to use these deductions with `confirmed_segments` or
 `confirmed_mask`. Either call raises an error if any side remains
-unresolved or the checks find a contradiction.
+unresolved or the checks find a contradiction. Labels must agree
+on a shared interval, even if one side subdivides another.
+
+If the drawing supplies a radial profile family, use
+[`bounded_profile`](docs/manual.md#which-changes-in-slope-are-necessary-on-a-short-radial-profile)
+to find changes of slope that every admissible fit requires. This
+test uses 9 to 12 exact station heights and a bound on each radius
+error. The manual specifies the taper, frequency band and allowed
+jumps. Set `max_jumps` below three only if the drawing independently
+limits the number of corners. The same measurements can fit a smooth
+profile outside this family. The automatic selector does not assume
+this model.
 
 For **exact samples on the boundary of one convex solid**, the
 [convex chord test](docs/manual.md#what-exact-convex-samples-determine)

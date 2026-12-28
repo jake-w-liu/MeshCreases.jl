@@ -69,3 +69,27 @@ end
     @test_throws ArgumentError confirmed_mask(a,design;minimum_jump=1)
     @test_throws ArgumentError confirmed_segments(a,design;position_error=1)
 end
+
+@testset "A partial drawing can contradict a longer side" begin
+    for offset in (-950,0,950)
+        P=[ldexp.(x,offset) for x in ((0.,0.,0.),(2.,0.,0.),(1.,0.,0.),(0.,1.,0.),
+                                    (0.,0.,1.),(3.,0.,0.),(1.,0x1p-53,0.),(0.,0x1p-53,0.))]
+        radius=ldexp(.01,offset)
+        for (edge,conflict) in (((1,3),true),((3,6),true),((2,6),false),((7,8),false))
+            F=[(1,2,4),(edge[2],edge[1],5)]
+            d=[(1,2)=>:crease,edge=>:seam]
+            if conflict
+                @test_throws ArgumentError bounded_edges(P,F;radius,design=d)
+                @test_throws ArgumentError bounded_edges(MeshAnalysis(P,F);radius,design=reverse(d))
+            else
+                b=bounded_edges(P,F;radius,design=d)
+                @test count(==(:crease),b.decision)==count(==(:seam),b.decision)==1
+            end
+            b=bounded_edges(P,F;radius,design=[(1,2)=>:crease,edge=>:crease])
+            @test count(==(:crease),b.decision)==2
+            b=bounded_edges(P,F;radius,design=[(1,2)=>:crease])
+            @test count(==(:crease),b.decision)==1
+            @test b.decision[findfirst(==(edge),b.edges)]===:undecided
+        end
+    end
+end

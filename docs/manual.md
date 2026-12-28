@@ -812,10 +812,14 @@ as the first. This introduces a factor equal to the operator norm of the
 quarter turn in the coordinates of the first harmonic. The two bounds
 together must still satisfy the chord condition.
 
-In both fits the method checks the jump in the velocity normal to
-the central curve at both ends of each edge. For a quadratic path it
-uses the larger of the local spacing estimate and the error from the
-full fit. A weak expansion or contraction can accompany a much larger
+The primary endpoint check in both moving frames tests the normal
+velocity jump at each end of the edge. For a quadratic path it
+uses the larger of the local spacing estimate and the error from
+the full fit. In the separate check for a chord that crosses a
+zero of the normal jump, the endpoint comparison uses the full
+error when it is available.
+
+A weak expansion or contraction can accompany a much larger
 tangential motion. In this case the method checks for a tangential
 jump above the full error allowance at one or more samples. It also
 requires the normal component to have the same sign at every sample
@@ -829,8 +833,9 @@ tangent can therefore change by at most $p\sqrt{2\sum_{k=1}^d k^2}$
 at fixed angles. The normal and tangential tests include this error.
 The residual can understate a systematic error in the samples, so
 the method uses this comparison to propose rays and leaves the
-physical label undecided. The profile and assembly classifiers also allow for roundoff at the
-30° threshold used to explain an uncertain label.
+physical label undecided. The profile and assembly classifiers also
+allow for roundoff at the 30° threshold used to explain an uncertain
+label.
 
 Two walls with exactly the same sampled tracks can still have
 opposite physical labels along the entire joint.
@@ -1406,7 +1411,36 @@ gaps to zero. If one end of a known crease cannot reach the prescribed
 minimum, the other end must reach it. The code revisits affected
 vertices until these deductions stop changing the bounds.
 
+A shared corner also links the displacement constraints. Faces joined
+through regular seam sides at that vertex have one physical normal.
+The test collects the slabs above for every triangle in that group,
+including the opposite-sign constraint when positions are uncertain.
+It tests the same restrictions on the two groups joined by a proposed
+seam. Excluding all unit normals rules out that seam. A contradiction
+within a required group raises an error. These deductions work on open
+fans too. Faces that meet only at a point stay separate, and a label on
+a boundary or junction does not join the faces across it.
+
+For each slab $|a\cdot n|\le b$ with $b>0$, take the two points
+$\pm a/b$. The support of their combined convex hull in direction
+$n$ is the largest $|a\cdot n|/b$. Thus every unit normal violates
+some constraint exactly when the hull contains the unit ball strictly
+inside it. The test compares the squared distance of every supporting
+plane with one, using integers. Contact at distance one still allows a
+normal. A feasible direction alone does not establish a seam or show
+that the full survey is consistent.
+
 ### Completing a partial drawing
+
+Give matching labels where declared sides overlap along a straight
+line for a positive length. For instance, if $B$ lies between $A$ and
+$C$, a crease on $AC$ conflicts with a seam on $AB$. Both forms of
+`bounded_edges` check this condition in the measured coordinates before
+applying the curvature bounds. An endpoint in common is allowed.
+Position uncertainty does not merge nearby lines. Use this check
+only when the overlapping intervals stand for the same physical
+segment. Distinct curved arcs can share a measured chord. Treat those
+arcs separately.
 
 Two known seams can determine a missing crease on a measured wall.
 Consider the four panels below. On each side of $x=0$ the wall follows
@@ -1697,3 +1731,111 @@ withholds the physical labels. For a shell outside the fitted laws,
 a one-to-one mesh can still support a length-weighted vote on each
 ring. These choices can miss a real narrow feature. Inspect undecided
 sides or use a drawing when that ambiguity matters.
+
+## Which changes in slope are necessary on a short radial profile?
+
+Use `bounded_profile(heights, radii; radial_error, jumps, max_jumps=3)` only when
+the design supplies the profile family below. A lathe drawing, for
+example, can specify a quadratic taper, a sinusoidal deviation and
+up to three corners. The calculation identifies corners that every
+admissible profile must contain. It works on the supplied measurements
+independently of the mesh and wavelength.
+
+Use 9 to 12 strictly increasing axial positions and one positive radius
+at each. The stored axial positions are exact. Give an absolute error
+bound on **each** measured radius, including any conversion or
+registration error. A standard deviation does not bound the error.
+If the heights themselves are uncertain, establish a corresponding
+radius bound at the supplied heights and verify the correspondence of
+corner locations before applying this model.
+
+Write $s$ for height scaled to the interval $[0,1]$. Between the first
+and last sample the positive radius must have the form
+
+$$
+r(s) = a + bs + cs^2 + u\cos(f(s-1/2)) + v\sin(f(s-1/2))
+     + \sum_{i \in J} h_i \max(0,s-s_i).
+$$
+
+Here $0\le f^2\le40$. The set $J$ has at most three interior sample
+indices, with at least one other sample between successive indices.
+Choose `jumps=:free` for independent slope changes or `jumps=:equal`
+when all changes have the same absolute magnitude. Their signs can
+differ. Equal magnitudes are a strong assumption. Drawing a smooth
+shoulder between two stations can replace a corner without changing
+any measured radius if the design allows other profiles.
+
+If the drawing gives a smaller upper bound on the number of corners,
+set `max_jumps` to 0, 1 or 2. Zero tests a smooth member of this
+family. Restricting the count can force a location that a fit with
+more corners would avoid. Choose this bound from independent design
+information before inspecting the fit.
+
+For example, the following measurements are exact rationals. The
+corner is one quarter of the way along the axis.
+
+```julia
+profile_z = collect(0:8) .// 8
+profile_r = [4//5 - t//2 + t*t//3 + max(0//1, t-profile_z[3])//7 for t in profile_z]
+certificate = bounded_profile(profile_z, profile_r; radial_error=0, jumps=:equal)
+certificate.status     # :compatible
+certificate.required   # [3]
+```
+
+The result uses positions in the two supplied vectors, counted from one.
+
+* `:compatible` means that `witness` describes one checked profile.
+  It gives `quadratic` as $(a,b,c)$, `cosine` and `sine` as $u,v$,
+  `frequency` as $f$, and the changes `jumps` at positions `at`.
+  The bounds `residual` and `minimum_radius` give an upper bound on
+  the largest absolute error at any sample and a positive lower
+  bound on the full interval. The entries of `required` occur in
+  every compatible profile. Other positions remain undecided, even
+  when the example has a corner there.
+* `:incompatible` means that the exclusion tests ruled out every
+  arrangement in this model. Check the assumed family, stations and
+  error bounds.
+* `:unresolved` means that neither a checked example nor a complete
+  exclusion was found. The search for a profile is finite. At zero
+  error it looks for an example only among piecewise polynomials.
+  Both `:unresolved` and `:incompatible` give an empty `required`
+  vector and `nothing` for `witness`.
+
+For a body of revolution with positive radius, a slope jump changes
+the normal around that circle. Mapping a required station to mesh
+sides also requires independent knowledge that the sides follow
+that circle. This function does not assign any mesh label.
+
+### How the profile test excludes alternatives
+
+Fix a set of candidate positions and, for equal magnitudes, a sign
+pattern. At fixed $f$, the design matrix $A$ has columns for the
+quadratic, the allowed hinges and the two trigonometric terms. On
+any block of one more row than columns, let $v$ be the vector of
+signed maximal minors obtained by deleting one row at a time.
+Expansion of a determinant with two equal columns gives $v^T A=0$.
+This identity also holds at a rank loss. For the measured radii $y$
+and error bound $e$, every fit must obey
+
+$$
+|v^T y| \le e\sum_i |v_i|.
+$$
+
+The calculation covers the entire frequency band. Expanding a minor
+in the two trigonometric columns gives a sum of sines of frequency
+times station differences. The first three odd Taylor terms cancel
+because the other columns include $1,s,s^2$. Equivalently the cosine
+column can start at order four after subtracting its constant and
+quadratic terms, and the sine column at order three. Dividing the
+minors by $f^7$ gives continuous functions of $f^2$ through zero.
+Power series with bounded tails and outward rounding give Bernstein
+bounds on each subinterval. A strict violation on any block excludes
+that interval. Intervals left undecided remain possible. A position
+is required only if every configuration omitting it has been excluded.
+
+Floating point helps find an example. The final check uses rational
+coefficients and a trigonometric remainder bound. Between consecutive
+samples all hinge terms are affine. The deviation from the chord is
+at most $[2|c|+f^2(|u|+|v|)](\Delta s)^2/8$. Subtracting this
+quantity from a lower bound on the endpoint radii verifies positivity
+between samples. A failed example cannot exclude a profile.
