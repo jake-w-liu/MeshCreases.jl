@@ -616,8 +616,15 @@ opposite physical labels along the entire joint.
 
 Some triangulators split side panels into four triangles. A vertex
 at the mean of the four corners adds no independent measurement of
-the wall. The analysis checks for this construction even if only some
-panels are split. It can recover rings in parallel planes from two open
+the wall. A flat trapezoid can also be divided about any point
+strictly inside it. For an off-center point, the method checks the
+four boundary edges, parallel sides, distance to the plane and clearance
+from each side. It uses eight times the position tolerance of the ring
+fit for these distance checks. On warped panels it retains the test
+against the four-corner mean. The analysis allows a mixture of divided
+panels and ordinary diagonals.
+
+It can recover rings in parallel planes from two open
 rims or from two caps that each have one central vertex. It checks
 successive alignments against one common shape.
 A sequence of small distortions can add up to a real fold. If the
@@ -632,7 +639,7 @@ radius if most stations support the same quadratic bend. Incomplete
 rings, large errors in vertex positions and changes in cross-section
 shape can defeat this check. A smooth interpretation of the side cells
 also requires agreement with an ellipse at each ring and with the
-positions of the inserted panel centers. If the quadratic bend fails,
+positions of the inserted points. If the quadratic bend fails,
 the method can also fit a polynomial radius of degree five or six
 and up to three separated slope changes. This test uses 9 to 48 rings.
 It checks the changes of secant slope as well as the radii and requires
@@ -681,7 +688,7 @@ supplies no physical label.
 If the radius laws above give no answer, the method can use a common
 estimate for a whole ring. This requires at least seven rings, verified
 elliptical sections, consistent rotation and drift, and confirmation
-that any inserted centers agree with the corner means. The method
+that any inserted points pass the subdivision checks. The method
 divides the change in the radial secant slope by the distance between
 the two outer stations. A kink at one station contributes to only one
 of these second divided differences. A rounded shoulder can affect

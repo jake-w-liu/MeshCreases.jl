@@ -47,6 +47,7 @@ labels(result) = Dict(minmax(e...) => (l, p) for (e, l, p) in zip(result.edges, 
     include("aliased.jl")
     include("station_peaks.jl")
     include("cancellation.jl")
+    include("interior.jl")
     include("grooves.jl")
     include("duplicate_panels.jl")
     include("choices.jl")

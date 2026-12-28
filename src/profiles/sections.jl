@@ -194,6 +194,34 @@ function enddirection(P, t, tol, limit)
     return zero(V), 0
 end
 
+# Any proposed arch omits two vertices, hence just four turns between
+# chord lines. Each omitted turn is at most pi/2. Along the arch the
+# n-3 steps between consecutive normals are smaller than limit. The
+# sum of each pair of normals lies between them, so the total turn
+# of these sums cannot exceed that of the normals.
+#
+# For a quadratic, the sum of the two endpoint gradients is normal
+# to their chord. The residual in ellipse_model allows a component
+# along a chord of length h of at most 2tol/h times the sum of the
+# gradient lengths. For limit < pi/2 the sine of the angular error
+# is thus at most 2sqrt(2)*tol/h. Allow 8err/h radians at each end
+# for this and projection error. Use the full fit if poorly resolved.
+function excessive_arc_turn(U,t,limit,err)
+    limit < pi/2 || return false
+    previous=last(U)-U[end-1]
+    a=last(U)
+    total=0.
+    for b in U
+        abs(dot(b,t))<=err/16 || return false
+        d=b-a
+        h=norm(d)
+        h>16err || return false
+        total+=atan(norm(cross(previous,d)),abs(dot(previous,d)))-16err/h
+        previous,a=d,b
+    end
+    return total>2pi+(length(U)-3)*limit
+end
+
 # A single chord can represent a straight panel. Two steep corners at
 # the back and an opposite parallel panel support that interpretation.
 function backed_arc!(mask,E,U,R,t,tol)
@@ -203,12 +231,18 @@ function backed_arc!(mask,E,U,R,t,tol)
     limit=E.settings.steepest_turn
     err=max(4E.resolution,sqrt(eps())*E.size,tol)
     steep(u,v)=atan(norm(cross(u,v)),dot(u,v))>limit+8err/min(norm(u),norm(v))
+    checked=false
     for i in 1:n
         a,b,c,d=pt(i),pt(i+1),pt(i+2),pt(i+3)
         u,v,w=b-a,c-b,d-c
         min(norm(u),norm(v),norm(w))>16err || continue
         steep(u,v) && steep(v,w) || continue
         dot(u,w)<0 && norm(cross(u,w))<=2tol*(norm(u)+norm(w)) || continue
+        # One pass can rule out all bases of a corrugated section.
+        if !checked
+            excessive_arc_turn(U,t,limit,err) && return
+            checked=true
+        end
         P=[pt(j) for j in i+3:i+n]
         fit=ellipse_model(P,t,tol)
         isnothing(fit) && continue

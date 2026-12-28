@@ -55,3 +55,32 @@
         @test s.reason[rails]==u.reason[rails]
     end
 end
+
+@testset "Repeated right-angle flanks" begin
+    # Every tooth supplies parallel flanks and two steep turns.
+    # Removing one base cannot turn the rest into an elliptic arc.
+    S=MeshCreases.SurfaceModels
+    u=Point[Point(0,0,0),Point(17,0,0),Point(17,2,0)]
+    for i in 16:-2:2
+        append!(u,[Point(i,2,0),Point(i,1,0),Point(i-1,1,0),Point(i-1,2,0)])
+    end
+    push!(u,Point(0,2,0))
+    t=Point(0,0,1)
+    @test S.excessive_arc_turn(u,t,pi/3,1e-6)
+    @test S.excessive_arc_turn(reverse(u),t,pi/3,1e-6)
+    @test !S.excessive_arc_turn(u,t,pi/2,1e-6)
+    @test !S.excessive_arc_turn(u,t,pi/3,.1)
+    n=length(u)
+    X=vcat(u,[p+2t for p in u])
+    F=NTuple{3,Int}[]
+    for i in 1:n
+        j=mod1(i+1,n)
+        push!(F,(i,j,j+n),(i,j+n,i+n))
+    end
+    p=ProfileEvidence(X,F)
+    @test !any(p.axes.backed)
+    s=decide(p,.1)
+    @test count(s.ray)==3n
+    @test all(s.ray[i]==((a<=n)==(b<=n) || abs(a-b)==n)
+              for (i,(a,b)) in enumerate(s.edges))
+end

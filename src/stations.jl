@@ -463,11 +463,11 @@ function fan_corners!(mask,generators,E,fit,planes)
     end
     # A side cell split about an extra sample can admit interior
     # edges that are not physical corners. A verified convex ellipse
-    # on each ring and the measured four-corner mean allow a smooth
+    # on each ring and a verified subdivision allow a smooth
     # interpretation between the rings even without a radius law.
     if elliptic
         # In a matched ellipse a rail can separate two flat panels
-        # created by triangulation alone. The mean of four corners
+        # created by triangulation alone. An inserted interior point
         # contributes no independent sample, even on a longer strip
         # with only some of its cells divided about their centers.
         for (e,(i,j)) in enumerate(m.edges)
@@ -577,6 +577,35 @@ function changing_shape!(mask,E,rows,shift)
     return nothing
 end
 
+# A planar side panel can be divided about any interior point. Check
+# its boundary on the original mesh. The two ring edges must be
+# parallel and both transverse edges must connect corresponding ends.
+# Check absolute distances to the plane and all four supporting lines.
+# An offset in the normal direction can encode a genuine fold.
+function fan_interior(X,i,neighbors,rows)
+    a,b,c,d=sort(neighbors;by=j->rows.labels[j])
+    u=X[b]-X[a]
+    dot(u,X[c]-X[d])<0 && ((c,d)=(d,c))
+    a in rows.adj[b] && c in rows.adj[d] && b in rows.adj[c] &&
+        d in rows.adj[a] || return false
+    return inside_panel(X[i],X[a],X[b],X[c],X[d],8rows.tol)
+end
+
+function inside_panel(x,a,b,c,d,tol)
+    u=b-a
+    v=c-d
+    scale=max(norm(u),norm(v))
+    scale>tol && dot(u,v)>0 && norm(cross(u,v))<=tol*scale || return false
+    normal=cross(u,d-a)
+    norm(normal)>tol*norm(u) || return false
+    n=normalize(normal)
+    max(abs(dot(n,x-a)),abs(dot(n,c-a)))<=tol || return false
+    for (p,q) in ((a,b),(b,c),(c,d),(d,a))
+        dot(n,cross(q-p,x-p))>tol*norm(q-p) || return false
+    end
+    return true
+end
+
 function fan_ellipses(E,rows,P)
     m=E.mesh
     X=m.points
@@ -596,7 +625,8 @@ function fan_ellipses(E,rows,P)
     end
     for (i,neighbors) in enumerate(rows.adj)
         rows.labels[i]==0 && length(neighbors)==4 || continue
-        norm(X[i]-sum(j->X[j],neighbors)/4)<=8rows.tol || return false
+        norm(X[i]-sum(j->X[j],neighbors)/4)<=8rows.tol && continue
+        fan_interior(X,i,neighbors,rows) || return false
     end
     return true
 end
