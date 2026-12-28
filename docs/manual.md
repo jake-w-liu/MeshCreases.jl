@@ -9,6 +9,12 @@ create false creases on a coarse mesh of a cylinder.
 
 ## 2. Input
 
+Keep gradual underflow enabled on the calling thread, including when
+reusing a stored analysis. Flushing subnormal numbers to zero can turn
+a thin triangle into a line or erase a positive error allowance.
+If `get_zero_subnormals()` returns true, call `set_zero_subnormals(false)`
+before preparing the inputs. This cannot restore data lost earlier.
+
 ```julia
 using MeshCreases
 s = select_edges(points, triangles, wavelength)
@@ -243,6 +249,49 @@ The next two entries identify 2 to 3 and 3 to 1. Zero means the two
 endpoints coincide. Other indices refer to `p.edges`. A face with three
 coincident points has three zero entries. This map retains repeated faces
 so the caller can find the input that needs attention.
+
+### Partial joins between exact panel sides
+
+If the panels specify the part and two patches use different subdivisions
+of the same straight side, call `facet_segments`. A single side can include
+a free edge, a seam and a fold. For example, the lower face in this mesh
+covers only the middle third of the upper face's base.
+
+```julia
+x = [(0,0,0), (6,0,0), (1,2,0), (2,0,0), (4,0,0), (3,-2,0)]
+t = [(1,2,3), (5,4,6)]
+h = facet_segments(x,t)
+pieces = h.pieces[h.panels.sides[1][1]]
+h.kind[pieces]                     # [:boundary, :seam, :boundary]
+h.sources[pieces[2]]               # [1, 4]
+h.incidence[pieces[2]]             # [(1, 1), (2, 1)]
+rims = h.edges[h.kind .== :boundary]
+folds = h.edges[h.kind .== :crease]
+```
+
+`h.panels` gives the original `facet_edges` result. For each whole side
+`i`, `h.pieces[i]` lists the segment numbers in order from the first vertex
+in `h.panels.edges[i]` to the second. Each `h.edges[j]` is an unordered
+pair of representative input indices. `h.sources[j]` gives every covering
+whole side. `h.incidence[j]` gives every covering triangle and local side,
+including repeated occurrences. No vertex or face is added to the mesh.
+
+The same classification and turn conventions apply on the interior of each
+piece. Inspect `:overlap`, `:junction` and `:degenerate` pieces separately.
+A zero-length side contributes no piece. Only endpoints of nonzero sides
+on the same line can subdivide an interval. Point contacts and crossings
+do not subdivide it. Check face interiors with `mesh_issues`. A gap of one
+representable step can change the incidence. There is no tolerance or
+stitching, and the result makes no prediction about a sampled curved wall.
+
+The calculation groups sides by exact supporting line after conversion to
+Float64, then sorts their endpoints. Integer arithmetic keeps the direction
+and the moment of each line in a common scale. Sorting costs at most
+`O(E log E)` comparisons for `E` distinct sides. With ordinary hash table
+costs, the remaining work is linear in the input and the returned incidences.
+Listing every covering side can require quadratic space for nested intervals.
+
+### Checking panel contacts
 
 For an unfamiliar mesh, `h = mesh_issues(points, triangles)` also checks
 pairs of triangles, including those with no vertices in common.
@@ -1846,3 +1895,58 @@ samples all hinge terms are affine. The deviation from the chord is
 at most $[2|c|+f^2(|u|+|v|)](\Delta s)^2/8$. Subtracting this
 quantity from a lower bound on the endpoint radii verifies positivity
 between samples. A failed example cannot exclude a profile.
+
+## How much can the field change if a ray choice changes?
+
+Use `ray_variation` for one complex signal at a time, for example one
+polarization at one receiver. Each entry is the complex contribution
+when that choice is on. The contributions must stay fixed when any
+other choice changes. A fixed background cancels from the difference.
+Give a Boolean vector of current choices. A second Boolean vector
+`variable` can restrict which choices may switch.
+
+```julia
+gains = [3, 4im, -3]
+chosen = falses(3)
+variation = ray_variation(gains, chosen)
+variation.squared                       # 25
+variation.change                        # 3 + 4im or -3 + 4im
+fixed = ray_variation(gains, chosen; variable=[true,false,true])
+fixed.squared                           # 9
+padded = ray_variation(gains, chosen; component_error=1//2)
+padded.squared                             # 65//2
+```
+
+The two real contributions cancel if both are added. The largest
+possible magnitude of the change is five. Adding all three magnitudes
+would give ten. `mask` is one maximizing alternative. `change` is its
+sum minus the current sum. Both sums use the supplied numbers exactly.
+Use one entry for a group that switches together, summing that group's
+terms exactly before calling. If additional constraints rule out some
+masks, the bound can overestimate the possible variation.
+
+If every alternative's change can also have an error of at most
+`e` in **each** of its real and imaginary parts, supply that common
+bound as `component_error=e`. It applies to the complete difference,
+including uncertainty in the current sum. For a nominal change
+`x + y*im` the largest squared magnitude in the box is
+`(abs(x)+e)^2 + (abs(y)+e)^2`. The returned `squared` includes this
+allowance and `change` stays nominal. The default is zero.
+
+A switch adds or subtracts a complex vector. The convex hull of all
+changes is a sum of line segments, one per switch. For a fixed direction
+each switch independently maximizes its projection by taking one
+endpoint. As that direction rotates, a switch changes endpoint twice,
+when its projection vanishes. Sorting the directions where this happens
+visits every vertex in one turn. The squared norm and the box score
+are convex, so at least one vertex attains the maximum. Every vertex
+comes from an actual mask. The calculation takes O(n log n) comparisons
+for n variable choices. Integer sizes depend on the denominators of the
+inputs.
+
+Recomputing the scene can change visibility, the reflection point, the
+coordinate system or other rays' coefficients. In that case the fixed
+sum alone cannot bound a new solver result. Check the model separately
+and justify any error allowance independently. A residual measured on
+a few runs need not cover new choices. This calculation says nothing
+about which mask describes the real wall.

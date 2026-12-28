@@ -34,6 +34,7 @@ struct ProfileEvidence{Q,A}
 end
 
 function ProfileEvidence(base::Evidence)
+    standard_subnormals()
     q = SurfaceModels.quadric_jumps(base)
     p = SurfaceModels.plates(base)
     return ProfileEvidence(base, q, SurfaceModels.axis_models(base, p),

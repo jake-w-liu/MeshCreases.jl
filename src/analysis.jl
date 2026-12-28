@@ -500,6 +500,7 @@ function ray_segments(analysis::MeshAnalysis, wavelength::Real)
 end
 
 function ray_segments(analysis::MeshAnalysis, mask::AbstractVector{Bool})
+    standard_subnormals()
     axes(mask) == axes(analysis.panels.edges) ||
         throw(DimensionMismatch("the ray mask must index the geometric sides of this mesh"))
     segments = selected_segments(analysis, mask)

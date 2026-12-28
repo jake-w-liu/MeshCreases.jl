@@ -585,7 +585,11 @@ In both cases witness is nothing and required is empty. Finite frequency
 subdivision and rounded exclusion bounds can lose information. Exact
 examples at zero error are sought only in the piecewise polynomial
 subfamily. The search can stop when no station remains required.
+
+Require gradual underflow. A thread that flushes subnormals to zero
+raises an ArgumentError before conversion.
 """
 function bounded_profile(heights,radii; radial_error, jumps, max_jumps=3)
+    standard_subnormals()
     RadialCertificates.analyze(heights,radii,radial_error,jumps,max_jumps)
 end

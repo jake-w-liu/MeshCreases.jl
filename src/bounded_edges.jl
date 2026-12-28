@@ -290,6 +290,7 @@ function bounded_edges(points, triangles; radius, position_error=0, minimum_jump
 end
 
 function bounded_edges(a::MeshAnalysis; radius, position_error=0, minimum_jump=0, design=())
+    standard_subnormals()
     t = a.panels
     p = FacetEdges(copy(t.edges),copy(t.kind),copy(t.turn),copy(t.sides),copy(t.vertex))
     return bounded_sides(a.points,p,radius,position_error,minimum_jump,design)

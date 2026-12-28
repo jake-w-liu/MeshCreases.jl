@@ -87,8 +87,12 @@ the long sides. The ray mask assumes a smooth cylinder in this example.
 | `s.sides` | Three edge numbers per input triangle, with 0 for a zero-length side |
 | `s.vertex` | Representative input number for vertices at the same position |
 
-Use `facet_edges(points, triangles)` for just the panel geometry. To reuse the
-geometric analysis at several wavelengths, construct `a = MeshAnalysis(points, triangles)`
+Use `facet_edges(points, triangles)` for whole panel sides. For exact
+[partial joins](docs/manual.md#partial-joins-between-exact-panel-sides), use
+`facet_segments(points, triangles)` to classify each interval and find the
+input faces and sides covering it.
+
+To reuse the geometric analysis at several wavelengths, construct `a = MeshAnalysis(points, triangles)`
 once and call `decide(a, wavelength)` for each wavelength. A ray choice is a
 hypothesis. Check the undecided edges and contacts before using them in a field sum.
 Since version 0.4.7 a measurable panel turn can prevent a seam mark even
@@ -118,6 +122,13 @@ length(prism.edges)                 # 192, including 24 sides in each of 6 rows
 The supplied mask uses the same order as `s.edges`. A selected side
 without support on the stitched mesh raises an error. An override leaves
 the original labels and guesses intact.
+
+If ray contributions are fixed and add linearly, use
+[`ray_variation`](docs/manual.md#how-much-can-the-field-change-if-a-ray-choice-changes)
+to find the largest possible change in one complex signal and a mask
+that attains it. This check requires a separate calculation of each
+contribution. Recomputing visibility or other coefficients can invalidate
+the bound.
 
 The [manual](docs/manual.md) describes the assumptions, supported inputs and failure cases.
 Commit [0969a1f](https://github.com/jake-w-liu/MeshCreases.jl/tree/0969a1f) preserves

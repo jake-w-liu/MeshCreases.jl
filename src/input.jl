@@ -39,7 +39,7 @@ end
 
 function standard_subnormals()
     get_zero_subnormals() && throw(ArgumentError(
-        "mesh coordinates require gradual underflow. Disable flushing of subnormals"))
+        "these calculations require gradual underflow. Disable flushing of subnormals"))
 end
 
 "Points and triangles in the form that the program uses, or an error that says what is wrong."
@@ -60,6 +60,7 @@ function check_mesh(points, triangles)
 end
 
 function check_wavelength(wavelength::Real)
+    standard_subnormals()
     wavelength isa Bool && throw(ArgumentError("a Boolean flag is not a wavelength"))
     wave = Float64(wavelength)
     isfinite(wave) && wave > 0 ||
