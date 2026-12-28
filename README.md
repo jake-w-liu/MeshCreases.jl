@@ -100,7 +100,11 @@ when the estimated wall is smooth. For an explicit set of physical labels
 see [Requiring confirmed labels](#requiring-confirmed-labels).
 On loose meshes, several input sides can correspond to one physical edge.
 Use `ray_segments(a, wavelength)` to get distinct stitched segments and the
-original side numbers associated with each segment.
+original side numbers associated with each segment. When two borders
+share only part of a straight line, one side can contribute several
+exposed pieces separated by a seam. The flag `s.ray[i]` means at least
+one piece of side `i` was selected. Passing an explicit mask requests
+whole sides, so `ray_segments(a, s.ray)` can add back the seam.
 
 When the same triangles could belong to different bodies, you can supply
 the ray choices from a drawing. For example, the cylinder above could be

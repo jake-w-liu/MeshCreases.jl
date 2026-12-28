@@ -16,6 +16,7 @@ struct MeshAnalysis
     support::Vector{Symbol}
     points::Vector{Vec3}
     panel_only::Vector{Tuple{Int,Bool}}
+    rims::Dict{Int,RimPieces}
 end
 
 struct EdgeAnalysis
@@ -264,6 +265,62 @@ function distinct_panels!(valid,panels)
     return copies
 end
 
+# A small panel resolved on its own can disappear at the scale of a
+# neighboring part. Keep the sides that carry information on its own
+# scale. At the marginal height cutoff a short end of a sliver can itself
+# be below resolution. Use the 128eps threshold in resolved_in_frame
+# relative to the longest edge. Every side of a face above the initial
+# 256eps height test necessarily qualifies, since the longest edge spans
+# at most sqrt(3) times the widest coordinate. Compare squared lengths
+# in an exact frame (128eps = 2^-45).
+function remember_sides!(lost,X,face,sides)
+    p = integer_frame(X[face[1]],X[face[2]],X[face[3]])
+    lengths = ntuple(3) do k
+        d = p[next_side(k)]-p[k]
+        dot(d,d)
+    end
+    span = maximum(lengths)
+    for k in 1:3
+        (lengths[k] << 90) > span && push!(lost,sides[k])
+    end
+end
+
+# A whole-side mark cannot describe both an exposed rim and a seam
+# along the same input side. A missing panel is no basis for a ray
+# change, but its exact collinear contacts still veto such a mark.
+function lost_contacts!(reason,X,edges,lost)
+    isempty(lost) && return
+    spans = Dict{NTuple{6,BigInt},Vector{NTuple{2,Float64}}}()
+    function interval(i)
+        a,b = edges[i]
+        line = facet_line(X[a],X[b])
+        k = findfirst(!iszero,line)
+        return line,minmax(X[a][k]+0.,X[b][k]+0.)
+    end
+    for i in lost
+        line,span = interval(i)
+        push!(get!(Vector{NTuple{2,Float64}},spans,line),span)
+    end
+    # Prefix maximum of right endpoints, ordered by left endpoint.
+    for ranges in values(spans)
+        sort!(ranges)
+        for j in 2:length(ranges)
+            l,r = ranges[j]
+            ranges[j] = (l,max(r,ranges[j-1][2]))
+        end
+    end
+    for i in eachindex(reason)
+        reason[i] === :none || continue
+        line,(l,r) = interval(i)
+        ranges = get(spans,line,nothing)
+        isnothing(ranges) && continue
+        j = searchsortedfirst(ranges,(r,-Inf))-1
+        if j > 0 && ranges[j][2] > l
+            reason[i] = :errors
+        end
+    end
+end
+
 # An axis with no variation carries no information about the precision
 # of distances. On a planar patch its offset can exceed every length
 # by orders of magnitude, even in a file with six significant digits.
@@ -307,6 +364,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
     for i in active, e in panels.sides[i]
         incidence[e] += 1
     end
+    lost = Int[]
     pending = [active[group] for group in face_groups(X,view(F,active))]
     while !isempty(pending)
         indices = pop!(pending)
@@ -320,6 +378,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
         for i in indices
             t = Tuple(sort(SVector(map(v -> number[v],F[i]))))
             if !resolved_in_frame(Y[t[1]],Y[t[2]],Y[t[3]])
+                remember_sides!(lost,X,F[i],panels.sides[i])
                 valid_faces[i] = false
                 for e in panels.sides[i]
                     incidence[e] -= 1
@@ -418,7 +477,28 @@ function MeshAnalysis(points, triangles; settings=Settings())
         valid_faces[i] = valid_faces[representative]
     end
     flat = flat_contacts(X,F,panels,valid_faces,support)
-    return MeshAnalysis(panels,reason,groups,flat,crossed,support,X,thin_components(panels,valid_faces,settings))
+    # A repeated small face can be removed before its representative
+    # disappears in the assembly frame. Recover the local incidence
+    # of the distinct panels for the fallback and partial borders.
+    # Only later copies are removed, so each side retains its index.
+    local_panels, local_faces, local_valid = panels, F, valid_faces
+    if any(c -> !valid_faces[last(c)], copies)
+        keep = trues(length(F))
+        for (i,_) in copies
+            keep[i] = false
+        end
+        local_faces = F[keep]
+        local_valid = valid_faces[keep]
+        local_panels = panel_incidence(X,local_faces)
+        @assert local_panels.edges == panels.edges
+    end
+    panel_only = thin_components(local_panels,local_valid,settings)
+    for (e,_) in panel_only
+        push!(lost,e)
+    end
+    lost_contacts!(reason,X,panels.edges,unique!(lost))
+    rims = partial_borders(X,local_faces,local_panels,local_valid,support,reason)
+    return MeshAnalysis(panels,reason,groups,flat,crossed,support,X,panel_only,rims)
 end
 
 """
@@ -428,7 +508,9 @@ end
 Return the exact local panel classification `kind`, the inferred wall
 `decision` (:crease, :seam or :undecided), the reason for abstention and
 a Boolean `ray` guess on every nonzero geometric side. The physical
-decision and the ray guess are model estimates. See [`facet_edges`](@ref)
+decision and the ray guess are model estimates. For a partial join
+the ray flag is true if at least one piece of the side is selected.
+Use `ray_segments(analysis, wavelength)` for the selected intervals. See [`facet_edges`](@ref)
 for the incidence conventions and the original vertex and side maps.
 """
 function analyze_edges(points, triangles, wavelength::Real; settings=Settings())
@@ -437,6 +519,14 @@ function analyze_edges(points, triangles, wavelength::Real; settings=Settings())
 end
 
 function decide(analysis::MeshAnalysis, wavelength::Real)
+    s = assembly_estimates(analysis,wavelength)
+    for (i,pieces) in analysis.rims
+        s.ray[i] = !isempty(pieces.exposed) || (!isempty(pieces.folds) && s.ray[i])
+    end
+    return s
+end
+
+function assembly_estimates(analysis, wavelength)
     w = check_wavelength(wavelength)
     p = analysis.panels
     n = length(p.edges)
@@ -480,8 +570,11 @@ sides, or when separate patches supply copies of the same side.
 `edges[k]` is a pair of original vertex numbers, using one representative
 for each group of joined vertices. `sources[k]` lists the selected input
 edge numbers that contribute to this segment. These index the arrays in
-`decide(analysis, wavelength)`. The segment is included if any contributing
-side is selected. Unsupported sides of discarded faces have no segment.
+`decide(analysis, wavelength)`. On regular partial joins between exactly
+collinear borders, the automatic form retains free pieces, omits flat
+seams and uses the ray estimates on folds. The explicit mask selects
+whole sides. It can add back a seam even when given the flags from
+`decide`. Unsupported sides of discarded faces have no segment.
 Exactly collinear overlapping segments are split at their endpoints in
 the representative input coordinates. When selected paths share both
 ends, a roundoff allowance also admits slight differences between their
@@ -496,7 +589,8 @@ parent of an overlapping piece retains that piece. Neither form changes
 the analysis or the physical labels.
 """
 function ray_segments(analysis::MeshAnalysis, wavelength::Real)
-    return selected_segments(analysis, decide(analysis,wavelength).ray)
+    mask = assembly_estimates(analysis,wavelength).ray
+    return selected_segments(analysis,mask;automatic=true)
 end
 
 function ray_segments(analysis::MeshAnalysis, mask::AbstractVector{Bool})
@@ -515,8 +609,21 @@ function ray_segments(analysis::MeshAnalysis, mask::AbstractVector{Bool})
     return segments
 end
 
-function selected_segments(analysis, mask)
+function selected_segments(analysis, mask; automatic=false)
     entries = Dict{NTuple{2,Int},Vector{Int}}()
+    if automatic
+        for (i,pieces) in analysis.rims
+            for edge in pieces.exposed
+                push!(get!(Vector{Int},entries,edge),i)
+            end
+            if mask[i]
+                for edge in pieces.folds
+                    push!(get!(Vector{Int},entries,edge),i)
+                end
+            end
+            mask[i] = false
+        end
+    end
     for group in analysis.groups
         b = group.profile.base
         chosen = Dict{Int,Vector{Int}}()

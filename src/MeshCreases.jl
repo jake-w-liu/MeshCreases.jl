@@ -57,6 +57,7 @@ include("oscillation.jl")
 include("stations.jl")
 include("elliptic_shells.jl")
 include("walls.jl")
+include("partial_borders.jl")
 include("analysis.jl")
 include("bounded_edges.jl")  # physical changes of normal with declared error bounds
 include("bounded_profile.jl")

@@ -396,6 +396,22 @@ on exactly the same line in the representative input coordinates, the
 list splits them at their endpoints. It reports each piece once and
 records all selected parent sides.
 
+The automatic form treats exact partial joins between regular panel
+borders one interval at a time. It keeps free pieces, omits flat seams
+and follows each parent's existing ray estimate on a fold. The physical
+label of a participating side stays undecided. A true `s.ray[i]`
+means at least one piece of side `i` contributes. The interval rule
+uses the original stored vertices. It requires a positive length of
+contact on exactly the same line. A third incident panel, a pair on
+the same side of a plane or an internal edge excludes the connected
+overlap from this rule. Elsewhere the ordinary assembly estimates
+apply. Use `facet_segments` to inspect the raw panel incidence.
+
+For the two triangles in the partial join example above, the automatic
+list contains both free thirds of the long base. The central third
+contributes no ray. The explicit mask takes whole sides and can put
+that third back even when it uses the same flags.
+
 If design information resolves an ambiguity, pass a Boolean vector to
 `ray_segments(a, mask)` in place of the wavelength. Use the side numbers
 in `a.panels.edges`, including all copies of a partially overlapping side.
@@ -420,12 +436,24 @@ introduce a new ray if the local fit discards it.
 
 A whole component can be too thin for a wall fit. If it shares no
 vertex with a resolved face and each side is either a border or a
-regular pair, the selector keeps the exact panel segments. It proposes
+regular pair after counting repeated faces once, the selector keeps
+the exact panel segments. It proposes
 rays along borders and folds at least as steep as `steepest_turn`.
 Every physical label in that component stays undecided. A degenerate
 side, overlap or junction prevents this fallback throughout the component.
 The rule checks local incidence. Inspect `mesh_issues` for contacts
 away from shared sides. A nonconforming junction may require remeshing.
+
+If a small face passes the local area check but disappears at the
+assembly scale, its long enough sides still constrain nearby marks.
+The check uses sides longer than 128 times Float64 machine epsilon
+times the longest edge of that face, and all sides of the isolated
+components retained above. A positive-length overlap on exactly the
+same line in the original coordinates leaves a surviving whole side
+undecided with reason `:errors` if it had no earlier warning. A
+shared point alone does not count. The check on missing faces
+affects only the marks. The separate partial join rule above can
+still select the exposed pieces of a border.
 
 Two triangles sharing a side with four free borders provide no
 independent estimate of curvature. A plane can fit four points to a
