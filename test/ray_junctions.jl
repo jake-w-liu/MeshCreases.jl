@@ -254,3 +254,134 @@ end
         @test isnothing(MeshCreases.junction_path(x,[1,3,4,2],Dict(1=>5)))
     end
 end
+
+@testset "Transfer a subdivision through a shorter junction" begin
+    # Three long copies meet three short copies on their common arm
+    # at z=e. Only the short copy at z=3e has an interior overlap of
+    # its own. Every mask must preserve both levels of the subdivision.
+    e=2.0^-28
+    for flat in (false,true)
+        X=[(-6.,0.,0.),(6.,0.,0.),(-1.,5.,-5.),
+           (-6.,0.,e),(6.,0.,e),(.5,-3.,-4+e),
+           (-6.,0.,2e),(6.,0.,2e),(.25,0.,2+2e),
+           (-4.,0.,e),(4.,0.,e),(-2.,1.,1+e),
+           (-4.,0.,3e),(4.,0.,3e),(-1.,2.,1+3e),
+           (-4.,0.,4e),(4.,0.,4e),(0.,0.,-3+4e),
+           (-1.,0.,3e),(-2.,0.,3e),flat ? (-1.5,-2.,-1+3e) : (-1.5,1.,-2+3e)]
+        F=[(i,i+1,i+2) for i in 1:3:length(X)]
+        a=MeshAnalysis(X,F)
+        ids=first.(a.panels.sides)
+        source=Dict(id=>k for (k,id) in enumerate(ids))
+        bases(h)=Dict(key=>sort!([source[i] for i in src]) for (key,src) in
+            zip(h.edges,h.sources) if any(in(ids),src))
+        edges=[(1,10),(10,20),(19,20),(11,19),(2,11)]
+        long=collect(1:3)
+        both=collect(1:6)
+        allarms=collect(1:7)
+        covered=[long,both,allarms,both,long]
+        for arm in (long,both,allarms,[1],[4],[7])
+            mask=falses(length(a.panels.edges))
+            mask[ids[arm]].=true
+            want=Dict(s=>intersect(arm,c) for (s,c) in zip(edges,covered) if !isdisjoint(arm,c))
+            @test bases(ray_segments(a,mask))==want
+        end
+        expected=Dict(zip(edges,covered))
+        flat && (expected[(19,20)]=[1,2,3,4,6])
+        @test bases(ray_segments(a,.001))==expected
+        layout=facet_segments(X,F)
+        lit=bases(confirmed_intervals(a,(s=>:crease for s in layout.edges)))
+        @test lit==Dict((1,2)=>[1],(4,10)=>[2],(5,11)=>[2],(7,8)=>[3],(10,11)=>[2,4],
+            (13,20)=>[5],(14,19)=>[5],(16,17)=>[6],(19,20)=>[5,7])
+    end
+end
+
+@testset "Cuts of different arms on one assembled base" begin
+    # Three full copies, with finite transverse displacement. The last
+    # two triangles each share part of a different original copy.
+    e = 2.0^-28
+    f = [(i,i+1,i+2) for i in 1:3:15]
+    for h in (-1.,1.), flip in (true,false)
+        x = [(-4.,0.,0.),(4.,0.,0.),(0.,3.,-2.),
+             (-4.,0.,e),(4.,0.,e),(0.,-3.,-2+e),
+             (-4.,0.,2*e),(4.,0.,2*e),(0.,0.,2+2*e),
+             (-3.,0.,e),(h,0.,e),((h-3)/2,2.,-1+e),
+             (-h,0.,2*e),(3.,0.,2*e),((3-h)/2,1.,1+2*e)]
+        y = flip ? [(-u,v,-w) for (u,v,w) in x] : x
+        a = MeshAnalysis(y,flip ? reverse(reverse.(f)) : f)
+        parents = [only(findall(==((i,j)),a.panels.edges)) for (i,j,_) in f]
+        # Each open interval must have exactly the selected parents.
+        # Test the two short arms alone, with a full arm, and the
+        # automatic path. A masked child still supplies its cuts.
+        for take in ([2], [4,5], [1,2,3,4,5], nothing)
+            mask = falses(length(a.panels.edges))
+            chosen = isnothing(take) ? (1:5) : take
+            mask[parents[chosen]] .= true
+            s = isnothing(take) ? ray_segments(a,0.001) : ray_segments(a,mask)
+            base = [i for (i,p) in enumerate(s.sources) if !isdisjoint(parents,p)]
+            ranges = [minmax(x[u][1],x[v][1]) for (u,v,_) in f]
+            for t in (-3.5,-2.,0.,2.,3.5)
+                want = sort([parents[i] for i in chosen if ranges[i][1]<t<ranges[i][2]])
+                spans(u,v) = min(x[u][1],x[v][1]) < t < max(x[u][1],x[v][1])
+                @test [s.sources[i] for i in base if spans(s.edges[i]...)] ==
+                      (isempty(want) ? Vector{Int}[] : [want])
+            end
+            if 2 in chosen
+                @test length(base)==5
+                @test length(Set(Iterators.flatten(s.edges[base])))==6
+            end
+        end
+    end
+end
+
+@testset "An exact subdivision and a narrow gap on different arms" begin
+    e = 2.0^-28
+    f = [(i,i+1,i+2) for i in 1:3:15]
+    for dx in (0.,2.0^-36), flip in (true,false)
+        x = [(-4.,0.,0.),(4.,0.,0.),(0.,3.,-2.),
+             (-4.,0.,e),(4.,0.,e),(0.,-3.,-2+e),
+             (-4.,0.,2*e),(4.,0.,2*e),(0.,0.,2+2*e),
+             (-3.,0.,e),(0.,0.,e),(-1.5,2.,-1+e),
+             (dx,0.,2*e),(3.,0.,2*e),((dx+3)/2,1.,1+2*e)]
+        y = flip ? [(-u,v,-w) for (u,v,w) in x] : x
+        a = MeshAnalysis(y,flip ? reverse(reverse.(f)) : f)
+        ids = [only(findall(==((i,j)),a.panels.edges)) for (i,j,_) in f]
+        select = falses(length(a.panels.edges))
+        select[ids] .= true
+        for s in (ray_segments(a,select),ray_segments(a,.001))
+            base = [i for (i,p) in enumerate(s.sources) if !isdisjoint(ids,p)]
+            tips = intersect(Set(Iterators.flatten(s.edges[base])),Set((11,13)))
+            if iszero(dx)
+                @test length(tips)==1
+                @test length(base)==4
+                @test sort(length.(s.sources[base]))==[3,3,4,4]
+            else
+                @test tips==Set((11,13))
+            end
+        end
+        # The assembly does not change the literal drawing.
+        layout = facet_segments(y,f)
+        lit = confirmed_intervals(a,[s=>:crease for s in layout.edges])
+        @test (10,11) in lit.edges
+        @test (13,14) in lit.edges
+        @test y==Tuple.(a.points)
+    end
+end
+
+@testset "Guards for transfers between displaced copies" begin
+    U = SVector{3,Float64}
+    mesh = (facets=[(1,2,3)],)
+    for p in (-600,0,600)
+        w = ldexp(1.,p)
+        q = ldexp(w,-28)
+        x = U[(0.,0.,0.),(w,0.,0.),(w/2,w,0.),(0.,0.,q)]
+        @test MC.safe_stations(x,mesh,[1,2,3],[1,2,3],[4,2,3])
+        x[3] = U(w/2,q,0.)
+        @test !MC.safe_stations(x,mesh,[1,2,3],[1,2,3],[4,2,3])
+        y = U[(0.,0.,0.),(w,0.,0.),(w/2,0.,0.),
+              (q,0.,q),(w+q,0.,q),(w/2+q,0.,q)]
+        moved = Dict(4=>1,5=>2)
+        @test MC.interior_pairs(y,[[1,3,2],[5,6,4]],moved)==[(3,6)]
+        y[6] = U(w/2,0.,q)
+        @test isempty(MC.interior_pairs(y,[[1,3,2],[5,6,4]],moved))
+    end
+end

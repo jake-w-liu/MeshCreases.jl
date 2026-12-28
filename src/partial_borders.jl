@@ -17,14 +17,19 @@ function partial_borders(X, F, panels, valid, support, reason)
     result = Dict{Int,RimPieces}()
     (count(==(:boundary),support) >= 2 || any(==(:boundary),panels.kind)) || return result
     other = zeros(Int,length(support))
+    occupied = falses(length(support))
     for (j,sides) in enumerate(panels.sides)
-        if !valid[j]
+        resolved = valid[j]
+        if !resolved
             a,b,c = F[j]
-            resolves_height(X[a],X[b],X[c],256eps()) || continue
+            has_span(X[a],X[b],X[c]) || continue
+            resolved = resolves_in_isolation(X[a],X[b],X[c])
         end
         for k in 1:3
             i = sides[k]
             iszero(i) && continue
+            occupied[i] = true
+            resolved || continue
             support[i] === :boundary || panels.kind[i] === :boundary || continue
             # A recount can leave one supported neighbor on an
             # originally internal or irregular side. Do not discard
@@ -63,8 +68,10 @@ function partial_borders(X, F, panels, valid, support, reason)
     filter!(p -> overlap(p...),lines)
     isempty(lines) && return result
 
+    # Internal or unsupported sides can still obstruct a join. An
+    # interval belonging only to collapsed triangles supplies no wall.
     for (i,(a,b)) in enumerate(panels.edges)
-        iszero(other[i]) || continue
+        occupied[i] && iszero(other[i]) || continue
         ids = get(lines,facet_line(X[a],X[b]),nothing)
         isnothing(ids) || push!(ids,i)
     end
@@ -153,6 +160,35 @@ function align_rims!(rims,groups)
             edges[i] = minmax(get(moved,u,u),get(moved,v,v))
         end
         filter!(e -> e[1] != e[2],edges)
+    end
+    for g in groups
+        isnothing(g.ray_paths) || route_rims!(rims,g)
+    end
+end
+
+# Keep the individual decisions on exposed and folded pieces. A cut
+# from another arm subdivides such a piece, never a missing flat seam.
+function route_rims!(rims,g)
+    owners = Dict{Int,Vector{Int}}()
+    for (i,j) in g.mapping
+        haskey(rims,i) && push!(get!(Vector{Int},owners,j),i)
+    end
+    for (j,e) in g.profile.base.parts
+        haskey(owners,j) && haskey(g.ray_paths,e) || continue
+        path = g.ray_paths[e]
+        rank = Dict(v=>l for (l,v) in enumerate(path))
+        for i in owners[j], edges in (rims[i].exposed,rims[i].folds)
+            for h in 1:length(edges)
+                u,v = edges[h]
+                haskey(rank,u) && haskey(rank,v) || continue
+                l,r = minmax(rank[u],rank[v])
+                r > l+1 || continue
+                edges[h] = minmax(path[l],path[l+1])
+                for k in l+2:r
+                    push!(edges,minmax(path[k-1],path[k]))
+                end
+            end
+        end
     end
 end
 

@@ -292,6 +292,39 @@ function detached_rim(mesh, e, middle, found, radius)
     return true
 end
 
+# The closest mate of a long side can be a separate short piece
+# far from its midpoint. Use the opposite rim here for a reciprocal
+# slit or a collinear overlap, including folds too steep for a slit.
+# Other nearby contacts still need the full section test.
+function midpoint_rim(mesh, facing, e, found, middle, radius)
+    f,h = mesh.neighbors[e]
+    h in (BORDER,GAP) || return 0
+    X = mesh.points
+    a,b = mesh.edges[e]
+    t = X[b]-X[a]
+    for g in found
+        g == f && continue
+        for j in mesh.facet_edges[g]
+            mesh.neighbors[j][2] in (BORDER,GAP) || continue
+            u,v = mesh.edges[j]
+            d = X[v]-X[u]
+            norm(cross(t,d)) <= 128eps()*norm(t)*norm(d) || continue
+            distance_from_edge(mesh,j,middle) <= 3radius || continue
+            get(facing,j,0) == e && return j
+            length(found) == 2 || continue
+            (has_span(X[a],X[b],X[u]) || has_span(X[a],X[b],X[v])) && continue
+            k = argmax(abs.(t))
+            l,r = minmax(X[u][k],X[v][k])
+            l <= middle[k] <= r || continue
+            c = mesh.facets[f][next_side(next_side(side_of(mesh,f,e)))]
+            d0 = mesh.facets[g][next_side(next_side(side_of(mesh,g,j)))]
+            panel_kind(X[a],X[b],X[c],X[d0]) === :overlap && continue
+            return j
+        end
+    end
+    return 0
+end
+
 """
 For every joint the turn between the walls that meet there and the turn that these walls explain by their bend: at a gap,
 and where another wall touches an edge. The turn is infinite if more than two walls meet. All other edges get `NaN`.
@@ -303,11 +336,14 @@ function turns_at_joints(walls::Walls, across, radius; paired_borders=false)
     partial = falses(length(mesh.edges))
     bend(e, f) = first_row!(walls.patch, mesh, e, f, walls.stops, walls.settings).mean
     direction(e) = mesh.points[mesh.edges[e][2]] - mesh.points[mesh.edges[e][1]]
-    for (e, other) in across
+    function paired_turn!(e,other)
         turns[e] = turn_across_gap(mesh, e, other; stable=paired_borders)
         # Facets of the same orientation pass a common border in opposite directions.
         same = dot(direction(e), direction(other)) < 0 ? 1 : -1
         bends[e] = abs(bend(e, mesh.neighbors[e][1]) + same * bend(other, mesh.neighbors[other][1]))
+    end
+    for (e,other) in across
+        paired_turn!(e,other)
     end
     runs = nothing
     facing = paired_borders ? Dict(across) : nothing
@@ -329,16 +365,26 @@ function turns_at_joints(walls::Walls, across, radius; paired_borders=false)
         # same straight rim. A third sheet still needs the contact test.
         if paired_borders
             other = get(facing,e,0)
-            if other > 0
-                length(found)==2 && mesh.neighbors[other][1] in found && continue
-                tip = gap_tip(mesh,facing,e,other,found)
-                tip === :uniform && continue
+            j = other
+            if other == 0 || !(mesh.neighbors[other][1] in found)
+                actual = midpoint_rim(mesh,facing,e,found,middle,radius)
+                actual > 0 && (j = actual)
+            end
+            if j > 0
+                tip = gap_tip(mesh,facing,e,j,found)
                 if tip === :split
                     turns[e] = Inf
                     continue
                 end
-                isnothing(runs) && (runs = gap_runs(mesh))
-                same_gap_run(runs,mesh,e,other,found) && continue
+                matched = tip === :uniform || (length(found)==2 && mesh.neighbors[j][1] in found)
+                if !matched
+                    isnothing(runs) && (runs = gap_runs(mesh))
+                    matched = same_gap_run(runs,mesh,e,j,found)
+                end
+                if matched
+                    j == other || paired_turn!(e,j)
+                    continue
+                end
             end
         end
         number, turn, outer = meeting_walls(mesh, e, found, radius)

@@ -467,3 +467,80 @@ end
         end
     end
 end
+
+@testset "Collapsed sides and narrow fins beside mixed partial joins" begin
+    X = [(0.,0.,0.),(24.,0.,0.),(12.,6.,0.),
+         (1.,0.,0.),(4.,0.,0.),(2.5,-2.,0.),
+         (6.,0.,0.),(12.,0.,0.),(9.,-4.,3.)]
+    F = [(1,2,3),(5,4,6),(8,7,9)]
+    # A flat contact on [1,4] and a fold on [6,12]. Adding an
+    # unrelated collapsed triangle cannot open the flat interval.
+    for tail in ([(17.,0.,0.),(18.,0.,0.),(18.,0.,0.)],
+                 [(17.,0.,0.),(18.,0.,0.),(17.5,0.,0.)],
+                 [(1.5,0.,0.),(3.25,0.,0.),(2.25,0.,0.)])
+        a = MeshAnalysis(vcat(X,tail),vcat(F,[(10,11,12)]))
+        @test all(haskey(a.rims,i) for i in (1,4,7))
+        for wave in (1/16,128.)
+            h = ray_segments(a,wave)
+            # [6,12] reaches the midpoint. Its inclination
+            # atan(3/4) exceeds the short-wave cutoff only.
+            want = Set([(1,4),(5,7),(2,8)])
+            wave == 1/16 && push!(want,(7,8))
+            @test Set(e for (e,v) in zip(h.edges,h.sources) if 1 in v) == want
+            @test any(7 in v for v in h.sources) == (wave==1/16)
+            @test all(v -> 4 ∉ v,h.sources)
+            @test Set(Iterators.flatten(h.sources)) == Set(findall(decide(a,wave).ray))
+            want = falses(length(a.panels.edges))
+            want[4] = true
+            @test ray_segments(a,want) == (edges=[(4,5)],sources=[[4]])
+        end
+    end
+
+    # Local width 3 normalizes to 1.5. The height of the fin in
+    # that frame is 1.5k eps, compared with 3k eps / 16 for the
+    # assembly. A third wall resolved locally excludes the join.
+    for k in (64,96,196,256,320,960)
+        Y = vcat(X,[(2.5,0.,3k*eps())])
+        a = MeshAnalysis(Y,vcat(F,[(4,5,10)]))
+        @test isempty(a.rims) == (1.5k > 128)
+        h = ray_segments(a,1/16)
+        @test any(1 in v && first(e)==1 for (e,v) in zip(h.edges,h.sources))
+        opens = any(1 in v && min(Y[p][1],Y[q][1]) < 2.5 < max(Y[p][1],Y[q][1])
+                    for ((p,q),v) in zip(h.edges,h.sources))
+        @test opens == (1.5k > 128)
+    end
+end
+
+@testset "A longer side can face different rims at its midpoint" begin
+    # Two remote creases have angles atan(1/2) and pi/4.
+    # At the midpoint the opposite panel is flat, even if the
+    # nearest gap partner is a different panel.
+    X = [(0.,0.,0.),(24.,0.,0.),(12.,6.,0.),
+         (1.,0.,0.),(4.,0.,0.),(2.5,-2.,0.),
+         (5.,0.,0.),(9.,0.,0.),(7.,-2.,1.),
+         (13.,0.,0.),(11.,-3.,0.),
+         (15.,0.,0.),(16.,0.,0.),(15.5,-1.,-1.),
+         (19.,0.,0.),(22.,0.,0.),(20.5,-2.,0.)]
+    arms = [(1,2,3),(4,5,6),(7,8,9),(8,10,11),(12,13,14),(15,16,17)]
+    for spin in (false,true)
+        sim(x,y,z) = (2x+2y-z+81,-x+2y+2z-39,2x-y+2z+11)
+        Y = spin ? [sim(p...) for p in X] : X
+        F = spin ? reverse(reverse.(arms)) : arms
+        a = MeshAnalysis(Y,F)
+        ids = [only(findall(==((i,j)),a.panels.edges)) for (i,j,k) in arms]
+        for (w,keep) in ((1/16,[3,5]),(96.,[5]),(128.,Int[]))
+            wave = (spin ? 3 : 1)*w
+            s = decide(a,wave)
+            h = ray_segments(a,wave)
+            @test all(==(:undecided),s.decision[ids])
+            @test all(==(:joint),s.reason[ids])
+            @test findall(s.ray[ids]) == [1;keep]
+            @test Set(e for (e,v) in zip(h.edges,h.sources) if first(ids) in v) ==
+                  Set([(1,4),(5,7),(10,12),(13,15),(2,16)])
+            for j in keep
+                e = a.panels.edges[ids[j]]
+                @test only(v for (q,v) in zip(h.edges,h.sources) if q==e) == [ids[j]]
+            end
+        end
+    end
+end

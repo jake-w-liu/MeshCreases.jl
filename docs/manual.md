@@ -526,11 +526,26 @@ The panel geometry used to decide physical labels keeps its own
 vertices. If moving a ray endpoint would break a resolved overlap,
 the ray follows the original subdivision through the new endpoint
 numbers. The route uses all supported sides in the group, even if
-the mask selects just the long side. The largest displacement must
-be less than a quarter of the smallest projected step and the
-intervals must still advance in order. Otherwise the method checks
-overlap at the final positions. For literal drawing coordinates use
-`confirmed_segments` or `confirmed_intervals`.
+the mask selects just the long side. An overlap on any full copy
+can divide the common path. A shorter side shares these cuts only
+through intervals it covered on the original line.
+
+Two copies of one assembled edge can have subdivisions at the same
+fraction of their lengths. For example, a short panel ends halfway
+along one copy and another starts halfway along the second. The
+method compares fractions exactly in the stored coordinates, with
+both copies oriented toward the same end. Joining the two interior
+points requires the displacement on each affected triangle to be
+less than a quarter of its smallest altitude. The method also checks
+the order of the cuts. Matching fractions alone cannot establish
+that the two original walls touch.
+
+A transferred path requires the largest displacement to be less
+than a quarter of the smallest projected step, with all pieces
+still advancing in order. If a transfer fails, the method tests
+overlap at the final positions. Distinct paths can remain close in
+this case. For literal drawing coordinates use `confirmed_segments`
+or `confirmed_intervals`.
 
 A fin may meet two panels that already share a whole side. When selected
 segments overlap on exactly the same line in the representative input coordinates, the
@@ -549,10 +564,20 @@ contributes no ray. A join requires a positive length of
 contact on exactly the same line. A third incident panel, a pair on
 the same side of a plane or an internal edge excludes the connected
 overlap from this rule. A panel resolved in isolation still counts
-toward that test even if the assembly fit loses it. Only a side
-supported by the assembly or by the isolated component rule below
-can contribute an automatic ray. Elsewhere the ordinary assembly estimates
-apply. Use `facet_segments` to inspect the raw panel incidence.
+toward that test even if the assembly fit loses it. A triangle
+of zero area supplies no wall. When several short rims face one
+long side, the estimate for the long side checks which rim meets
+its midpoint. Each short rim has its own estimate. An exposed
+piece can keep the whole-side flag on even when a fold drops out
+at a longer wavelength.
+
+A fold contributes if either covering parent proposes it. A steep
+fold at the midpoint can therefore keep a weaker fold farther along
+the same side, even when the shorter parent would omit that fold.
+Only a side supported by the assembly or by the isolated component
+rule below can contribute an automatic ray. Elsewhere the ordinary
+assembly estimates apply. Use `facet_segments` to inspect the raw
+panel incidence.
 
 For the two triangles in the partial join example above, the automatic
 list contains both free thirds of the long base. The central third

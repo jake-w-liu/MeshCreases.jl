@@ -92,6 +92,16 @@ function resolved_in_frame(a,b,c)
     return area > 128eps()*width
 end
 
+# Use the same single-face test during assembly and when counting
+# neighbors that may have disappeared at a larger group scale.
+# The caller has already established positive area.
+function resolves_in_isolation(a,b,c)
+    resolves_height(a,b,c,256eps()) && return true
+    ordered = sort!([a,b,c]; by=x -> Tuple(x .+ 0.0))
+    Y,_ = local_frame(ordered)
+    return resolved_in_frame(Y...)
+end
+
 # A soup of independently rounded facets can close to a shell, while
 # every edge of the input remains a boundary. Treat the join as a model
 # of the wall only with complete, one-to-one facet correspondence,
@@ -214,18 +224,191 @@ function junction_path(X,ids,moved)
     return 4drift < step && ordered_ray(X,path,k) ? path : nothing
 end
 
-# Use all supported sides in this group, including unselected ones.
-# The route of a long edge must not change when a child is masked.
-function junction_paths(X,b,panel,ray)
-    moved = Dict(panel[i]=>ray[i] for i in eachindex(ray) if ray[i]!=panel[i])
-    ids = unique!(Int[e for (_,e) in b.parts])
-    sides = [map(v -> panel[v],b.mesh.edges[e]) for e in ids]
-    paths = Dict{Int,Vector{Int}}()
-    for (k,line) in facet_cuts(X,sides)
-        path = junction_path(X,line,moved)
-        isnothing(path) || (paths[ids[k]] = path)
+# Match positions along complete copies of the same junction by
+# affine parameter. Projection alone cannot exclude a narrow gap.
+function interior_pairs(X,lines,moved)
+    ends = (0,0)
+    table = Dict{Rational{BigInt},Int}()
+    pairs = Tuple{Int,Int}[]
+    for line in lines
+        i,j = first(line),last(line)
+        u,v = get(moved,i,i),get(moved,j,j)
+        u==v && return nothing
+        a,b = minmax(u,v)
+        ends==(0,0) || ends==(a,b) || return nothing
+        ends = (a,b)
+        A,B = u<v ? (i,j) : (j,i)
+        for l in 2:length(line)-1
+            w = line[l]
+            p,q,z = integer_frame(X[A],X[B],X[w])
+            k = argmax(abs.(q-p))
+            t = (z[k]-p[k])//(q[k]-p[k])
+            y = get!(table,t,w)
+            get(moved,w,w)==get(moved,y,y) || push!(pairs,(y,w))
+        end
     end
+    return pairs
+end
+
+# Compare movement with a quarter of the smallest altitude of
+# each affected face. Use integers so the guard works at any scale.
+function safe_stations(X,m,panel,ray,next)
+    for face in m.facets
+        any(i -> ray[i]!=next[i],face) || continue
+        a,b,c = face
+        p,q,r,u,v,w = integer_frame(X[panel[a]],X[panel[b]],X[panel[c]],
+                                     X[next[a]],X[next[b]],X[next[c]])
+        step = max(dot(p-u,p-u),dot(q-v,q-v),dot(r-w,r-w))
+        longest = max(dot(p-q,p-q),dot(p-r,p-r),dot(q-r,q-r))
+        area = cross(q-p,r-p)
+        16step*longest < dot(area,area) || return false
+    end
+    return true
+end
+
+function station_candidate(X,m,panel,ray,moved,tracks,frame)
+    original,source,Y,center,roots = frame
+    affected = Int[]
+    partners = Tuple{Int,Int}[]
+    for (e,lines) in tracks
+        length(lines)>1 && m.neighbors[e][2]==JUNCTION || continue
+        both = interior_pairs(X,lines,moved)
+        (isnothing(both) || isempty(both)) && continue
+        push!(affected,e)
+        append!(partners,both)
+    end
+    isempty(partners) && return nothing
+    parent = copy(roots)
+    index = Dict(v=>j for (j,v) in enumerate(original))
+    for (a,b) in partners
+        unite!(parent,index[a],index[b])
+    end
+    for j in eachindex(parent)
+        parent[j] = find_root(parent,j)
+    end
+    next = segment_vertices(original,source,Y,center,parent)[parent]
+    safe_stations(X,m,panel,ray,next) || return nothing
+    return next,affected
+end
+
+# An assembled edge may have several complete copies. Before their
+# endpoints move, each copy has its own exact overlaps. A station from
+# any one of these copies also divides all arms on the common path.
+function junction_paths(X,b,panel,ray,frame)
+    moved = Dict(panel[i]=>ray[i] for i in eachindex(ray) if ray[i]!=panel[i])
+    m = b.mesh
+    arms = Tuple{Int,NTuple{2,Int}}[]
+    for (f,t) in enumerate(m.facets), k in 1:3
+        iszero(b.connection.side[f][k]) && continue
+        side = minmax(panel[t[k]],panel[t[next_side(k)]])
+        push!(arms,(m.facet_edges[f][k],side))
+    end
+    unique!(arms)
+    cuts = facet_cuts(X,last.(arms))
+    tracks = Dict{Int,Vector{Vector{Int}}}()
+    for (i,line) in cuts
+        push!(get!(Vector{Vector{Int}},tracks,first(arms[i])),line)
+    end
+    trial = station_candidate(X,m,panel,ray,moved,tracks,frame)
+    if !isnothing(trial)
+        next,affected = trial
+        proposed = Dict(panel[i]=>next[i] for i in eachindex(next) if next[i]!=panel[i])
+        alt = Dict(e=>copy(lines) for (e,lines) in tracks)
+        routes = assemble_paths(X,m,proposed,alt,arms,cuts)
+        if !isnothing(routes) && all(e -> haskey(routes,e),affected)
+            copyto!(ray,next)
+            return routes
+        end
+    end
+    return assemble_paths(X,m,moved,tracks,arms,cuts)
+end
+
+function assemble_paths(X,m,moved,tracks,arms,cuts)
+    paths = Dict{Int,Vector{Int}}()
+    for (e,lines) in tracks
+        length(lines)==1 || continue
+        path = junction_path(X,only(lines),moved)
+        isnothing(path) || (paths[e] = path)
+    end
+    isempty(cuts) || shared_paths!(paths,tracks,X,moved,arms,cuts,length(m.edges))
     return isempty(paths) ? nothing : paths
+end
+
+# Transfer new cuts to a shorter overlapping side only through a
+# common, exact open interval before the move. An undivided child can
+# be precisely one such interval. No near miss or crossing qualifies.
+function shared_paths!(paths,tracks,X,moved,arms,cuts,n)
+    move(v) = get(moved,v,v)
+    owners = Dict{NTuple{2,Int},Vector{Int}}()
+    for (e,lines) in tracks, line in lines, i in 2:length(line)
+        push!(get!(Vector{Int},owners,minmax(line[i-1],line[i])),e)
+    end
+    for (i,(e,side)) in enumerate(arms)
+        !haskey(cuts,i) && haskey(owners,side) || continue
+        push!(get!(Vector{Vector{Int}},tracks,e),collect(side))
+        push!(owners[side],e)
+    end
+    # A short undivided arm can carry cuts from another copy of its
+    # own span. Resolve all candidate positions before checking any
+    # path, or conflicting cuts could make the first visited edge win.
+    pending = Set(e for (e,lines) in tracks if length(lines)>1)
+    isempty(pending) && return
+    knots = Dict(e=>Set(move(v) for line in lines for v in line) for (e,lines) in tracks)
+    function ends(e)
+        line = first(tracks[e])
+        return move(first(line)),move(last(line))
+    end
+    function axis(e)
+        a,b = ends(e)
+        return argmax(abs.(X[b]-X[a]))
+    end
+    changed = copy(pending)
+    component = collect(1:n)
+    while !isempty(pending)
+        e = pop!(pending)
+        k = axis(e)
+        path = sort!(collect(knots[e]);by=v -> X[v][k])
+        rank = Dict(v=>i for (i,v) in enumerate(path))
+        for line in tracks[e], j in 2:length(line)
+            u,v = line[j-1],line[j]
+            l,r = minmax(rank[move(u)],rank[move(v)])
+            r > l+1 || continue
+            for other in owners[minmax(u,v)]
+                other == e && continue
+                # An open interval excludes either endpoint, including
+                # any coincident projected stations in the sorted list.
+                for i in l+1:r-1
+                    x = path[i]
+                    X[path[l]][k] < X[x][k] < X[path[r]][k] || continue
+                    unite!(component,e,other)
+                    push!(changed,other)
+                    x in knots[other] && continue
+                    push!(knots[other],x)
+                    push!(pending,other)
+                end
+            end
+        end
+    end
+    # Require every participating subspan to resolve its own axis.
+    # One failed ordering vetoes all routes that depend on it.
+    failed = Set{Int}()
+    for e in changed
+        lines = tracks[e]
+        a,b = ends(e)
+        k = axis(e)
+        path = sort!(collect(knots[e]);by=v -> X[v][k])
+        drift = maximum(maximum(abs,X[move(v)]-X[v]) for line in lines for v in line)
+        step = minimum(abs(X[line[j]][k]-X[line[j-1]][k]) for line in lines for j in 2:length(line))
+        if minmax(first(path),last(path)) == minmax(a,b) && ordered_ray(X,path,k) &&
+           4drift < step && all(j -> X[path[j]][k]-X[path[j-1]][k] > 4drift,2:length(path))
+            paths[e] = path
+        else
+            push!(failed,find_root(component,e))
+        end
+    end
+    for e in changed
+        find_root(component,e) in failed && delete!(paths,e)
+    end
 end
 
 # A discarded triangle remains in the input map and can make a side
@@ -398,10 +581,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
     # one-face group. A face already unresolved there cannot set a scale.
     for (i,(a,b,c)) in enumerate(F)
         valid_faces[i] || continue
-        resolves_height(X[a],X[b],X[c],256eps()) && continue
-        ordered = sort!([X[a],X[b],X[c]]; by=x -> Tuple(x .+ 0.0))
-        Y, _ = local_frame(ordered)
-        resolved_in_frame(Y...) && continue
+        resolves_in_isolation(X[a],X[b],X[c]) && continue
         valid_faces[i] = false
         for e in panels.sides[i]
             reason[e] === :joint || (reason[e] = :errors)
@@ -536,7 +716,8 @@ function MeshAnalysis(points, triangles; settings=Settings())
                 roots[i] = find_root(roots,i)
             end
             ray_vertex = segment_vertices(original,source,Y,center,roots)[roots]
-            paths = junction_paths(X,b,panel_vertex,ray_vertex)
+            frame = (original,source,Y,center,roots)
+            paths = junction_paths(X,b,panel_vertex,ray_vertex,frame)
         end
         group = AnalysisGroup(profile,power,mapping,original,ldexp(ulp,power),
                               ray_vertex,source,panel_vertex,paths)
