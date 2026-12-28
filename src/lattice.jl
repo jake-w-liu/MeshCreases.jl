@@ -27,7 +27,7 @@ end
 # lattice only from an open, completely sampled rectangular patch.
 # In space the four sides need not be straight. Their departures
 # from their endpoint chords must have a common direction.
-function height_lattice(E)
+function height_lattice(E; graded=false)
     m=E.mesh
     length(m.facets)>=64 || return nothing
     free=NTuple{2,Int}[]
@@ -57,6 +57,15 @@ function height_lattice(E)
     h=min(norm(u),norm(v))
     h>100tol && norm(cross(u,v))>.5norm(u)*norm(v) || return nothing
     frame=inv(hcat(u,v,n))
+    # Opposite sides may share a grid with unequal steps. In that
+    # case use their observed stations and require complete alignment.
+    # The separate nearly uniform fit also admits jitter within a cell.
+    slop=4tol/h
+    xs=graded ? [(frame*(at(a+i)-at(a)))[1] for i in 0:p] : Float64[]
+    ys=graded ? [(frame*(at(a-j)-at(a)))[2] for j in 0:q] : Float64[]
+    if graded
+        all(>(16slop),diff(xs)) && all(>(16slop),diff(ys)) || return nothing
+    end
     ids=fill((0,0),length(X))
     z=fill(NaN,p+1,q+1)
     xx,yy=similar(z),similar(z)
@@ -64,8 +73,15 @@ function height_lattice(E)
         ids[i]!=(0,0) && continue
         x,y,t=frame*(X[i]-at(a))
         -.25<=x<=p+.25 && -.25<=y<=q+.25 || return nothing
-        l,k=round(Int,x),round(Int,y)
-        max(abs(x-l),abs(y-k))<.3 || return nothing
+        if graded
+            l=searchsortedfirst(xs,x-slop)-1
+            k=searchsortedfirst(ys,y-slop)-1
+            l<=p && k<=q || return nothing
+            max(abs(x-xs[l+1]),abs(y-ys[k+1]))<=slop || return nothing
+        else
+            l,k=round(Int,x),round(Int,y)
+            max(abs(x-l),abs(y-k))<.3 || return nothing
+        end
         isnan(z[l+1,k+1]) || return nothing
         z[l+1,k+1]=t
         xx[l+1,k+1],yy[l+1,k+1]=x+1,y+1
@@ -73,7 +89,6 @@ function height_lattice(E)
     end
     # Each cell must have two triangles sharing the same diagonal.
     cells=zeros(Int8,p,q)
-    slop=4tol/h
     projected(t)=Vec2(xx[t...],yy[t...])
     for f in m.facets
         r,s,t=map(i->ids[i],f)
@@ -141,9 +156,9 @@ profile_error(v)=max(norm(v),sqrt(length(v))*maximum(abs,v)/2)
 # measured column. Allow the same smooth height bumps in both fits.
 # First project out the polynomial and any hinge, then eliminate
 # the amplitude by normalizing the projected bend.
-function bend_residual(Q,r,centers,x,m,kind)
+function bend_residual(Q,r,centers,x,m,kind;rounded=.25)
     seeds=NTuple{3,Float64}[]
-    lower=kind<=4 ? .75 : .25
+    lower=kind<=4 ? .75 : rounded
     upper=(m-1)/3
     # Reuse storage for all trial centers and widths. The full
     # grid can have several hundred times as many points as columns.
@@ -184,7 +199,7 @@ function bend_residual(Q,r,centers,x,m,kind)
         offset<0 && l-1 in centers && continue
         c=l+offset
         2<=c<=m-1 || continue
-        for k in (kind<=4 ? -1 : -4):ceil(Int,2log2(upper))
+        for k in floor(Int,2log2(lower)):ceil(Int,2log2(upper))
             w=clamp(exp2(k/2),lower,upper)
             loss=value(c,w,false)
             isfinite(loss) && push!(seeds,(loss,c,w))
@@ -323,19 +338,277 @@ function grid_profile(z,X,Y,slop,tol,certain)
     return result
 end
 
-function lattice_turns!(votes,E,fit,sections)
+# Remove an independent quadratic in x from every transverse row.
+# If a slope jump varies along a column, the remaining variation
+# from row to row must lie along a single projected hinge. Locate
+# that hinge again on the mean profile, then check every jump sign.
+function graded_hinge(z,X,Y,slop,tol,certain,prior=nothing;unit=0.)
+    m,n=size(z)
+    5<=m<=33 || return nothing
+    x=vec(sum(X,dims=2))/n
+    y=vec(sum(Y,dims=1))/m
+    all(>(16slop),diff(x)) && all(>(16slop),diff(y)) || return nothing
+    for j in 1:n, i in 1:m
+        max(abs(X[i,j]-x[i]),abs(Y[i,j]-y[j]))<=slop || return nothing
+    end
+    a=(2x .- x[1] .- x[end])/(x[end]-x[1])
+    # Preserve the source spacing after a change of origin. No more
+    # than one part in certain of the positional tolerance can count
+    # as arithmetic error, even far from the coordinate origin.
+    noise=min(4unit,tol/max(1.,certain))
+    arithmetic(v)=max(128eps()*norm(v),sqrt(length(v))*noise)
+    B=hcat(ones(m),a,a.^2)
+    F=qr(B)
+    minimum(abs,diag(F.R))>sqrt(eps())*sqrt(m) || return nothing
+    P=Matrix(F.Q)
+    R=z-P*(P'*z)
+    if m<9
+        # Two stations beyond each side of a knot and at least
+        # two unused degrees of freedom. Fit each row separately.
+        limit=max(arithmetic(z),sqrt(length(z))*tol/4)
+        norm(R)<=limit && return 0
+        m>=6 && norm(R)>certain*arithmetic(z) || return nothing
+        # A cubic is a smooth competitor of the same dimension.
+        v=a.^3
+        v-=P*(P'*v)
+        norm(v)>sqrt(eps())*sqrt(m) || return nothing
+        norm(R-v*((v'*R)/dot(v,v)))>SIMILAR*limit || return nothing
+        site=nothing
+        for i in 2:m-1
+            v=abs.(a .- a[i])
+            v-=P*(P'*v)
+            norm(v)>sqrt(eps())*sqrt(m) || return nothing
+            amplitudes=(v'*R)/dot(v,v)
+            loss=norm(R-v*amplitudes)
+            loss>SIMILAR*limit && continue
+            isnothing(site) && 3<=i<=m-2 && loss<=limit || return nothing
+            minimum(amplitudes)*maximum(amplitudes)>0 || return nothing
+            minimum(abs,amplitudes)*norm(v)>sqrt(m)*tol || return nothing
+            site=i
+        end
+        return site
+    end
+    variation=R .- sum(R,dims=2)/n
+    changing=maximum(abs,variation)>8tol
+    function supported(site)
+        changing || return true
+        site==0 && return false
+        kink=abs.(a .- a[site])
+        kink-=P*(P'*kink)
+        weight=(kink'*variation)/dot(kink,kink)
+        return maximum(abs,variation-kink*weight)<=8tol
+    end
+    result(k)=supported(k) ? k : nothing
+    B=hcat(ones(m),a,a.^2,a.^3,a.^4,a.^5,a.^6)
+    F=qr(B)
+    minimum(abs,diag(F.R))>sqrt(eps())*sqrt(m) || return nothing
+    axes=Matrix(F.Q)
+    heights=vec(sum(z,dims=2))/n
+    budget=2sqrt(m)*tol
+    # Repeated rows also reveal rounding left by an earlier mesh
+    # export, even after a change of frame. Compare the mean fit
+    # with the scatter of the individual projected rows. A smooth
+    # model with more parameters can interpolate the mean exactly
+    # on a short symmetric grid. Its improvement below this scale
+    # is insufficient evidence to discard a simpler fold.
+    scatter=norm(variation)/sqrt((m-3)*(n-1))
+    floor_error=max(arithmetic(heights),sqrt(m)*min(scatter,tol/max(1.,certain)))
+    # A previously fitted cubic with a localized bend and hinge may
+    # be much more accurate than another fit inside the tolerance.
+    # Require a clear improvement or an exact smooth explanation.
+    smooth_limit=budget
+    if !isnothing(prior)
+        D=hcat(view(B,:,1:4),abs.(a .- a[prior]))
+        H=Matrix(qr(D).Q)
+        r0=heights-H*(H'*heights)
+        old=profile_error(r0)
+        for kind in 1:4
+            old=min(old,bend_residual(H,r0,2:m-1,x,m,kind))
+        end
+        smooth_limit=min(budget,max(arithmetic(heights),old/certain))
+    end
+    # Compare the best measured hinge against a rounded or wavy
+    # alternative on the same background. If its amplitude varies
+    # with the row, require all the quartic residuals to be multiples
+    # of one shape. The scale cannot change sign across the rows.
+    function resolved_bend(hit=Inf)
+        H=view(axes,:,1:5)
+        y0=heights-H*(H'*heights)
+        if changing
+            norm(y0)>certain*budget || return nothing
+            rows=z-H*(H'*z)
+            scale=(y0'*rows)/dot(y0,y0)
+            minimum(scale)>0 && maximum(abs,rows-y0*scale)<=8tol || return nothing
+        end
+        stop=min(smooth_limit,max(arithmetic(heights),budget/8),hit/certain)
+        for kind in 1:6
+            bend_residual(H,y0,2:m-1,x,m,kind;rounded=1/32)<=stop && return 0
+        end
+        if m>=10
+            loss,freq=oscillation_fit(a,heights,view(B,:,1:5))
+            if loss<=stop
+                J=qr(hcat(view(B,:,1:5),sin.(freq*a),cos.(freq*a)))
+                minimum(abs,diag(J.R))>sqrt(eps())*sqrt(m) || return nothing
+                W=Matrix(J.Q)
+                profile_error(heights-W*(W'*heights))<=stop && return 0
+            end
+        end
+        return nothing
+    end
+    # Work from the least flexible background to the most flexible.
+    # At nine samples leave two independent residual components even
+    # for the largest fit. The same bound applies with a hinge.
+    for degree in 3:6
+        Q=view(axes,:,1:degree+1)
+        residual(u)=u-Q*(Q'*u)
+        r=residual(heights)
+        error=profile_error(r)
+        error<=smooth_limit && return result(0)
+        degree==6 && break
+        site=0
+        best=Inf
+        for i in 2:m-1
+            v=residual(abs.(a .- a[i]))
+            norm(v)>sqrt(eps())*sqrt(m) || return resolved_bend()
+            slope=dot(v,r)/dot(v,v)
+            err=profile_error(r-slope*v)
+            err>SIMILAR*budget && continue
+            # Keep two other samples on each side. A competing fit
+            # even at a less well supported site rules out the vote.
+            iszero(site) && 3<=i<=m-2 && err<=budget || return resolved_bend()
+            site=i
+            best=err
+        end
+        if !iszero(site)
+            error>certain*budget/2 || return resolved_bend()
+            # A smooth term of the same cost can absorb this hinge.
+            smooth=view(axes,:,degree+2)
+            profile_error(r-smooth*dot(smooth,r))>SIMILAR*budget || return resolved_bend()
+            # A freely placed smooth bend has three continuous
+            # parameters. A measured hinge contributes one. Compare
+            # a rounded competitor too, respecting this difference
+            # when the data fit the simpler model to roundoff.
+            if best>floor_error
+                resolved_bend(best)===0 && return 0
+                for kind in 1:6
+                    bend_residual(Q,r,2:m-1,x,m,kind)>SIMILAR*budget || return nothing
+                end
+            end
+            if changing
+                v=residual(abs.(a .- a[site]))
+                slopes=(v'*z)/dot(v,v)
+                minimum(slopes)*maximum(slopes)>0 || return nothing
+                minimum(abs,slopes)*norm(v)>sqrt(m)*tol || return nothing
+            end
+            return result(site)
+        end
+        if degree==4 && !changing
+            for kind in 1:6
+                bend_residual(Q,r,2:m-1,x,m,kind)<=smooth_limit && return result(0)
+            end
+        end
+    end
+    return resolved_bend()
+end
+
+# A fold can terminate where it meets a second fold. On a product
+# grid, first identify one change of slope per axis on a quadratic
+# background. The columns share its position, not its amplitude.
+function crossing_profile(z,X,slop,tol,certain)
+    m,n=size(z)
+    6<=m<=33 || return nothing
+    x=vec(sum(X,dims=2))/n
+    all(>(16slop),diff(x)) || return nothing
+    maximum(abs,X .- x)<=slop || return nothing
+    a=(2x .- x[1] .- x[end])/(x[end]-x[1])
+    F=qr(hcat(ones(m),a,a.^2))
+    minimum(abs,diag(F.R))>sqrt(eps())*sqrt(m) || return nothing
+    Q=Matrix(F.Q)
+    R=z-Q*(Q'*z)
+    maximum(abs,R)>certain*tol || return nothing
+    found=nothing
+    for i in 2:m-1
+        v=abs.(a .- a[i])
+        v-=Q*(Q'*v)
+        size0=maximum(abs,v)
+        size0>sqrt(eps()) || return nothing
+        v/=size0
+        jumps=(v'*R)/dot(v,v)
+        loss=maximum(abs,R-v*jumps)
+        loss>SIMILAR*tol && continue
+        isnothing(found) && 3<=i<=m-2 && loss<=tol || return nothing
+        found=(i,a,vec(jumps))
+    end
+    return found
+end
+
+# Between junctions the slope jump must vary linearly. A run can
+# be deleted only if every sample on that arm supports zero. A
+# single vanishing value at the junction still permits two creases.
+function crossing_arms(jumps,x,k,tol,certain)
+    function arm(I)
+        lo,hi=first(I),last(I)
+        slope=(jumps[hi]-jumps[lo])/(x[hi]-x[lo])
+        size0=maximum(abs,view(jumps,I))
+        size0<=tol && return false
+        size0>certain*tol || return nothing
+        all(i->abs(jumps[i]-jumps[lo]-slope*(x[i]-x[lo]))<=SIMILAR*tol,I) || return nothing
+        return true
+    end
+    before=arm(1:k)
+    after=arm(k:length(x))
+    (isnothing(before) || isnothing(after)) && return nothing
+    return before,after
+end
+
+function ending_folds(z,X,Y,slop,tol,certain)
+    6<=min(size(z)...) && max(size(z)...)<=33 || return nothing
+    row=crossing_profile(z,X,slop,tol,certain)
+    isnothing(row) && return nothing
+    col=crossing_profile(z',Y',slop,tol,certain)
+    isnothing(col) && return nothing
+    a,x,h=row
+    b,y,g=col
+    vertical=crossing_arms(h,y,b,tol,certain)
+    horizontal=crossing_arms(g,x,a,tol,certain)
+    (isnothing(vertical) || isnothing(horizontal)) && return nothing
+    all(vertical) && all(horizontal) && return nothing
+    return a,b,vertical,horizontal
+end
+
+function lattice_turns!(votes,E,fit,sections;unit=0.)
     all(isnan,sections) || return
     grid=height_lattice(E)
+    graded=isnothing(grid)
+    graded && (grid=height_lattice(E;graded=true))
     isnothing(grid) && return
     ids,z,x,y,slop=grid
-    a=grid_profile(z,x,y,slop,E.resolution,E.settings.certain)
-    b=grid_profile(z',y',x',slop,E.resolution,E.settings.certain)
+    tol,certain=E.resolution,E.settings.certain
+    a=graded ? nothing : grid_profile(z,x,y,slop,tol,certain)
+    b=graded ? nothing : grid_profile(z',y',x',slop,tol,certain)
     # The irregular fit explains every height with one cubic surface
     # and a transverse term. A smooth fit in either direction thus
     # covers the diagonals and the orthogonal lines as well.
     if (a===0 || b===0) && !(all(t->abs(t-round(t))<=slop,x) && all(t->abs(t-round(t))<=slop,y))
         isnothing(a) && (a=0)
         isnothing(b) && (b=0)
+    end
+    # A product fit describes only its own transverse profile.
+    if a!==0
+        choice=graded_hinge(z,x,y,slop,tol,certain,a;unit)
+        if isnothing(a) || choice===0
+            a=choice
+        end
+    end
+    if b!==0
+        choice=graded_hinge(z',y',x',slop,tol,certain,b;unit)
+        if isnothing(b) || choice===0
+            b=choice
+        end
+    end
+    ending=ending_folds(z,x,y,slop,tol,certain)
+    if !isnothing(ending)
+        a,b,vertical,horizontal=ending
     end
     for (e,(i,j)) in enumerate(E.mesh.edges)
         is_inner(E.mesh,e) && fit[e] in (:unresolved,:possible,:flat,:quadric) || continue
@@ -344,7 +617,11 @@ function lattice_turns!(votes,E,fit,sections)
         # Decide only across complete rows. A diagonal needs both
         # profiles. The model contributes no new physical marks.
         k=r==u ? a : s==v ? b : nothing
-        if !isnothing(k) && k==(r==u ? r : s)
+        onfold=!isnothing(k) && k==(r==u ? r : s)
+        if onfold && !isnothing(ending)
+            onfold=r==u ? vertical[max(s,v)<=b ? 1 : 2] : horizontal[max(r,u)<=a ? 1 : 2]
+        end
+        if onfold
             votes[e]=3
         elseif abs(E.mesh.turns[e])+TIE<E.settings.steepest_turn &&
                (!isnothing(k) || (!isnothing(a) && !isnothing(b)))

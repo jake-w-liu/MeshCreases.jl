@@ -1,0 +1,259 @@
+# Work in a common dyadic unit within each hinge. L = 2rs clears
+# denominators for the two tangent-ball radii r and s. For a face
+# with radius r, |n ⋅ v| ≤ b(v)/L. If the measurement uncertainty
+# reaches the radius, use the whole range of a unit vector instead.
+function normal_limit(v, r, s, error)
+    2error >= r && return 2r*s*sum(abs, v)
+    return s * (dot(v,v) + 4error*(r-error))
+end
+
+# A candidate tangent plane common to both faces must have a unit
+# normal in three symmetric slabs. If the directions span space,
+# this parallelepiped attains its farthest distance at a vertex.
+# Opposite vertices give the same norm. Strict inequality matters.
+function excludes_normal(u, v, w, uv, wu, a, b, c, L)
+    det = dot(uv,w)
+    iszero(det) && return false
+    x, y, z = a*cross(v,w), b*wu, c*uv
+    threshold = (L*det)^2
+    for t in (x+y, x-y), g in (t+z, t-z)
+        dot(g,g) >= threshold && return false
+    end
+    return true
+end
+
+# Chord distance on the unit sphere. All reported endpoints are
+# multiples of 2^-52. Work at twice that precision for the cosine.
+# A bound arbitrarily close to zero is rounded out, never down.
+function chord_ceiling(cosine)
+    d = 2*((big(1)<<104)-cosine)
+    iszero(d) && return BigInt(0)
+    return isqrt(d-1)+1
+end
+
+# Both displacement errors include the same unknown corner. Apply
+# opposite tangent-ball signs to the two neighbors and add. This
+# cancels the component of the corner error along the unknown normal.
+function clipped_projection(u,v,a,b,r,s,error)
+    uu,vv,uv = dot(u,u),dot(v,v),dot(u,v)
+    e = a^2*vv + b^2*uu + 2a*b*abs(uv)
+    (error == 0 || 2error >= r) && return (e,0)
+    # Round ||u+v||/r up on a fixed relative grid. Using an absolute
+    # integer unit here would make the result depend on translation.
+    scale = Int64(1)<<52
+    z = (uu+vv+2uv)<<104
+    h = iszero(z) ? BigInt(0) : 1+isqrt((z-1) ÷ r^2)
+    c = s*((uu+vv+4error*r)*scale + 2error*r*h)
+    x,y = a*scale,b*scale
+    c >= x+y && return (e,0)
+    # Intersect the rectangle with |X-Y| ≤ c. Opposite vertices
+    # give the same quadratic. Retain the common power of two.
+    best = BigInt(0)
+    for (X,Y) in ((x,y),(x,x+c),(x,x-c),(y+c,y),(y-c,y))
+        if abs(X)<=x && abs(Y)<=y && abs(X-Y)<=c
+            best = max(best,vv*X^2 + uu*Y^2 - 2uv*X*Y)
+        end
+    end
+    return best,104
+end
+
+function chord_allowance(u,v,a,b,area2,L,r,s,error)
+    e,shift = clipped_projection(u,v,a,b,r,s,error)
+    d = (area2*L^2)<<shift
+    coslo = isqrt((max(d-e,0)<<208) ÷ d)
+    return chord_ceiling(coslo)
+end
+
+function normal_bounds(u, v, w, r, s, error)
+    L = 2r*s
+    a = normal_limit(u, r, s, error)
+    b = normal_limit(u, s, r, error)
+    c = normal_limit(v, r, s, error)
+    d = normal_limit(w, s, r, error)
+    left, right = cross(u,v), cross(w,u)
+    blocked = excludes_normal(u,v,w,left,right,min(a,b),c,d,L)
+    f, g = dot(left,left), dot(right,right)
+    cost = chord_allowance(u,v,a,c,f,L,r,s,error) + chord_allowance(u,w,b,d,g,L,s,r,error)
+    # Round the signed panel cosine down, also for reflex folds.
+    h = dot(left,right)
+    top, bottom = h^2 << 208, f*g
+    lo = h >= 0 ? isqrt(top ÷ bottom) : -1-isqrt((top-1) ÷ bottom)
+    hi = h > 0 ? 1+isqrt((top-1) ÷ bottom) : -isqrt(top ÷ bottom)
+    lower = max(0, isqrt(2*((big(1)<<104)-hi))-cost)
+    upper = min(Int64(1)<<53, chord_ceiling(lo)+cost)
+    return blocked, ldexp(Float64(lower),-52), ldexp(Float64(upper),-52)
+end
+
+function exact_limit(x, name)
+    x isa Real && !(x isa Bool) ||
+        throw(ArgumentError("$name must be a real number"))
+    y = Float64(x)
+    isfinite(y) && y == x ||
+        throw(ArgumentError("$name must be finite and exactly representable in Float64"))
+    return y
+end
+
+# Around a closed vertex the sequence of physical unit normals
+# returns to the first normal. Each chord is at most the sum of
+# the others, and at least any other chord minus the sum of the
+# remaining ones. A proven seam fixes both endpoint gaps to zero.
+function close_normal_fans!(decision, lower, upper, excluded, panels, minimum)
+    links = [Tuple{Int,Int}[] for _ in panels.vertex]
+    closed = trues(length(links))
+    for (e,(i,j)) in enumerate(panels.edges)
+        if panels.kind[e] in (:crease,:seam)
+            push!(links[i],(e,1))
+            push!(links[j],(e,2))
+        else
+            closed[i] = closed[j] = false
+        end
+    end
+    # Distances from normal_bounds are multiples of 2^-52.
+    # Even the largest indexable fan fits in an Int128 sum.
+    units(x) = Int128(ldexp(x,52))
+    gap(u) = ldexp(Float64(u),-52)
+    pending = findall(closed)
+    waiting = copy(closed)
+    function revisit(i)
+        if closed[i] && !waiting[i]
+            push!(pending,i)
+            waiting[i] = true
+        end
+    end
+    # A crease must meet the supplied minimum at one or both ends.
+    # If one end cannot reach it, transfer that condition to the
+    # other. Round downward on the common grid used by the fans.
+    floor_gap = ldexp(floor(ldexp(minimum,52)),-52)
+    function apply_minimum(e)
+        for k in 1:2
+            if upper[e][3-k] < minimum && lower[e][k] < floor_gap
+                lower[e] = Base.setindex(lower[e],floor_gap,k)
+                revisit(panels.edges[e][k])
+            end
+        end
+    end
+    for e in eachindex(decision)
+        decision[e] === :crease && apply_minimum(e)
+    end
+    while !isempty(pending)
+        i = pop!(pending)
+        waiting[i] = false
+        fan = links[i]
+        isempty(fan) && continue
+        total = sum(t->units(upper[t[1]][t[2]]),fan)
+        for (e,k) in fan
+            bound = total - units(upper[e][k])
+            if bound < units(upper[e][k])
+                upper[e] = Base.setindex(upper[e],gap(bound),k)
+                total = 2bound
+                break
+            end
+        end
+        strongest = maximum(t->units(lower[t[1]][t[2]]) + units(upper[t[1]][t[2]]),fan)
+        for (e,k) in fan
+            high = units(upper[e][k])
+            low = max(units(lower[e][k]),strongest - (total - high))
+            if high < low || (iszero(high) && excluded[e][k])
+                throw(ArgumentError("incompatible normal bounds in the fan at vertex $i"))
+            end
+            lower[e] = Base.setindex(lower[e],gap(low),k)
+        end
+        for (e,k) in fan
+            decision[e] === :seam && continue
+            must = any(excluded[e]) || max(lower[e]...)>0
+            if max(upper[e]...) < minimum
+                must && throw(ArgumentError("incompatible minimum jump on side $(panels.edges[e])"))
+                decision[e] = :seam
+                upper[e] = (0.,0.)
+                for j in panels.edges[e]
+                    revisit(j)
+                end
+            elseif must
+                decision[e] = :crease
+                apply_minimum(e)
+            end
+        end
+    end
+end
+
+
+"""
+    bounded_edges(points, triangles; radius, position_error=0, minimum_jump=0)
+
+Bound physical changes of normal on regular two-face sides. Supply a
+positive tangent-ball radius, either common or one per triangle. All
+bounds must be finite and exactly representable in Float64.
+
+Use only when these assumptions hold.
+
+* Incidence after exact coordinate merging matches the design. Each
+  measured vertex is within Euclidean distance `position_error` of its
+  true position, including the error from conversion to Float64.
+* At each true triangle corner, the two open tangent balls of the given
+  radius on that patch exclude the other two true corners. Orient the
+  physical normal to agree with the corresponding measured triangle
+  (nonnegative dot product) in a consistent local orientation.
+* A seam has matching normals at both endpoints. Each physical crease
+  has a normal jump of at least `minimum_jump` at one or both endpoints.
+  A jump is the Euclidean distance of two unit normals, between 0 and 2.
+  With zero as the lower limit the method never asserts a seam.
+
+In addition to the maps, kinds and turns of [`facet_edges`](@ref), the
+result contains `decision` and pairs of bounds `lower` and `upper`, in
+endpoint order. `excluded` flags endpoints where the local sample
+constraints exclude any common tangent plane. Other tests may detect
+a crease too. A failed test leaves possibilities open. It does not
+construct a surface. At a boundary, junction, degenerate or overlapping
+side the decision is `:undecided`, the bounds are NaN and both flags
+are false. Detected contradictions throw `ArgumentError`. The caller
+must establish the assumptions even if no contradiction is found.
+
+These conditional statements do not depend on wavelength. Use
+[`analyze_edges`](@ref) for automatic estimates and ray choices.
+"""
+function bounded_edges(points, triangles; radius, position_error=0, minimum_jump=0)
+    X,F = check_mesh(points,triangles)
+    tol = exact_limit(position_error, "position_error")
+    minimum = exact_limit(minimum_jump, "minimum_jump")
+    tol >= 0 || throw(ArgumentError("position_error must be nonnegative"))
+    0 <= minimum <= 2 || throw(ArgumentError("minimum_jump must be between zero and two"))
+    radii = if radius isa AbstractVector
+        length(radius)==length(F) || throw(ArgumentError("supply one radius per triangle"))
+        Float64[exact_limit(r, "radius") for r in radius]
+    else
+        fill(exact_limit(radius, "radius"),length(F))
+    end
+    all(>(0),radii) || throw(ArgumentError("radius must be positive"))
+    p = panel_incidence(X,F)
+    n = length(p.edges)
+    decision = fill(:undecided,n)
+    excluded = fill((false,false),n)
+    lower = fill((NaN,NaN),n)
+    upper = copy(lower)
+    first = fill((0,0),n)
+    for (f,t) in enumerate(p.sides), k in 1:3
+        e = t[k]
+        iszero(e) && continue
+        p.kind[e] in (:crease,:seam) || continue
+        v = p.vertex[F[f][next_side(next_side(k))]]
+        g,w = first[e]
+        if g == 0
+            first[e] = (f,v)
+            continue
+        end
+        i,j = p.edges[e]
+        a,b,c,d,scale = integer_frame(X[i],X[j],X[w],X[v],Vec3(radii[g],radii[f],tol))
+        ex,lo,hi = normal_bounds(b-a,c-a,d-a,scale...)
+        ey,ly,hy = normal_bounds(a-b,c-b,d-b,scale...)
+        excluded[e] = (ex,ey)
+        lower[e] = (lo,ly)
+        upper[e] = (hi,hy)
+        crease = ex || ey || max(lo,ly)>0
+        seam = max(hi,hy) < minimum
+        crease && seam && throw(ArgumentError("the bounds contradict each other at side ($i,$j)"))
+        decision[e] = crease ? :crease : seam ? :seam : :undecided
+        seam && (upper[e] = (0.,0.))
+    end
+    close_normal_fans!(decision,lower,upper,excluded,p,minimum)
+    return (; p.edges,p.kind,p.turn,p.sides,p.vertex,decision,excluded,lower,upper)
+end

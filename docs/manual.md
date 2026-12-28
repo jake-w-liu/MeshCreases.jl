@@ -900,7 +900,7 @@ plus the squared distance. Both the largest height error and the root
 mean square error must be small. A single inverted or nearly collapsed
 triangle in the projection disqualifies this model.
 
-The test needs at least nine transverse samples. On a regular grid
+The cubic fit needs at least nine transverse samples. On a regular grid
 the method pools the rows. If the heights cannot separate into two
 profiles and a bilinear term, every row must reproduce the pooled
 choice. On a perturbed grid the method uses the measured coordinates
@@ -912,6 +912,49 @@ can remove a mark. A line one cell from the boundary has support from
 the fitted background across the sheet and very little local support.
 Treat it as a ray hypothesis. More than one fold, a different kind
 of shoulder or a change between sampled lines can invalidate the fit.
+
+**Unequal steps and crossing folds.** When the vertices fall on a
+complete rectangular grid after projection, corresponding rows need
+only share their sampling positions. One direction can have a fold
+while the other has a different fold. The method fits each direction
+separately. It requires at least five samples along both axes and at
+least nine along one. It rejects repeated stations, missing cells and
+a change of order in the projection.
+
+For a profile of 9 to 33 samples the method compares smooth polynomials
+of degrees 3 to 6 with a polynomial of degree at most 5 plus a change
+of slope at one measured station. It projects out the polynomial by QR
+factorization. The residual of each proposed fold is then a scalar
+multiple of the projected absolute value function. Two samples on
+each side must support the chosen station. Competing stations or an
+unresolved change of slope can prevent a choice. The fit also checks
+for smooth bumps, rounded corners and, with at least ten samples,
+a sinusoid of unknown phase and frequency on a quartic background.
+An exact low-degree fold can fit the same samples as a more flexible
+smooth model. The preference for the simpler fit is a ray hypothesis.
+
+The height can include a separate quadratic in each row. After removing
+these quadratics, variation between rows must agree with the proposed
+profile. A change in fold strength must follow the same projected
+absolute value function. A shorter profile can support a quadratic
+or, with at least six samples, a single change of slope on a quadratic
+background. The arithmetic tests allow for the original coordinate
+spacing before translation to the local frame. Scatter between the
+rows after the quadratic fit also estimates how precisely a simple
+fold can match their mean. This guards against a more flexible
+smooth fit interpolating the mean of rounded samples. A grid vote adds no
+definite physical label. If the local fit remains unresolved, a grid
+vote for a smooth profile withholds the seam label even if the measured
+turn could be due entirely to rounding.
+
+A fold may end where a second fold crosses it. On a complete grid with
+6 to 33 samples along each axis, the method projects a quadratic out
+of every row and column. On each axis, a single measured station must
+account for all remaining changes of slope. The jump size must vary
+linearly on each arm from the junction to the boundary. The method
+omits an arm only if every sample along it supports zero jump. A zero
+at the junction alone leaves both arms possible. This test does not
+locate a termination between sampled stations.
 
 **Plate rims and junctions.** A single triangle can give a poor normal
 for a whole plate. The assembly method fits the plane to the plate
@@ -926,6 +969,105 @@ recover that missing geometry. Inspect design information at critical
 edges and compare the field with and without disputed rays. Wavelength
 controls a geometric tolerance. That tolerance gives no guarantee on
 the error in a scattered field.
+
+## Physical edges under curvature and position bounds
+
+A survey or a drawing can constrain the possible normals even on a
+nonconvex, irregularly triangulated wall. Before using `bounded_edges`,
+establish the following facts independently of the observed mesh turns.
+
+* After merging equal stored coordinates, each regular two-face side
+  has the intended incidence. Every true position lies within distance
+  `position_error` of the stored Float64 point. Include conversion and
+  survey errors.
+* At each true corner of a triangle, place two open balls of radius
+  `radius` tangent to its patch, one on each side. Neither ball contains
+  another true corner of that triangle. A scalar radius applies to all
+  triangles. A vector gives a radius per input triangle. A sufficient
+  condition on a graph over a convex domain is a Hessian of operator
+  norm at most the reciprocal radius. Taylor's remainder bounds the
+  normal displacement by the squared chord length divided by twice
+  the radius.
+* At a vertex use a consistent local orientation for the physical
+  normals. Each has nonnegative dot product with the corresponding
+  oriented triangle normal. A patch has one normal for the two sides
+  that meet at a corner.
+* On a seam the normals agree at both ends. On a crease the gap between
+  the two unit normals reaches at least `minimum_jump` at one end or
+  both. This is **chord length** on the unit sphere. An angle $a$ gives
+  $2\sin(a/2)$. Supply a lower bound, allowing for rounding. Leave
+  `minimum_jump` at zero if a crease could fade out at both ends.
+  In that case the test never reports a seam.
+
+All three parameters must be finite and exactly representable as
+Float64 numbers. Round radii and minimum jumps down and positional
+errors up when preparing bounds. A false premise can give a false
+answer. Detected contradictions raise `ArgumentError`, but the tests
+cannot establish that a compatible surface exists.
+
+```julia
+samples = [(0.,0.,0.), (1.,0.,0.), (0.,1.,0.), (0.,0.,.5)]
+faces = [(1,2,3), (2,1,4)]
+weak = bounded_edges(samples,faces; radius=.75)
+strong = bounded_edges(samples,faces; radius=nextfloat(.75))
+e12 = only(findall(==((1,2)),weak.edges))
+@assert weak.decision[e12] == :undecided
+@assert strong.decision[e12] == :crease
+@assert strong.excluded[e12][1]
+```
+
+The calls differ only in the assumed radius. At the origin, the three
+measured chords restrict the absolute components of a common unit
+normal to $2/3,2/3,1/3$ for the smaller radius. The farthest corner
+of this box is exactly one unit away. For a strictly larger radius
+the box contains no unit vector. That excludes a seam.
+
+### Reading a bound
+
+The edge and triangle maps match `facet_edges`. Each entry in
+`lower`, `upper` and `excluded` has two values in the endpoint order
+of `edges`. The first two enclose the physical gaps. The third flags
+an endpoint where the common normal cannot exist, even when the
+reported lower bound is zero. A false flag leaves the question to the
+other tests. A boundary, junction, overlap or degenerate side remains
+`:undecided` with NaN bounds. The result has no automatic ray mask.
+
+For measured chords $u,v$ from one corner, let $r$ be the radius,
+$d$ the position error and $n$ a physical unit normal there. When
+$2d<r$, each of the two measured neighbors must stay at least $r-d$
+from the true ball centers. Moving the corner to its measured
+position gives a distance of at least $r-2d$. Squaring gives
+
+$$
+2r|n\cdot u| \leq \|u\|^2 + 4d(r-d).
+$$
+
+A common normal must satisfy three such restrictions from two
+triangles. The maximum norm in a bounded intersection of the three
+slabs occurs at a vertex. The code checks these vertices with exact
+integer arithmetic. For each face separately it also adds the two
+squared distance inequalities with opposite signs of the normal.
+The unknown shift of the shared corner cancels in the linear normal
+term, which gives
+
+$$
+2r|n\cdot(u-v)| \leq \|u\|^2+\|v\|^2+4rd+2d\|u+v\|.
+$$
+
+The inverse Gram matrix of $u,v$ turns the two dot products into
+the squared length of the projection of $n$ onto the triangle.
+Maximizing this convex quadratic over the clipped rectangle bounds
+the distance between the physical and measured normals. For $2d\ge r$
+the face uses only the orientation assumption. Triangle inequalities
+then bound the distance between the two physical normals. The code
+rounds the interval outward on a grid of step $2^{-52}$.
+
+Around a closed vertex, consecutive patch normals form a closed
+polygon. Each gap is at most the sum of the other gaps and at least
+any other gap minus the remaining sum. A seam sets both endpoint
+gaps to zero. If one end of a known crease cannot reach the prescribed
+minimum, the other end must reach it. The code revisits affected
+vertices until these deductions stop changing the bounds.
 
 ## What exact convex samples determine
 

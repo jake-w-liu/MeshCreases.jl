@@ -141,6 +141,15 @@ The returned segments retain the original coordinates and divide
 exact collinear overlaps. The ordinary `ray_segments(plate, mask)` uses
 assembly stitching, which may change the coordinates of a subdivision.
 
+For a measured wall with **independent curvature and position bounds**,
+[`bounded_edges`](docs/manual.md#physical-edges-under-curvature-and-position-bounds)
+bounds the change of surface normal at each end of a two-face side.
+It can exclude a seam even on an irregular, nonconvex mesh. Give a
+lower bound on the normal jump of a crease to allow seam decisions too.
+The conclusions require the tangent balls, orientation and incidence
+assumptions in the manual. Use `analyze_edges` for a wavelength-dependent
+ray estimate.
+
 For **exact samples on the boundary of one convex solid**, the
 [convex chord test](docs/manual.md#what-exact-convex-samples-determine)
 finds the possible dispositions of each straight segment. This premise

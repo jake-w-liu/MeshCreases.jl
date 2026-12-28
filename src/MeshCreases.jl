@@ -18,7 +18,7 @@ using StaticArrays
 export select_edges, Evidence, decide, decisions, CreaseSelection, Settings
 export ConvexChords, convex_chords, chord_questions, confirmed_mask, confirmed_segments
 export analyze_edges, MeshAnalysis, EdgeAnalysis, ray_segments
-export facet_edges, FacetEdges, mesh_issues
+export facet_edges, FacetEdges, mesh_issues, bounded_edges
 export profile_edges, ProfileEvidence, ProfileSelection
 
 include("settings.jl")
@@ -33,6 +33,7 @@ include("touching.jl")      # walls that touch an edge
 include("decision.jl")      # the labels for one wavelength
 include("input.jl")         # points and triangles in the usual forms
 include("facets.jl")        # local incidence and exact coplanarity
+include("bounded_edges.jl")  # physical changes of normal with declared error bounds
 include("intersections.jl") # component boxes and contact search
 include("issues.jl")        # exact optional checks across panels
 include("profiles.jl")      # optional wall profiles and the separate ray mask

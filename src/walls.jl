@@ -324,7 +324,7 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex)
     joint .|= (sections .== JOINED_RIM) .| (sections .== EXPOSED_RIM)
     traced = traced_ridges(E,fit,angle,alternative,joint,q,a)
     exterior = exterior_ridges(E,fit,alternative,joint,q,a,sections)
-    lattice_turns!(exterior,E,fit,sections)
+    lattice_turns!(exterior,E,fit,sections;unit)
     return AnalysisGroup(profile,power,mapping,original,ray_vertex,fit,angle,alternative,joint,sections,traced,exterior,unresolved,generators,corners,varying,dome)
 end
 
@@ -552,7 +552,11 @@ function wall_choices(group::AnalysisGroup,wave)
         # A fit that smooths a resolved panel bend competes with the
         # piecewise planar surface through the very same vertices. It
         # can guide the ray, but cannot establish a physical seam.
-        if evidence && !candidate && !E.flat[e]
+        # A whole row can suggest smoothness even when the local
+        # wall model is unresolved. In that case a rounded panel
+        # turn alone cannot establish a physical seam.
+        row_only = group.exterior[e]==-3 && fit in (:unresolved,:possible)
+        if evidence && !candidate && (!E.flat[e] || row_only)
             evidence = false
             reason = :facets
         end
