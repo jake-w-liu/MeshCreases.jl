@@ -1,5 +1,6 @@
 include("dome_votes.jl")
 include("domes.jl")
+include("measured_disks.jl")
 
 # Repeating evidence of a weak slope on a chain of mesh edges.
 # A large chord turn may itself come from curvature. Here we compare
@@ -234,6 +235,7 @@ struct AnalysisGroup
     corners::BitVector
     varying::BitVector
     dome::Union{Nothing,OvalShell}
+    ellipsoid::Bool
 end
 
 function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex)
@@ -314,10 +316,10 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex)
         end
     end
     unresolved = unresolved_rulings(E,planes,alternative)
-    sections = profile_turns(E,normals,unit,planes,unresolved)
+    varying=falses(n)
+    sections = profile_turns(E,normals,unit,planes,unresolved,varying)
     generators=falses(n)
     corners=falses(n)
-    varying=falses(n)
     dome = all(isnan,sections) ? domed_turns!(sections,E,planes,unit) : nothing
     loft_turns!(sections,E,planes,generators,corners,varying; unit)
     all(isnan,sections) && fan_corners!(corners,generators,E,fit,planes)
@@ -325,7 +327,13 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex)
     traced = traced_ridges(E,fit,angle,alternative,joint,q,a)
     exterior = exterior_ridges(E,fit,alternative,joint,q,a,sections)
     lattice_turns!(exterior,E,fit,sections;unit)
-    return AnalysisGroup(profile,power,mapping,original,ray_vertex,fit,angle,alternative,joint,sections,traced,exterior,unresolved,generators,corners,varying,dome)
+    ellipsoid=sampled_ellipsoid(E,fit,joint,sections)
+    ellipsoid || equatorial_edges!(corners,varying,E,fit,joint,sections)
+    if !ellipsoid && isnothing(dome) && all(isnan,sections) && !any(joint) &&
+       !any(corners) && !any(generators) && !any(varying)
+        measured_disks!(varying,E,fit)
+    end
+    return AnalysisGroup(profile,power,mapping,original,ray_vertex,fit,angle,alternative,joint,sections,traced,exterior,unresolved,generators,corners,varying,dome,ellipsoid)
 end
 
 # At a rail running from cap to cap, both section tangents and a
@@ -338,7 +346,76 @@ function supported_section(a,e,angle,straight)
            abs(t-angle)<=straight*t
 end
 
-function wall_choices(group::AnalysisGroup,wave)
+# Two facets in isolation provide no separate samples of bending.
+# Prefer a single plane if the four corners fit in a slab of full
+# width 2tol. Otherwise use the measured fold as a ray hypothesis.
+# At the narrowest slab of a tetrahedron either a face supports one
+# plane or a pair of opposite edges supports both. Their separations
+# have a common numerator, the absolute triple product. Compare all
+# seven denominators in integer coordinates of the local mesh.
+function outside_flat_slab(a,b,c,d,tol)
+    isfinite(tol) || return false
+    A,B,C,D,T = integer_frame(a,b,c,d,Vec3(tol,0.,0.))
+    u,v,w = B-A,C-A,D-A
+    square(x) = dot(x,x)
+    volume = dot(cross(u,v),w)
+    iszero(volume) && return false
+    limit = maximum(square, (cross(u,v),cross(v,w),cross(w,u),
+                             cross(v-u,w-u),cross(u,w-v),
+                             cross(v,w-u),cross(w,v-u)))
+    return volume^2 > (2T[1])^2 * limit
+end
+
+# Preserve an existing seam estimate along the diagonal of an exact
+# rectangular cell. Equal diagonals with a common midpoint characterize
+# a rectangle. Check the input points before local scaling or centering.
+function rectangular_cell(a,b,c,d)
+    A,B,C,D = integer_frame(a,b,c,d)
+    return A+B == C+D && dot(A-B,A-B) == dot(C-D,C-D)
+end
+
+function lone_hinge(E,e,original,points)
+    m = E.mesh
+    f,g = m.neighbors[e]
+    g>0 || return nothing
+    for q in (f,g), side in m.facet_edges[q]
+        side==e || m.neighbors[side][2]==BORDER || return nothing
+    end
+    i,j = m.edges[e]
+    opposite(q) = m.facets[q][next_side(next_side(side_of(m,q,e)))]
+    k,l = opposite(f),opposite(g)
+    source(h) = points[original[h]]
+    if E.flat[e] && rectangular_cell(source(i),source(j),source(k),source(l))
+        return nothing
+    end
+    return outside_flat_slab(m.points[i],m.points[j],m.points[k],m.points[l],E.resolution)
+end
+
+# Two panels can agree within roundoff on an otherwise bending
+# wall. Look for an adjacent flat panel before trusting their seam.
+# Without one, bends around two distinct directions can explain an
+# accidentally flat diagonal. A straight extrusion has only one.
+function isolated_diagonal(E,e)
+    m = E.mesh
+    f,g = m.neighbors[e]
+    g > 0 || return false
+    rim = (m.facet_edges[f]...,m.facet_edges[g]...)
+    any(i -> i!=e && E.flat[i],rim) && return false
+    bend(i) = i!=e && is_inner(m,i) && abs(m.turns[i]) < E.settings.steepest_turn
+    delta = 2*E.resolution
+    for i in rim, j in rim
+        i<j && bend(i) && bend(j) || continue
+        a,b = m.edges[i]
+        c,d = m.edges[j]
+        u,v = m.points[b]-m.points[a],m.points[d]-m.points[c]
+        # Each chord can move by delta. Bound the resulting change
+        # in its cross product with another such chord.
+        norm(cross(u,v)) > delta*(norm(u)+norm(v)+delta) && return true
+    end
+    return false
+end
+
+function wall_choices(group::AnalysisGroup,wave,points)
     profile = group.profile
     E = profile.base
     a = profile.axes
@@ -556,7 +633,19 @@ function wall_choices(group::AnalysisGroup,wave)
         # wall model is unresolved. In that case a rounded panel
         # turn alone cannot establish a physical seam.
         row_only = group.exterior[e]==-3 && fit in (:unresolved,:possible)
-        if evidence && !candidate && (!E.flat[e] || row_only)
+        if evidence && !candidate && (!E.flat[e] || row_only || isolated_diagonal(E,e))
+            evidence = false
+            reason = :facets
+        end
+        if candidate && !evidence && group.ellipsoid
+            candidate=false
+            reason=:facets
+        end
+        pair = lone_hinge(E,e,group.ray_vertex,points)
+        if !isnothing(pair)
+            # Even a coplanar pair can hide a fold between curved
+            # patches. Keep the choice separate from a physical mark.
+            candidate |= !E.flat[e] && pair
             evidence = false
             reason = :facets
         end

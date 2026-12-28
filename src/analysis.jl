@@ -15,6 +15,7 @@ struct MeshAnalysis
     crossed::BitVector
     support::Vector{Symbol}
     points::Vector{Vec3}
+    panel_only::Vector{Tuple{Int,Bool}}
 end
 
 struct EdgeAnalysis
@@ -210,6 +211,36 @@ function supporting_kinds(X, F, panels, valid)
     return kind
 end
 
+# For a component with no resolved face, the wall fitter has no support.
+# Retain the measured sides if every triangle has exact area and all
+# incidences are regular. A sliver attached to a working component, an
+# overlapping patch or a degenerate input cannot introduce new rays.
+function thin_components(p, valid, settings)
+    result = Tuple{Int,Bool}[]
+    all(valid) && return result
+    parent = collect(eachindex(p.vertex))
+    for (i,j) in p.edges
+        unite!(parent,i,j)
+    end
+    allowed = trues(length(parent))
+    for f in findall(valid)
+        i = first(p.edges[first(p.sides[f])])
+        allowed[find_root(parent,i)] = false
+    end
+    for (e,(i,_)) in enumerate(p.edges)
+        if p.kind[e] ∉ (:crease,:seam,:boundary)
+            allowed[find_root(parent,i)] = false
+        end
+    end
+    for (e,(i,_)) in enumerate(p.edges)
+        allowed[find_root(parent,i)] || continue
+        ray = p.kind[e] === :boundary ||
+              (p.kind[e] === :crease && p.turn[e] >= settings.steepest_turn)
+        push!(result,(e,ray))
+    end
+    return result
+end
+
 # Coincident copies supply the same three sides after welding. They
 # must not close a component, hide an open border or add a crossing
 # arm. Keep the full incidence map for reporting and for the separate
@@ -387,7 +418,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
         valid_faces[i] = valid_faces[representative]
     end
     flat = flat_contacts(X,F,panels,valid_faces,support)
-    return MeshAnalysis(panels,reason,groups,flat,crossed,support,X)
+    return MeshAnalysis(panels,reason,groups,flat,crossed,support,X,thin_components(panels,valid_faces,settings))
 end
 
 """
@@ -411,13 +442,14 @@ function decide(analysis::MeshAnalysis, wavelength::Real)
     n = length(p.edges)
     decision = fill(:undecided,n)
     reason = copy(analysis.reason)
-    # Only surviving panels can launch a ray. A face discarded for
-    # lack of altitude can leave exact boundary sides in the input map
-    # with no corresponding segment in the working mesh.
+    # Retain the panel geometry of wholly unresolved components.
     ray = falses(n)
+    for (i,choice) in analysis.panel_only
+        ray[i] = choice
+    end
     for group in analysis.groups
         wave = clamp(ldexp(w,group.power),0x1p-970,0x1p970)
-        s = wall_choices(group,wave)
+        s = wall_choices(group,wave,analysis.points)
         for (i,e) in group.mapping
             ray[i] = s.ray[e]
             if reason[i] === :joint
@@ -498,6 +530,13 @@ function selected_segments(analysis, mask)
         end
     end
     entries = split_ray_overlaps(entries,analysis.points)
+    if !isempty(analysis.panel_only)
+        # An approximate join could turn a thin triangle into a line.
+        for (i,_) in analysis.panel_only
+            mask[i] && push!(get!(Vector{Int},entries,analysis.panels.edges[i]),i)
+        end
+        entries = split_ray_overlaps(entries,analysis.points;exact=true)
+    end
     edges = sort!(collect(keys(entries)))
     sources = [sort!(unique!(entries[e])) for e in edges]
     return (; edges,sources)

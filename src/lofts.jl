@@ -69,10 +69,34 @@ end
 # to belong to a cap or a cycle. Each band must consist of a single
 # strip of quadrilaterals, with either diagonal in each cell.
 function loft_rows(E,planes,tol)
-    m=E.mesh
     pairs=SurfaceModels.cap_pairs(E,planes,tol)
-    length(pairs)==1 || return nothing
-    A,B=only(pairs)
+    isempty(pairs) && return nothing
+    length(pairs)==1 && return loft_rows(E,planes,tol,only(pairs)...)
+    # Opposing longitudinal strips can also lie on supporting planes.
+    # A complete band of n cells needs exactly 2n triangles. Filter by
+    # that necessary count, then recover every cycle and bridge before
+    # deciding whether the mesh has a unique axial interpretation.
+    counts=zeros(Int,length(planes.vertices))
+    for f in planes.byface
+        counts[f]+=1
+    end
+    result=nothing
+    for (A,B) in pairs
+        n=length(A.cycle)
+        n==length(B.cycle) && n>=6 || continue
+        outside=length(planes.byface)-counts[A.face]-counts[B.face]
+        bands,left=divrem(outside,2n)
+        bands>=4 && left==0 || continue
+        rows=loft_rows(E,planes,tol,A,B)
+        isnothing(rows) && continue
+        isnothing(result) || return nothing
+        result=rows
+    end
+    return result
+end
+
+function loft_rows(E,planes,tol,A,B)
+    m=E.mesh
     n=length(A.cycle)
     n==length(B.cycle) && n>=6 || return nothing
     X=m.points
@@ -575,7 +599,13 @@ function loft_model(E,rows,tol)
         trial=loft_twist(E,rows,s,Y,tol;refine=err/4)
         !isnothing(trial) && trial.k==k && return trial
     end
-    return (;k,left=C[2,:]+2s[k]*C[3,:],jump=C[4,:])
+    # At fixed measured stations the fourth least-squares coefficient
+    # is the slope jump. If each sample moves by at most tol, its
+    # vector changes by at most tol times the row's one-norm. Use
+    # this estimate only for the fitted quadratic paths, never for a
+    # rotating fit, and only when proposing rays on the hinge.
+    weights=A'\[0.,0.,0.,1.]
+    return (;k,left=C[2,:]+2s[k]*C[3,:],jump=C[4,:],jump_error=tol*sum(abs,weights))
 end
 
 # Start the fit from both caps. A displacement at the small end of a
@@ -592,11 +622,15 @@ function matched_loft(E,rows,tol)
     end
     k=length(rows.z)+1-backward.k
     incoming=-(backward.left+backward.jump)
-    isnothing(forward) && return (;k,left=incoming,jump=backward.jump)
+    isnothing(forward) && return merge(backward,(;k,left=incoming))
     forward.k==k || return nothing
     norm(forward.jump-backward.jump) <=
         E.settings.straight*max(norm(forward.jump),norm(backward.jump)) || return nothing
-    return (;k,left=(forward.left+incoming)/2,jump=(forward.jump+backward.jump)/2)
+    estimate=(;k,left=(forward.left+incoming)/2,jump=(forward.jump+backward.jump)/2)
+    if hasproperty(forward,:jump_error) && hasproperty(backward,:jump_error)
+        return merge(estimate,(;jump_error=max(forward.jump_error,backward.jump_error)))
+    end
+    return estimate
 end
 
 # Compute the angle between the two tangents to the swept chord at
@@ -685,6 +719,7 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=no
     k=model.k
     err=k>0 ? 16h*tol/min(z[k]-z[k-1],z[k+1]-z[k]) : 0.
     isnothing(measured) || (err = measured.bound)
+    bound=min(err,get(model,:jump_error,Inf))
     motion=regular && k>0 ? section_motion(rows.axis,tangents,model.jump,degree,margin,err) : nothing
     frame=if !isnothing(varying) && k>0 && (!regular || motion isa BitVector)
         moving_section(E,rows,tol,k,tangents)
@@ -723,8 +758,8 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=no
         velocity(Y,i)=Vec3(Y[3i-2],Y[3i-1],Y[3i])
         x,y=index[a],index[b]
         u,v=velocity(model.jump,x),velocity(model.jump,y)
-        resolved(t,j)=abs(dot(cross(rows.axis,t),j)) >
-                      norm(t)*err+margin*(norm(j)+err)
+        resolved(t,j,limit=err)=abs(dot(cross(rows.axis,t),j)) >
+                                norm(t)*limit+margin*(norm(j)+limit)
         if frame!==:none
             # Closely spaced stations can match a tangential shift
             # within position tolerance and still resolve a jump in
@@ -748,10 +783,12 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=no
             # Project against the fitted tangent at each end.
             # A tangential reparameterization can give opposite chord
             # signs even on a completely smooth rotating cylinder.
-            if regular
-                if resolved(tangents[x],u) || resolved(tangents[y],v)
-                    turn[e]=PARTIAL_TURN
-                end
+            if regular && motion!==:sliding
+                # When the chord crosses a zero of the normal jump,
+                # its two panels can be coplanar. Missing evidence for
+                # a crease at the ends cannot establish a seam.
+                change=resolved(tangents[x],u,bound) || resolved(tangents[y],v,bound)
+                turn[e]=change ? PARTIAL_TURN : UNCERTAIN_TURN
             end
             continue
         end

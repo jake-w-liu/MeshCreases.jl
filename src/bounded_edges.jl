@@ -34,10 +34,13 @@ end
 # Both displacement errors include the same unknown corner. Apply
 # opposite tangent-ball signs to the two neighbors and add. This
 # cancels the component of the corner error along the unknown normal.
-function clipped_projection(u,v,a,b,r,s,error)
+function projection_limits(u,v,a,b,r,s,error)
     uu,vv,uv = dot(u,u),dot(v,v),dot(u,v)
     e = a^2*vv + b^2*uu + 2a*b*abs(uv)
-    (error == 0 || 2error >= r) && return (e,0)
+    # The in-panel component perpendicular to the common side has
+    # numerator |uu*Y - uv*X| on this same feasible polygon.
+    ybound = uu*b + abs(uv)*a
+    (error == 0 || 2error >= r) && return (e,0,ybound)
     # Round ||u+v||/r up on a fixed relative grid. Using an absolute
     # integer unit here would make the result depend on translation.
     scale = Int64(1)<<52
@@ -45,23 +48,54 @@ function clipped_projection(u,v,a,b,r,s,error)
     h = iszero(z) ? BigInt(0) : 1+isqrt((z-1) ÷ r^2)
     c = s*((uu+vv+4error*r)*scale + 2error*r*h)
     x,y = a*scale,b*scale
-    c >= x+y && return (e,0)
+    c >= x+y && return (e,0,ybound)
     # Intersect the rectangle with |X-Y| ≤ c. Opposite vertices
     # give the same quadratic. Retain the common power of two.
-    best = BigInt(0)
+    best = ybound = BigInt(0)
     for (X,Y) in ((x,y),(x,x+c),(x,x-c),(y+c,y),(y-c,y))
         if abs(X)<=x && abs(Y)<=y && abs(X-Y)<=c
             best = max(best,vv*X^2 + uu*Y^2 - 2uv*X*Y)
+            ybound = max(ybound,abs(uu*Y-uv*X))
         end
     end
-    return best,104
+    return best,104,ybound
 end
 
-function chord_allowance(u,v,a,b,area2,L,r,s,error)
-    e,shift = clipped_projection(u,v,a,b,r,s,error)
+function clipped_projection(u,v,a,b,r,s,error)
+    e,shift,_ = projection_limits(u,v,a,b,r,s,error)
+    return e,shift
+end
+
+# Ceiling of sqrt(n/d) without rounding either integer.
+root_ceiling(n,d) = iszero(n) ? BigInt(0) : 1+isqrt((n-1) ÷ d)
+
+function corner_components(u,v,a,b,area2,L,r,s,error)
+    e,shift,y = projection_limits(u,v,a,b,r,s,error)
     d = (area2*L^2)<<shift
     coslo = isqrt((max(d-e,0)<<208) ÷ d)
-    return chord_ceiling(coslo)
+    yhi = root_ceiling(y^2<<104,d*dot(u,u))
+    return chord_ceiling(coslo),coslo>>52,yhi
+end
+
+chord_allowance(u,v,a,b,area2,L,r,s,error) =
+    first(corner_components(u,v,a,b,area2,L,r,s,error))
+
+# Both faces use the same true edge q, with norm(u-q) <= 2*error.
+# Let D be the length of the difference w of the two unit normals,
+# and rho = (r+s)/L. The two tangent bounds imply
+# |w.q| <= rho*norm(q)^2. Thus q is outside the two open balls
+# centered at +/-w/(2rho) with radius D/(2rho).
+# If D > 4*error*rho, shrink the radius by 2*error for u:
+# |w.u| <= rho*(uu-4*error^2)+2*error*D. With K an upper bound
+# on the component of w perpendicular to u, square and rearrange:
+# D <= 2*error*rho + sqrt(uu*(rho^2 + K^2/(uu-4*error^2))).
+# For smaller D the right side is already large enough.
+function shared_upper(uu,r,s,L,error,K2)
+    rest = uu-4error^2
+    rest <= 0 && return big(1)<<53
+    a = r+s
+    term = uu * (((rest*a^2)<<104) + K2*L^2)
+    return cld((2error*a)<<52,L) + root_ceiling(term,rest*L^2)
 end
 
 function normal_bounds(u, v, w, r, s, error)
@@ -73,14 +107,31 @@ function normal_bounds(u, v, w, r, s, error)
     left, right = cross(u,v), cross(w,u)
     blocked = excludes_normal(u,v,w,left,right,min(a,b),c,d,L)
     f, g = dot(left,left), dot(right,right)
-    cost = chord_allowance(u,v,a,c,f,L,r,s,error) + chord_allowance(u,w,b,d,g,L,s,r,error)
+    c1,z1,y1 = corner_components(u,v,a,c,f,L,r,s,error)
+    c2,z2,y2 = corner_components(u,w,b,d,g,L,s,r,error)
+    cost = c1+c2
     # Round the signed panel cosine down, also for reflex folds.
     h = dot(left,right)
     top, bottom = h^2 << 208, f*g
     lo = h >= 0 ? isqrt(top ÷ bottom) : -1-isqrt((top-1) ÷ bottom)
     hi = h > 0 ? 1+isqrt((top-1) ÷ bottom) : -isqrt(top ÷ bottom)
-    lower = max(0, isqrt(2*((big(1)<<104)-hi))-cost)
-    upper = min(Int64(1)<<53, chord_ceiling(lo)+cost)
+    near = isqrt(2*((big(1)<<104)-hi))
+    far = chord_ceiling(lo)
+    lower = max(0,near-cost)
+    upper = min(Int64(1)<<53,far+cost)
+
+    # Write each normal perpendicular to u as z*m + y*l, with m
+    # the panel normal and l the in-panel transverse unit vector.
+    # z >= zmin and |y| <= ymax. The squared difference of the two
+    # z*m terms is (z-z')^2 + z*z'*norm(m-m')^2. For the cross
+    # terms, |dot(m,l')| <= norm(m-m') since dot(m',l') is zero.
+    # The transverse terms contribute at most (|y|+|y'|)^2.
+    # For the lower bound project onto
+    # the direction m-m'. All lengths here use units of 2^-52.
+    transverse = y1+y2
+    K2 = ((big(1)<<52)-min(z1,z2))^2 + (far+transverse)^2
+    upper = min(upper,shared_upper(dot(u,u),r,s,L,error,K2))
+    lower = max(lower,((near*(z1+z2))>>53)-transverse)
     return blocked, ldexp(Float64(lower),-52), ldexp(Float64(upper),-52)
 end
 

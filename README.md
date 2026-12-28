@@ -10,8 +10,11 @@ with different creases. The package estimates geometry and supplies no field err
 
 The assembly interface checks for ridges on curved sheets, nearby folds
 in an extruded wall and changes of slope shared by successive rings.
-It handles some meshes with additional points inside the panels.
-It also checks whether the same vertices admit a smooth wall.
+It can use irregular samples between circular rings or vertices inside
+repeated panel cells. For a pair of triangles in isolation it can propose
+a ray along the fold, but it leaves the physical label undecided. A mesh
+component too thin for a wall fit can retain its exact borders and steep
+folds when every side has regular incidence.
 Read the [section tests and limitations](docs/manual.md#reading-a-fitted-section)
 before interpreting a ray choice on a coarse or noisy mesh.
 

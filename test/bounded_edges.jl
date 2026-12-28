@@ -133,3 +133,37 @@ end
         end
     end
 end
+
+@testset "Shared displacement and transverse normal bounds" begin
+    F=[(1,2,3),(2,1,4)]
+    X=[(0.,0.,0.),(1.,0.,0.),(0.,1.,0.),(0.,-1.,0.)]
+    a=bounded_edges(X,F;radius=128,position_error=1/64)
+    @test max(a.upper[1]...)<3/32
+    b=bounded_edges(X,F;radius=128,position_error=1/64,minimum_jump=3/32)
+    @test b.decision[1]==:seam && b.upper[1]==(0.,0.)
+    # When vertex uncertainty spans the entire edge, do not divide by zero.
+    @test bounded_edges(X,F;radius=128,position_error=.5).decision[1]==:undecided
+
+    # Two clean planes have exact oriented normals (1,0,16) and (-2,0,15).
+    # Give each measured vertex a different axis error in [-1,1].
+    X0=[(0,0,0),(0,32,0),(-16,19,1),(15,5,2)]
+    Y=[(1,0,0),(0,32,-1),(-16,20,1),(14,5,2)]
+    function relation(t)
+        c=2*(big(1)<<104)
+        a=c-BigInt(ldexp(t,52))^2
+        return sign(a*abs(a)*257*229-(238*c)^2)
+    end
+    for power in (-1074,-888,0,998)
+        scale(x)=ldexp(Float64(x),power)
+        p=[scale.(v) for v in Y]
+        z=bounded_edges(p,F;radius=scale.([128,384]),position_error=scale(1))
+        for k in 1:2
+            @test relation(z.lower[1][k])>=0
+            @test relation(z.upper[1][k])<=0
+        end
+        mirror=[(-v[3],v[1],v[2]) for v in p]
+        w=bounded_edges(mirror,reverse.(reverse(F));radius=scale.([384,128]),position_error=scale(1))
+        h=only(findall(==((1,2)),w.edges))
+        @test z.lower[1]==w.lower[h] && z.upper[1]==w.upper[h]
+    end
+end

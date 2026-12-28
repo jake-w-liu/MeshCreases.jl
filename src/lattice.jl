@@ -156,7 +156,7 @@ profile_error(v)=max(norm(v),sqrt(length(v))*maximum(abs,v)/2)
 # measured column. Allow the same smooth height bumps in both fits.
 # First project out the polynomial and any hinge, then eliminate
 # the amplitude by normalizing the projected bend.
-function bend_residual(Q,r,centers,x,m,kind;rounded=.25)
+function bend_residual(Q,r,centers,x,m,kind;rounded=.25,amplitude=Inf)
     seeds=NTuple{3,Float64}[]
     lower=kind<=4 ? .75 : rounded
     upper=(m-1)/3
@@ -184,6 +184,7 @@ function bend_residual(Q,r,centers,x,m,kind;rounded=.25)
         s>1e-4*size0 || return Inf
         v./=s
         coeff=dot(v,r)
+        abs(coeff)<=amplitude*s || return Inf
         @. y=r-coeff*v
         if gradient
             for z in (d1,d2)
@@ -576,6 +577,130 @@ function ending_folds(z,X,Y,slop,tol,certain)
     return a,b,vertical,horizontal
 end
 
+# With chord slope s over a span h and 0 <= f'' <= K, admissible
+# initial slopes p lie in [s-Kh/2,s]. The end slope q ranges from
+# p+Kh-sqrt((Kh)^2-2Kh(s-p)) to p+sqrt(2Kh(s-p)). These endpoints
+# come from placing the curvature at the start or at the end.
+# Both bounds decrease with p. Carry the reachable interval, which
+# gives a C¹ interpolation of all samples, not just each triple.
+function convex_path(h,s,K)
+    lo,hi=-Inf,Inf
+    for i in eachindex(h)
+        a=K*h[i]
+        l=max(lo,s[i]-a/2)
+        u=min(hi,s[i])
+        u-l>TIE*a || return false
+        lo=u+a-sqrt(max(0.,a*(a-2*(s[i]-u))))
+        hi=l+sqrt(max(0.,2a*(s[i]-l)))
+    end
+    return true
+end
+
+# A row of guesses can depend on the diagonals despite a common
+# measured profile. Require repetition up to a tilt, a single sign
+# of curvature and a smooth competing section whose second derivative
+# is at most twice the mean over the observed chord midpoints.
+function taper_profile(z,X,Y,slop,tol,part)
+    m,n=size(z)
+    9<=m<=33 && part>0 || return nothing
+    x=vec(sum(X,dims=2))/n
+    y=vec(sum(Y,dims=1))/m
+    h=diff(x)
+    minimum(h)>16slop && minimum(diff(y))>16slop || return nothing
+    twist=(z[end,end]-z[end,1]-z[1,end]+z[1,1])/((x[end]-x[1])*(y[end]-y[1]))
+    for j in 1:n,i in 1:m
+        max(abs(X[i,j]-x[i]),abs(Y[i,j]-y[j]))<=slop || return nothing
+        r=z[i,j]-z[i,1]-z[1,j]+z[1,1]-twist*(x[i]-x[1])*(y[j]-y[1])
+        abs(r)<=8tol || return nothing
+    end
+    s=diff(vec(sum(z,dims=2))/n)./h
+    s[end]<s[1] && (s .*= -1)
+    noise=(2tol .+ 2slop*abs.(s))./(h .- 2slop)
+    span=(x[end]+x[end-1]-x[1]-x[2])/2
+    K=2*(s[end]-s[1]-noise[1]-noise[end])/(span+2slop)
+    K>0 && convex_path(h,s,K) && convex_path(reverse(h),-reverse(s),K) || return nothing
+    # D is the second derivative averaged against a triangular hat.
+    # Its centroid is the mean abscissa of the three samples.
+    width=h[1:end-1]+h[2:end]
+    D=2diff(s)./width
+    err=2*(noise[1:end-1]+noise[2:end]+slop*abs.(D))./(width .- 2slop)
+    all(D .> err) || return nothing
+    use=falses(m)
+    for i in eachindex(D)
+        # Estimate the ambient curvature from other stations. With
+        # only one neighbor, use its average without extrapolation.
+        if i==1 || i==length(D)
+            j=i==1 ? 2 : i-1
+            base,e=D[j],err[j]
+        else
+            a,b=x[i+2]-x[i-1],x[i+3]-x[i]
+            base=(b*D[i-1]+a*D[i+1])/(a+b)
+            e=max(err[i-1],err[i+1])+2slop*abs(D[i+1]-D[i-1])/(a+b-4slop)
+        end
+        use[i+1]=abs(D[i]-base)+err[i]+e<part*(D[i]-err[i])
+    end
+    return use
+end
+
+# Remove a common profile (no restriction on its shape) and a
+# separate quadratic from every measured row. A fold changing
+# quadratically along the sheet leaves a rank-one term. Its location
+# can be visible even when the mean profile admits no global fit.
+function changing_fold(z,X,Y,slop,tol,certain;unit=0.)
+    m,n=size(z)
+    9<=m<=33 && 5<=n<=33 || return nothing
+    x=vec(sum(X,dims=2))/n
+    y=vec(sum(Y,dims=1))/m
+    minimum(diff(x))>16slop && minimum(diff(y))>16slop || return nothing
+    maximum(abs,X .- x)<=slop && maximum(abs,Y .- y')<=slop || return nothing
+    x=(2x .- x[1] .- x[end])/(x[end]-x[1])
+    y=(y .- sum(y)/n)/(y[end]-y[1])
+    F=qr(hcat(ones(m),x,x.^2))
+    minimum(abs,diag(F.R))>sqrt(eps())*sqrt(m) || return nothing
+    Q=Matrix(F.Q)
+    R=z .- sum(z,dims=2)/n
+    R-=Q*(Q'*R)
+    maximum(abs,R)>certain*tol || return nothing
+    B=hcat(y,y.^2 .- dot(y,y)/n)
+    G=qr(B)
+    minimum(abs,diag(G.R))>sqrt(eps())*sqrt(n) || return nothing
+    floor=max(256eps()*norm(z),sqrt(m*n)*min(4unit,tol/max(1.,certain)))
+    result=nothing
+    for i in 2:m-1
+        h=abs.(x .- x[i])
+        h-=Q*(Q'*h)
+        a=maximum(abs,h)
+        a>sqrt(eps()) || return nothing
+        h/=a
+        coeff=G\((R'*h)/dot(h,h))
+        strength=B*coeff
+        residual=R-h*strength'
+        loss=maximum(abs,residual)
+        loss>SIMILAR*tol && continue
+        isnothing(result) && 3<=i<=m-2 && loss<=tol || return nothing
+        # Even if the strength is the same at both endpoints, the
+        # midpoint of a quadratic can reveal a change on this span.
+        for j in 1:n-1
+            l,r=strength[j],strength[j+1]
+            mid=(l+r)/2-coeff[2]*(y[j+1]-y[j])^2/4
+            max(l,r,mid)-min(l,r,mid)>certain*tol || return nothing
+        end
+        # A shallow rounding first departs from the absolute value
+        # at the knot. A correction at that station alone must not
+        # explain most of the disagreement above the rounding floor.
+        if norm(residual)>floor
+            b=zeros(m)
+            b[i]=1.
+            b-=Q*(Q'*b)
+            b-=h*(dot(h,b)/dot(h,h))
+            norm(b)>sqrt(eps()) || return nothing
+            SIMILAR*norm(residual-b*((b'*residual)/dot(b,b)))>norm(residual) || return nothing
+        end
+        result=i
+    end
+    return result
+end
+
 function lattice_turns!(votes,E,fit,sections;unit=0.)
     all(isnan,sections) || return
     grid=height_lattice(E)
@@ -610,6 +735,12 @@ function lattice_turns!(votes,E,fit,sections;unit=0.)
     if !isnothing(ending)
         a,b,vertical,horizontal=ending
     end
+    # On an unresolved measured axis, suppress only local ray
+    # guesses. A broad continuous bend may still hide a true fold.
+    ax=graded && isnothing(a) && b===0 ? taper_profile(z,x,y,slop,tol,E.settings.crease_part) : nothing
+    ay=graded && isnothing(b) && a===0 ? taper_profile(z',y',x',slop,tol,E.settings.crease_part) : nothing
+    kx=graded && isnothing(a) && b===0 && isnothing(ax) ? changing_fold(z,x,y,slop,tol,certain;unit) : nothing
+    ky=graded && isnothing(b) && a===0 && isnothing(ay) ? changing_fold(z',y',x',slop,tol,certain;unit) : nothing
     for (e,(i,j)) in enumerate(E.mesh.edges)
         is_inner(E.mesh,e) && fit[e] in (:unresolved,:possible,:flat,:quadric) || continue
         r,s=ids[i]
@@ -621,10 +752,14 @@ function lattice_turns!(votes,E,fit,sections;unit=0.)
         if onfold && !isnothing(ending)
             onfold=r==u ? vertical[max(s,v)<=b ? 1 : 2] : horizontal[max(r,u)<=a ? 1 : 2]
         end
-        if onfold
+        taper=fit[e] in (:unresolved,:possible) &&
+            ((r==u && !isnothing(ax) && ax[r]) || (s==v && !isnothing(ay) && ay[s]))
+        # A changing jump locates one fold only. The unknown common
+        # profile may contain other folds, so keep their local votes.
+        if onfold || (fit[e] in (:unresolved,:possible) && (r==u==kx || s==v==ky))
             votes[e]=3
         elseif abs(E.mesh.turns[e])+TIE<E.settings.steepest_turn &&
-               (!isnothing(k) || (!isnothing(a) && !isnothing(b)))
+               (taper || !isnothing(k) || (!isnothing(a) && !isnothing(b)))
             votes[e]=-3
         end
     end

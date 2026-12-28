@@ -366,8 +366,41 @@ Proximity alone cannot combine parallel rays. No new points are added
 at crossings. A collapsed triangle still flags
 its sides in the input map. The method uses surviving panels alone to
 count the walls that meet at a contact or crossing and to identify open
-borders. Sides found only on discarded triangles remain in the side map
-with the ray flag off. A nonconforming junction may still require remeshing.
+borders. A thin triangle attached to a resolved component cannot
+introduce a new ray if the local fit discards it.
+
+A whole component can be too thin for a wall fit. If it shares no
+vertex with a resolved face and each side is either a border or a
+regular pair, the selector keeps the exact panel segments. It proposes
+rays along borders and folds at least as steep as `steepest_turn`.
+Every physical label in that component stays undecided. A degenerate
+side, overlap or junction prevents this fallback throughout the component.
+The rule checks local incidence. Inspect `mesh_issues` for contacts
+away from shared sides. A nonconforming junction may require remeshing.
+
+Two triangles sharing a side with four free borders provide no
+independent estimate of curvature. A plane can fit four points to a
+specified distance if the narrowest parallel slab through them has
+at most twice that thickness. The selector tests all four face
+directions and all three pairs of opposite edges. It adds a ray
+when the measured fold exceeds roundoff and no such plane fits.
+On an exact rectangular cell the method retains a seam estimate
+on the diagonal if the ordinary panel tests support it. Both diagonals
+must have the same midpoint and length in the input coordinates.
+This is a convention for rectangular tilings. A seam estimate can
+still be wrong if the patches bend between vertices. For other
+isolated pairs the physical decision stays open even for coplanar
+samples. For example, at $y=-1,0,1$ the smooth height $c y^2$ agrees with
+$c y^2 + a(|y|-y^2)$ for any $a$. The second height has a jump
+$2a$ in slope at the middle row.
+
+A pair inside a curved wall can look flat by accident. If none of the
+four surrounding sides supports a flat continuation, the method checks
+for bending about two nonparallel sides. When the directions remain
+distinct after allowing for position error, it withholds the seam
+estimate. This leaves the ray choice unchanged. A smooth bowl can
+lose marks under this test. A straight extrusion has only one bending
+direction and need not lose its marks.
 
 Physical decisions take account of single-precision export and decimal
 rounding. The local estimate allows two units of single-precision roundoff
@@ -473,6 +506,19 @@ The local turn, the estimated physical crease and the ray choice answer
 different questions. A ray can survive on an undecided side. The following
 fits can change the proposed ray without establishing the physical label.
 
+**Extruded walls with interior vertices.** A cell may contain a
+sample of the curved wall joined to its four corners. A chain of
+such cells can turn sharply along the spokes of each fan. These
+turns can occur on a smooth wall. The method checks the four faces
+of every cell and the repeated section at each axial position.
+On an open strip with at least four cells across and three along
+the extrusion, it suppresses transverse rays below the steepest
+permitted smooth turn when a section fit supports the extrusion.
+The tangent of a quadratic through two rails and the intervening
+sample may change from cell to cell, even when the two incident
+facets agree. A resolved discrepancy then prevents a seam mark.
+A true ridge between repeated samples can still be missed.
+
 **Open extrusions.** A section that advances along a chord can have
 a gradual bend and several sharp changes of slope. In a window of 9 to
 48 stations, the method fits a quadratic bend and searches jointly
@@ -541,6 +587,12 @@ choice in place. No mesh edge follows the interior corner exactly.
 
 **Swept sections.** When a sequence of parallel rings has a consistent
 triangulation, the method compares the paths of corresponding vertices.
+On a closed tube, opposite strips can look like two extra caps.
+For each proposed pair the rims must have the same number of vertices,
+and the triangles between them must form complete bands. The method
+checks the cycles and the links between them. It uses this fit only
+if one pair passes these tests.
+
 A strip with uniform diagonals may admit two ways to pair the rings.
 Short links can switch tracks when the section rotates. The method
 therefore tests every sequence of cyclic shifts allowed by the triangles.
@@ -563,6 +615,16 @@ The method refines it using the whole sequence. Uneven sampling can
 also move the average point away from the physical center. In that
 case the method looks for one point attached to the section that
 follows a quadratic path.
+
+A change in just one radius of an ellipse can leave the two faces at
+a pole coplanar. For a fitted quadratic path with a slope change,
+the method uses all stations to estimate the jump. For fixed station
+positions, multiplying the position tolerance by the sum of the
+absolute least squares weights gives a bound on the effect of sample
+error. The method tests the change against the fitted tangent at
+each end of the chord. A resolved change can suggest a ray even if
+the chord direction hides it. The sampling model and the stations
+are inferred, so this test cannot certify a physical crease.
 
 On a turning tube, two triangles may compare the normals at opposite
 ends of a long side. For a resolved polar section the method also
@@ -732,6 +794,116 @@ the diagonals can also suggest a rotation of one ring relative to the
 next. In the fit with a common shape, if several alignments are possible,
 the method prefers a unique one with no rotation within the position
 tolerance. Otherwise it leaves the alignment unresolved.
+
+**Closed elliptical shells.** A thin ellipsoid can be well sampled
+overall even when a few local quadratic fits near its tips are
+unreliable. The selector checks a closed mesh for a single ellipsoid
+with a regular outward normal at every vertex. If the original fit
+lacks support, the method can rescale the coordinates by the measured
+spread along each principal axis. It increases the position tolerance
+in the fit by the largest amplification and checks the final radii
+against both the original measurements and the rescaled fit.
+A fit that needed this rescaling must agree with the positions to
+within roundoff after the gradient converts radial error to distance.
+
+Mapping the fitted ellipsoid onto a sphere gives an angular sampling
+test. Each triangle must fit in a spherical cap of angular radius less
+than half the allowed turn. A cap can be supported by the three corners
+or by two corners at opposite ends of a diameter. All faces must have
+consistent orientation, and the sum of their solid angles must cover
+the sphere once. The test also limits the original facet turns to
+`steepest_turn`. A passing fit can suppress a tentative ray. The same
+points can describe a faceted solid. No physical label follows from
+this test. On coarse, thin shells the measured turns can exceed the
+default 60 degrees even when the generating wall is smooth. Use a
+higher limit only with evidence that smooth turns that large are
+possible. A higher limit can also conceal real folds.
+
+A fold can lie along the middle of a closed shell with elliptical
+sections. The selector looks for a closed ring in a plane through
+the mean vertex position and normal to a principal axis. It requires
+samples on both sides and checks that no side crosses the plane
+away from that ring. Let $t$ be the absolute axial distance from
+the plane, divided by its maximum. For a transverse position $v$,
+the method fits $v^\mathsf{T}Hv + P(t) = 1$, with $H$ positive
+definite and $P$ a quartic with zero constant term. A nonzero linear
+coefficient gives opposite derivatives on the two sides of the plane.
+Projecting out the other columns of the fit bounds the effect of its
+residual on this coefficient. The sign must survive the addition of
+two more powers. A correction at the middle ring alone must not
+explain most of the discrepancy above the rounding allowance.
+
+An independent ellipse fit at the middle ring sets a stricter
+residual tolerance. At that precision the selector requires a
+polynomial profile or a simple angular law. Write $u$ for the
+squared transverse radius in the coordinates of this ellipse and
+$r^2=u+kt^2$ for the squared radius after an axial rescaling. The
+angular law takes $r$ or $r^2$ to be affine in the absolute direction
+cosine $c=\sqrt{k}\,t/r$. Its value at the middle ring is one.
+A measured pole fixes the other endpoint once the scale is known.
+The selector checks every radius after solving for the scale.
+
+A competing smooth law replaces $c$ by
+$(\sqrt{c^2+w^2}-w)/(\sqrt{1+w^2}-w)$ with $w>0$.
+It can oppose an unresolved ray when the rounding is measurable and
+the fit agrees with all samples. On either side of the ring a local
+quadratic fit can also support a smooth interpretation. A transition inside an unsampled
+interval can still be indistinguishable from a sharp fold. An uneven
+distribution of vertices can also move the estimated center or
+rotate the estimated axes. The fit only guides the ray choice.
+
+**Noisy end disks.** On a closed mesh with two fan centers the
+method follows successive rings out to each rim. It tests a plane
+through the sampled disk. The scatter in height and the radial
+scatter within rings must be comparable. Correlated changes in
+height, inverted triangles and repeated angular folds can rule out
+a flat disk. The fit checks angular frequencies up to half the rim
+sample count on rims of at most 256 vertices. These checks assume
+roughly independent measurement errors. They give no confidence
+level. A weak fold can pass as noise. A disk fit can drop an
+unresolved ray between rings and leaves the physical label open.
+
+**Irregular samples between circular rings.** A pair of coaxial caps
+can locate the axis even when neighboring points have different heights
+and the second moments of the mesh suggest a different axis. If the
+earlier section tests give no answer, the selector also looks for a
+change in tangent at an interior ring. Each side of the ring needs
+samples out to the next ring, with at least six distinct heights and
+no gap as large as a third of the band. The selector checks that the
+rings form closed cycles and that no triangle spans a whole ring.
+
+Write $x$ and $y$ for axial and radial displacement from the joint,
+scaled by the axial width of one band. A line or circle through the joint
+satisfies $n_x x + n_y y = b(x^2+y^2)$ for a unit normal $n$ and a
+constant $b$. The fit allows $b$ to vary as a polynomial in $x$, trying
+degrees zero through five in order. Each added coefficient requires
+two more distinct heights. Projecting both coordinates away from the
+columns $(x^2+y^2)x^k$ leaves two residual vectors. Projecting these
+onto the axial residual gives the two components of the tangent up
+to a common factor.
+
+The selector checks the residual at every sample and rejects a vertical
+tangent or a switch to the other radial branch at a sample. It proposes
+a ray when the two tangent estimates differ by more than their estimated
+angular uncertainty times `certain`. Closely spaced samples can give a
+misleading estimate of the tangent. The test adds the next two powers of
+$x$ to each fit and checks whether the angular intervals still separate
+in the same order. For these enlarged fits the interval on each side
+must contain the angle of every tangent consistent with the allowed
+residual on that side. The uncertainty accounts for the
+position tolerance in the projection with the fitted basis held fixed.
+It cannot bound the effect of changing the axis, the basis or the
+underlying shape. The proposal alone cannot establish a physical crease.
+
+If the tangent test finds no jump, one smooth meridian can explain
+several apparent folds. With at least nine sampled heights and no gap
+as large as one seventh of the span, the selector checks a quadratic
+radius with one localized bend or a sinusoid. A sinusoid needs four
+samples per period even at the largest spacing. The fitted radius must
+stay positive throughout the band. Agreement with all the radii can
+remove an unmarked ray guess on the lateral wall. This comparison
+preserves both rims and any resolved jumps. A narrow transition
+inside a gap can still look like a fold.
 
 **A short oscillating profile.** With ten to twelve rings the method
 can also test a quadratic radius plus one sinusoid and up to three
@@ -956,6 +1128,36 @@ omits an arm only if every sample along it supports zero jump. A zero
 at the junction alone leaves both arms possible. This test does not
 locate a termination between sampled stations.
 
+On a grid with unequal steps, one transverse fit can fail even when
+the other direction fits smoothly. The method then checks two further
+possibilities on measured rows of 9 to 33 samples. They can change
+a ray guess or withdraw a mark. Neither adds a definite label.
+
+When the rows repeat up to a tilt and a height shift, their common
+profile may be a single convex or concave bend. The test requires
+a continuously differentiable interpolant. The magnitude of its
+second derivative may reach twice the mean slope change per unit
+distance between the first and last chord midpoints. Each span
+restricts the slopes available at the start of the next one. The
+method also compares the local change of slope with the bend inferred
+from neighboring stations. Near an end it has only one such neighbor.
+It can omit a ray when the discrepancy is below the fraction set by
+`crease_part`. A small physical fold can still fit the same data.
+
+A fold can also change strength along the sheet. Subtracting the
+mean transverse profile cancels any common background. After removing
+a quadratic from each row, one measured station must explain all the
+remaining changes. The strength of the fold can vary linearly or
+quadratically along the station line. On each interval the fitted strength
+must vary by more than the uncertainty. The check includes the midpoint
+so that a change can be detected even when the end values agree. Other folds shared by all rows can remain hidden.
+
+A narrow rounding can resemble a sharp edge to high precision. The
+method withholds the extra ray vote if a correction at the proposed
+station explains most of the discrepancy above the arithmetic error.
+An even sharper rounding can reproduce all sampled heights exactly.
+These models supply ray hypotheses and give no bound on field error.
+
 **Plate rims and junctions.** A single triangle can give a poor normal
 for a whole plate. The assembly method fits the plane to the plate
 vertices and checks each distance. At a steep rim it looks for more
@@ -1061,6 +1263,40 @@ the distance between the physical and measured normals. For $2d\ge r$
 the face uses only the orientation assumption. Triangle inequalities
 then bound the distance between the two physical normals. The code
 rounds the interval outward on a grid of step $2^{-52}$.
+
+The same displacement between true endpoints occurs in both
+triangles. Write $u$ for the measured edge, $q$ for the true one,
+$w$ for the difference of the physical unit normals and $D=\|w\|$.
+For radii $r,s$ put $\rho=1/(2r)+1/(2s)$. The tangent balls imply
+$|w\cdot q|\le \rho\|q\|^2$. Equivalently, $q$ lies outside the
+two open balls centered at $\pm w/(2\rho)$ of radius $D/(2\rho)$.
+For $D>4d\rho$, reducing this radius by $2d$ encloses the uncertainty
+in the two measured endpoints. Thus
+$|w\cdot u|\le \rho(\|u\|^2-4d^2)+2dD$.
+
+Let $K$ bound the component of $w$ perpendicular to $u$. If
+$\|u\|>2d$, inserting the last inequality in
+$D^2\le K^2+(w\cdot u)^2/\|u\|^2$ and completing the square gives
+
+$$
+D\le 2d\rho+\|u\|\sqrt{\rho^2+K^2/(\|u\|^2-4d^2)}.
+$$
+
+The right side also exceeds $4d\rho$, so the bound holds for smaller
+jumps as well. To compute $K$, write the perpendicular part of each
+physical normal as $z_i m_i+y_i l_i$, where $m_i$ is the panel normal
+and $l_i$ the in-plane unit vector perpendicular to the edge. The
+clipped rectangle gives $z_i\ge Z_i\ge0$ and $|y_i|\le Y_i$. With
+$C=\|m_1-m_2\|$ and $Y=Y_1+Y_2$, use
+
+$$
+K^2=(1-\min(Z_1,Z_2))^2+(C+Y)^2.
+$$
+
+Indeed, the squared distance between the two $z_i m_i$ terms is
+$(z_1-z_2)^2+z_1z_2 C^2$. The cross term adds at most $2CY$ because
+$|m_1\cdot l_2|$ and $|m_2\cdot l_1|$ are at most $C$. Projection
+along $m_1-m_2$ also gives $D\ge C(Z_1+Z_2)/2-Y$ when $C>0$.
 
 Around a closed vertex, consecutive patch normals form a closed
 polygon. Each gap is at most the sum of the other gaps and at least

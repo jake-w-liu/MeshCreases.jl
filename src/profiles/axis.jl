@@ -171,7 +171,7 @@ function band(z, r, I, lo, hi, tol)
     return nothing
 end
 
-function revolving(E, pl, A, B, tol)
+function radial_samples(E, pl, A, B, tol)
     m = E.mesh
     X = m.points
     C = circle(X, A, tol)
@@ -227,6 +227,14 @@ function revolving(E, pl, A, B, tol)
         end
     end
     all(k -> length(simplecycle(layer[k])) == length(rings[k]), eachindex(levels)) || return nothing
+    return (; levels, rings, id, layer, side, I, z, r)
+end
+
+function revolving(E, pl, A, B, tol)
+    data = radial_samples(E, pl, A, B, tol)
+    isnothing(data) && return nothing
+    m = E.mesh
+    (; levels, rings, id, layer, side, I, z, r) = data
     N = length(levels)
     # Rings without intermediate samples do not support a separate
     # derivative on each side. Fit the whole profile, or join adjacent
