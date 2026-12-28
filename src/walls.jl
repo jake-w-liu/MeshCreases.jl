@@ -232,6 +232,7 @@ struct AnalysisGroup
     sections::Vector{Float64}
     traced::BitVector
     exterior::Vector{Int8}
+    unsupported::BitSet
     unresolved::BitVector
     generators::BitVector
     corners::BitVector
@@ -340,12 +341,13 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source)
        !any(corners) && !any(generators) && !any(varying) && length(m.facets)>=72
         scattered_loft!(corners,E,planes,max(4E.resolution,sqrt(eps())*E.size))
     end
+    unsupported = BitSet()
     if all(sampled) && !ellipsoid && isnothing(dome) && all(isnan,sections) && !any(joint) &&
        !any(corners) && !any(generators) && !any(varying)
-        plate_ridges!(exterior,E,planes,fit,alternative,unresolved)
+        plate_ridges!(exterior,unsupported,E,planes,fit,alternative,unresolved)
     end
     reaches = gap_reaches(E,sections,unit,mapping,source)
-    return AnalysisGroup(profile,power,mapping,original,ray_vertex,fit,angle,alternative,joint,sections,traced,exterior,unresolved,generators,corners,varying,dome,ellipsoid,reaches)
+    return AnalysisGroup(profile,power,mapping,original,ray_vertex,fit,angle,alternative,joint,sections,traced,exterior,unsupported,unresolved,generators,corners,varying,dome,ellipsoid,reaches)
 end
 
 # At a rail running from cap to cap, both section tangents and a
@@ -679,6 +681,10 @@ function wall_choices(group::AnalysisGroup,wave,points)
                 candidate = false
                 reason = :facets
             end
+        end
+        if e in group.unsupported && evidence
+            evidence = false
+            reason = :facets
         end
         marked[i] |= candidate
         unmarked[i] |= !candidate

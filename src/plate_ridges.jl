@@ -20,33 +20,95 @@ end
 
 # Multiple disjoint or doubling-back contacts cannot support one line.
 function plate_line(E, sides, n, m, tol)
-    length(sides) >= 2 || return false
+    length(sides) >= 2 || return nothing
     X = E.mesh.points
     axis = cross(n,m)
     angle = atan(norm(axis),dot(n,m))
     opening = min(angle,pi-angle)
-    opening > 0 || return false
+    opening > 0 || return nothing
     axis = normalize(axis)
     ends = Tuple{Int,Int}[]
     for e in sides
-        opening > E.settings.certain*E.roundoff[e] || return false
-        abs(E.mesh.turns[e]-angle) <= E.settings.straight*opening || return false
+        opening > E.settings.certain*E.roundoff[e] || return nothing
+        abs(E.mesh.turns[e]-angle) <= E.settings.straight*opening || return nothing
         a,b = E.mesh.edges[e]
         step = dot(X[b]-X[a],axis)
-        abs(step) > 2tol || return false
+        abs(step) > 2tol || return nothing
         push!(ends, step > 0 ? (a,b) : (b,a))
     end
     sort!(ends; by = t -> dot(X[first(t)],axis))
-    all(i -> ends[i-1][2] == ends[i][1], 2:length(ends)) || return false
+    all(i -> ends[i-1][2] == ends[i][1], 2:length(ends)) || return nothing
     a = X[first(ends)[1]]
     line = normalize(X[last(ends)[2]]-a)
-    return all(t -> norm(cross(line,X[t[2]]-a)) <= tol, ends)
+    all(t -> norm(cross(line,X[t[2]]-a)) <= tol, ends) || return nothing
+    return first(ends)[1],last(ends)[2]
+end
+
+# A taper can be sampled only on the lines from a tip to a ring of
+# corners. Rounding the tip to a cone can then leave every sample
+# fixed, even if each plate has interior samples nearer the base.
+# Measure progress toward the base across the whole fan. The opposite
+# vertex of one incident triangle can be far outside the tested row.
+function unsupported_tip!(unsupported,E,planes,normals,apex,runs,tol)
+    length(runs)>=3 || return
+    m = E.mesh
+    X = m.points
+    A = X[apex]
+    rays = Set{Int}()
+    faces = Dict{Int,Vector{Int}}()
+    for (b,p,q,_) in runs
+        b in rays && return
+        push!(rays,b)
+        push!(get!(Vector{Int},faces,p),b)
+        push!(get!(Vector{Int},faces,q),b)
+    end
+    all(v -> length(v)==2,values(faces)) || return
+
+    # Sum the oriented area vectors of the triangular sides. On a
+    # planar ring this gives its area vector with the opposite sign.
+    axis = zero(Vec3)
+    span = 0.
+    for (p,(a,b)) in faces
+        u,v = X[a]-A,X[b]-A
+        n = cross(u,v)
+        width = max(norm(u),norm(v))
+        abs(dot(n,normals[p])) > 4tol*width || return
+        axis += dot(n,normals[p])>0 ? n : -n
+        span = max(span,width)
+    end
+    norm(axis)>4tol*span || return
+    direction = normalize(axis)
+    level = sum(i -> dot(direction,X[i]-A),rays)/length(rays)
+    height = abs(level)
+    height>4tol || return
+    inward = level>0 ? direction : -direction
+    depth(i) = dot(inward,X[i]-A)
+    all(i -> abs(depth(i)-height)<=tol,rays) || return
+
+    start = height
+    for (p,(a,b)) in faces
+        u,v = X[a]-A,X[b]-A
+        normal = normalize(cross(u,v))
+        left,right = normalize(cross(normal,u)),normalize(cross(v,normal))
+        for i in planes.vertices[p]
+            z = X[i]-A
+            s = depth(i)
+            -tol<=s<=height+tol && abs(dot(z,normal))<=tol || return
+            distance = min(dot(z,left),dot(z,right))
+            distance >= -tol || return
+            distance>tol && (start=min(start,s))
+        end
+    end
+    for (_,_,_,run) in runs, e in run
+        i,j = m.edges[e]
+        max(depth(i),depth(j))+tol<start && push!(unsupported,e)
+    end
 end
 
 # Require a complete closed shell of independently sampled plates. Check
 # every interface before voting. A cylinder with just two rails on each
 # strip has no transverse support, even with many samples along the rails.
-function plate_ridges!(exterior,E,planes,fit,other,unresolved)
+function plate_ridges!(exterior,unsupported,E,planes,fit,other,unresolved)
     m = E.mesh
     X = m.points
     n = length(planes.vertices)
@@ -89,8 +151,14 @@ function plate_ridges!(exterior,E,planes,fit,other,unresolved)
             end
         end
     end
+    Fan = Vector{Tuple{Int,Int,Int,Vector{Int}}}
+    fans = Dict{Int,Fan}()
     for ((p,q),run) in sides
-        plate_line(E,run,normals[p],normals[q],tol) || return
+        ends = plate_line(E,run,normals[p],normals[q],tol)
+        isnothing(ends) && return
+        a,b = ends
+        push!(get!(Fan,fans,a),(b,p,q,run))
+        push!(get!(Fan,fans,b),(a,p,q,run))
     end
     boxes = [PanelBox(v,v) for v in X]
     order = collect(eachindex(X))
@@ -102,6 +170,9 @@ function plate_ridges!(exterior,E,planes,fit,other,unresolved)
         u = normals[i]
         all(v -> abs(dot(X[v]-center,u)) <= tol,ids) || return
         behind_plate(tree,order,X,root,center,u,tol) || return
+    end
+    for (a,runs) in fans
+        unsupported_tip!(unsupported,E,planes,normals,a,runs,tol)
     end
     for e in eachindex(exterior)
         eligible(e) || continue

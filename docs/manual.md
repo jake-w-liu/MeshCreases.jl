@@ -720,6 +720,17 @@ ridge or drop one inside a face. These choices apply to undecided
 sides and assume the body continues to follow the planes. A tip
 rounded between the sampled lines can give the same observations.
 
+For a fan of triangular faces meeting at one tip, the selector checks
+whether the far ends of the ridges lie in a common plane. It measures
+distance from the tip in the direction normal to that plane. The
+first sample away from both ridges of any face limits the region
+with no transverse observations. If both ends of a ridge segment
+lie strictly inside that region after allowing for roundoff, the
+selector leaves the physical label undecided. The estimated ray
+can still follow the sharp panel model. This test includes fans
+whose only interior sample on each face is the face center. It
+does not rule out ambiguity beyond that first transverse sample.
+
 **Extruded walls with interior vertices.** A cell may contain a
 sample of the curved wall joined to its four corners. A chain of
 such cells can turn sharply along the spokes of each fan. These
