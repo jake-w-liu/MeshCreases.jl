@@ -1833,7 +1833,14 @@ bounds on each subinterval. A strict violation on any block excludes
 that interval. Intervals left undecided remain possible. A position
 is required only if every configuration omitting it has been excluded.
 
-Floating point helps find an example. The final check uses rational
+If the first fit fails near the error limit, a second search
+minimizes the largest absolute residual on a binary grid with 144
+fractional bits. At each trial frequency it exchanges constraints
+on the measured radii. The weights of the active constraints suggest
+which nearby frequencies to try. This search can miss a solution.
+It cannot exclude a frequency or force a corner.
+
+The final check uses rational
 coefficients and a trigonometric remainder bound. Between consecutive
 samples all hinge terms are affine. The deviation from the chord is
 at most $[2|c|+f^2(|u|+|v|)](\Delta s)^2/8$. Subtracting this

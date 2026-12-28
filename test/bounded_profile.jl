@@ -62,3 +62,50 @@ end
     end
     @test bounded_profile(heights,fill(1,9);radial_error=0,jumps=:free,max_jumps=0).status===:compatible
 end
+
+@testset "Near-limit radial fits" begin
+    z=[0,13,19,31,43,51,65,72,88,97]
+    s=Rational{BigInt}.(z)./97
+    e=big(1)//2^34
+    # Use f^2 to evaluate 11/200 cos(f*x) + 19/100 sin(f*x)/f
+    # independently at low frequency and at the upper band edge.
+    # Since f^2*x^2 <= 10, terms after i=22 contribute < 1e-34.
+    function sample(t,f2)
+        x=t-1//2
+        wave=sum((-f2*x*x)^i*(11//200/factorial(big(2i))+
+                 x*(19//100)/factorial(big(2i+1))) for i in 0:22)
+        7//8+t/8+t*t/16+floor(BigInt,wave*big(10)^20)//big(10)^20
+    end
+    for f2 in (1//4096,40//1)
+        base=[sample(t,f2)+(-1)^i*(e-1//10^18) for (i,t) in enumerate(s)]
+        for (k,at) in zip(0:3,(Int[],[2],[2,9],[2,5,9]))
+            mode=iseven(k) ? :free : :equal
+            y=copy(base)
+            for (j,id) in enumerate(at)
+                step=k==2 && j==2 ? -5//32 : (-1)^(j+1)//8
+                y+=step.*max.(0,s.-s[id])
+            end
+            a=bounded_profile(z,y;radial_error=e,jumps=mode,max_jumps=k)
+            @test a.status===:compatible && a.required==at
+            @test a.witness.at==at && a.witness.minimum_radius>0
+            @test a.witness.residual<=e && a.witness.frequency^2<=40
+        end
+    end
+end
+
+@testset "Minimax proposals on a binary grid" begin
+    RC=MeshCreases.RadialCertificates
+    Q=RC.GRID
+    t=BigInt[-2,-1,0,1,2]
+    B=Q.*hcat(ones(BigInt,5),t)
+    # The best line through these data is 2+3t with alternating
+    # errors of one at the left end, the middle and the right end.
+    y=Q.*(2 .+ 3t .+ [1,0,-1,0,1])
+    fit=RC.minimax(B,y)
+    @test fit.c==[2,3] && fit.loss==1
+    @test all(iszero,B[fit.at,:]'*fit.weights)
+    @test iszero(dot(y[fit.at],fit.weights)-Q*sum(abs,fit.weights))
+    @test isnothing(RC.minimax(hcat(B,B[:,2]),y))
+    @test isnothing(RC.minimax(B[1:2,:],y[1:2]))
+    @test RC.minimax(B,B*[2,3]).loss==0
+end

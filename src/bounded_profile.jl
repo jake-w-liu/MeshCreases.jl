@@ -306,6 +306,153 @@ function centered_witness(t,y,err,scale,m,x,r)
     nothing
 end
 
+# Proposed fits only. Work on a dyadic grid and use exact integer
+# exchanges to avoid losing the last digits to normal equations.
+# Only certify, called on the original data, can accept a fit.
+const GRID = big(1)<<144
+
+# Express the current rows in the new basis replacing row k by v.
+# R has common denominator d. The determinant update is fraction-free.
+function exchange!(R,d,k,v)
+    for j in axes(R,2)
+        j==k && continue
+        for i in axes(R,1)
+            R[i,j]=div(R[i,j]*v[k]-R[i,k]*v[j],d)
+        end
+    end
+    v[k]
+end
+
+# Minimize max |A*c-y| in grid units. For an active observation with
+# residual sign h, its constraint is h*A[i,:]*c+E >= h*y[i].
+# R/d maps active right hand sides to predictions, scaled coefficients
+# and the maximum residual E. Its last row gives the dual weights.
+function minimax(A,y)
+    n,p=size(A)
+    n>p || return nothing
+    I=Int[]
+    # First interpolate on any p independent observations.
+    # A sign flip keeps each new denominator positive.
+    R=zeros(BigInt,n+p+1,p+1)
+    R[1:n,1:p]=A
+    for i in 1:p
+        R[n+i,i]=GRID
+    end
+    d=big(1)
+    for k in 1:p
+        j=argmax(abs.(R[1:n,k]))
+        iszero(R[j,k]) && return nothing
+        R[j,k]<0 && (R[:,k].*=-1)
+        d=exchange!(R,d,k,R[j,:])
+        push!(I,j)
+    end
+    # Complete the basis with one further observation. Choose signs
+    # from its dependence on the first p rows so that the dual weights
+    # are nonnegative. A row with zero weight can take either sign.
+    j=first(i for i in 1:n if i ∉ I)
+    a=R[j,1:p]
+    h=d*y[j]<dot(a,y[I]) ? -1 : 1
+    signs=[v*h>0 ? -1 : 1 for v in a]
+    for i in 1:p
+        R[:,i].*=signs[i]
+        R[:,end].-=R[:,i]
+    end
+    R[end,end]=d
+    d=exchange!(R,d,p+1,h*R[j,:]+R[end,:])
+    push!(I,j)
+    push!(signs,h)
+    # Most violated constraint enters. The dual ratio test keeps
+    # weights nonnegative. A stalled exchange only loses a proposal.
+    for _ in 1:4n
+        z=R*(signs.*y[I])
+        r=d*y-z[1:n]
+        j=argmax(abs.(r))
+        if abs(r[j])<=z[end]
+            c=Rat[round(BigInt,u//d)//GRID for u in z[n+1:n+p]]
+            return (;c,loss=z[end]//(d*GRID),at=I,weights=signs.*R[end,:])
+        end
+        h=r[j]>0 ? 1 : -1
+        v=h*R[j,:]+R[end,:]
+        k=0
+        for i in eachindex(v)
+            v[i]>0 || continue
+            if k==0 || R[end,i]*v[k]<R[end,k]*v[i]
+                k=i
+            end
+        end
+        k==0 && return nothing
+        d=exchange!(R,d,k,v)
+        I[k],signs[k]=j,h
+    end
+    nothing
+end
+
+# Angle is already in grid units. Terms beyond degree 47 are not
+# needed to locate a proposal. The acceptance bounds are separate.
+function grid_trig(x)
+    u=div(-x*x,GRID)
+    c=a=GRID
+    s=b=x
+    for j in 2:2:46
+        c=div(c*u,GRID*(j-1)*j)
+        s=div(s*u,GRID*j*(j+1))
+        a+=c
+        b+=s
+    end
+    a,b
+end
+
+function refined_witness(t,y,err,scale,m)
+    A=round.(BigInt,basis(t,m).*GRID)
+    s=A[:,2].-(GRID>>1)
+    all(>(0),diff(s)) || return nothing
+    r=round.(BigInt,y.*GRID)
+    function trial(w)
+        wave=[grid_trig(div(w*x,GRID)) for x in s]
+        B=iszero(w) ? A : hcat(A,first.(wave),last.(wave))
+        fit=minimax(B,r)
+        isnothing(fit) && return nothing,0
+        c=fit.c
+        u,v=iszero(w) ? (zero(Rat),zero(Rat)) : (c[end-1],c[end])
+        a=[c[1:3];u;v;iszero(w) ? c[4:end] : c[4:end-2]]
+        if fit.loss<=err+1//GRID
+            ex=certify(t,y,err,scale,m,w//GRID,a)
+            !isnothing(ex) && return ex,0
+        end
+        # A signed dual sum of sample derivatives suggests the
+        # direction of decreasing minimax error, including near a
+        # change of active rows. It never rules out a frequency.
+        z=sum(b*s[i]*(u*wave[i][2]-v*wave[i][1])
+              for (i,b) in zip(fit.at,fit.weights))
+        nothing,sign(z)
+    end
+    # The polynomial subfamily covers zero frequency. Sample the
+    # positive band separately. Bisect where the signed slope goes
+    # from negative to positive. The search need not be complete.
+    w,_=trial(big(0))
+    !isnothing(w) && return w
+    top=isqrt(40*GRID^2)
+    right=top
+    dir=0
+    for k in 8:-1:0
+        left=iszero(k) ? GRID>>12 : (k*top)>>3
+        w,slope=trial(left)
+        !isnothing(w) && return w
+        if slope<0 && dir>0
+            lo,hi=left,right
+            for _ in 1:88
+                mid=(lo+hi)>>1
+                w,grad=trial(mid)
+                !isnothing(w) && return w
+                iszero(grad) && break
+                grad<0 ? (lo=mid) : (hi=mid)
+            end
+        end
+        right,dir=left,slope
+    end
+    nothing
+end
+
 # The input values are exact stored numbers. Normalize the height
 # and radius separately before making small outward enlargements.
 function number(x)
@@ -349,7 +496,7 @@ function analyze(heights,radius,allowance,mode,limit)
     u=Int128[floor(Int128,Y*a) for a in y]
     budget=1+ceil(Int128,Y*err)
     C=kernel(q)
-    remains=false
+    remaining=Breaks[]
     found=nothing
     needed=collect(2:n-1)
     for m in options
@@ -383,10 +530,20 @@ function analyze(heights,radius,allowance,mode,limit)
             end
             isempty(m.at) && excluded(q,C,u,budget,m) && continue
         end
-        remains=true
+        push!(remaining,m)
         intersect!(needed,m.at)
     end
-    status=isnothing(found) ? (remains ? :unresolved : :incompatible) : :compatible
+    # Preserve every result of the original search. Only if it
+    # would abstain, revisit configurations not already excluded.
+    if isnothing(found) && !iszero(err)
+        for m in remaining
+            found=refined_witness(t,y,err,scale,m)
+            isnothing(found) && continue
+            intersect!(needed,found.at)
+            break
+        end
+    end
+    status=isnothing(found) ? (isempty(remaining) ? :incompatible : :unresolved) : :compatible
     return (;status,required=isnothing(found) ? Int[] : needed,witness=found)
 end
 end
