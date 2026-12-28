@@ -12,6 +12,7 @@ struct MeshAnalysis
     reason::Vector{Symbol}
     groups::Vector{AnalysisGroup}
     flat_joints::Vector{Int}
+    enclosed_joints::Vector{Int}
     crossed::BitVector
     support::Vector{Symbol}
     points::Vector{Vec3}
@@ -770,6 +771,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
         valid_faces[i] = valid_faces[representative]
     end
     flat = flat_contacts(X,F,panels,valid_faces,support)
+    enclosed = enclosed_joints(X,F,panels,reason)
     # A repeated small face can be removed before its representative
     # disappears in the assembly frame. Recover the local incidence
     # of the distinct panels for the fallback and partial borders.
@@ -805,7 +807,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
         filter!(p -> backed[first(p)],rims)
         align_rims!(rims,groups)
     end
-    return MeshAnalysis(panels,reason,groups,flat,crossed,support,X,panel_only,rims)
+    return MeshAnalysis(panels,reason,groups,flat,enclosed,crossed,support,X,panel_only,rims)
 end
 
 """
@@ -870,6 +872,7 @@ function assembly_estimates(analysis, wavelength)
         end
     end
     ray[analysis.flat_joints] .= false
+    ray[analysis.enclosed_joints] .= false
     return EdgeAnalysis(copy(p.edges),copy(p.kind),copy(p.turn),decision,ray,reason,copy(p.sides),copy(p.vertex))
 end
 

@@ -41,6 +41,7 @@ include("facets.jl")        # local incidence and exact coplanarity
 include("facet_segments.jl") # partial collinear panel sides
 include("ray_variation.jl")
 include("intersections.jl") # component boxes and contact search
+include("enclosure.jl")
 include("issues.jl")        # exact optional checks across panels
 include("profiles.jl")      # optional wall profiles and the separate ray mask
 include("tangents.jl")

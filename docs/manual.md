@@ -363,6 +363,43 @@ the other two faces continue in one plane. An accidental duplicate at
 a fin can give that same arrangement. Check the design before removing
 a fin from the ray mask.
 
+For exterior rays on opaque parts, the assembly method also looks
+for sides enclosed by a closed surface. Consider two blocks with a
+shared rectangular wall. One block can use the opposite diagonal
+in each cell. Both diagonals then lie inside the assembly. Keeping
+all shared grid lines can add spurious rays even if the method
+correctly omits the rim of the wall.
+
+At a side with four incident triangles the method checks which
+triangles extend in the same direction from the side. One such
+pair leaves two outer faces. Their continuation can have a bend.
+The method follows these outer faces across regular sides and other
+such rims. It requires exactly two outer triangles at every side
+of the resulting surface. Two coincident pairs can indicate an
+internal grid line or a duplicated fold. A side with only two
+incident faces can be an interior diagonal. The method considers
+these diagonals only at unresolved contacts.
+
+The method omits an interval when its open interior misses every
+triangle of that closed surface and a ray from its midpoint crosses
+the surface an odd number of times. Along the interval the parity
+cannot change without a contact. A point that can reach the
+exterior without crossing the surface has even parity. Integer
+arithmetic on the stored coordinates checks both conditions.
+The ray points along the positive first axis with infinitesimal
+offsets of first and second order along the other axes. The first
+nonzero coefficient of each determinant settles a tie. Even a
+single contact along the open interval prevents this omission.
+
+The choice of outer faces is an estimate. The method treats
+directions within a billionth of a radian as coincident. A
+missing panel, an unmatched rim or an internal source can
+invalidate the interpretation. Inspect `a.enclosed_joints` in a
+`MeshAnalysis` for the side numbers caught by this test. Their
+physical labels stay undecided. An explicit mask can request
+those sides when the interior matters. The search can take
+quadratic time when many panel boxes overlap.
+
 The assembly method allows for rounding at a joint. When checking
 whether two triangles cross, it moves each side inward by one
 thousandth of the corresponding altitude. If the interiors still
