@@ -379,3 +379,38 @@ function original_segments(a,mask)
     sources = [sort!(unique!(pieces[e])) for e in edges]
     return (; edges,sources)
 end
+
+"""
+    confirmed_intervals(analysis::MeshAnalysis, drawing) -> (edges, sources)
+
+Select parts of sides from a drawing. Supply one `(i,j) => :crease`
+or `(i,j) => :seam` per interval in [`facet_segments`](@ref), in
+either endpoint order. Label the pieces of a split side individually.
+The labels on repeated declarations must agree. A missing or unknown
+interval, a conflict, or an unsupported selected parent raises an error.
+
+The result keeps the original coordinates and the parent side numbers
+of each selected interval. It uses no inferred labels. The drawing must
+resolve each stored interval, including overlaps. Coincident physical
+edges cannot have separate labels at the same stored interval.
+
+For decisions on whole sides see [`confirmed_segments`](@ref).
+"""
+function confirmed_intervals(a::MeshAnalysis, drawing)
+    standard_subnormals()
+    parents = falses(length(a.panels.edges))
+    layout = original_segments(a,trues(length(parents)))
+    labels = fill(:undecided,length(layout.edges))
+    maps = (; edges=layout.edges, vertex=a.panels.vertex)
+    add_labels!(labels,maps,drawing,false)
+    j = findfirst(==(:undecided),labels)
+    isnothing(j) || throw(ArgumentError("no confirmed interval label for $(layout.edges[j])"))
+    keep = findall(==(:crease),labels)
+    for k in keep, i in layout.sources[k]
+        parents[i] = true
+    end
+    # Check each selected parent for support. Return the original
+    # drawing intervals, even if the estimated assembly moves a tip.
+    ray_segments(a,parents)
+    return (; edges=layout.edges[keep], sources=layout.sources[keep])
+end

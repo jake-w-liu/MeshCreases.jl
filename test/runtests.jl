@@ -68,6 +68,7 @@ labels(result) = Dict(minmax(e...) => (l, p) for (e, l, p) in zip(result.edges, 
     include("normal_groups.jl")
     include("issues.jl")
     include("facet_segments.jl")
+    include("confirmed_intervals.jl")
     include("ray_variation.jl")
     include("cached_geometry.jl")
     include("lost_contacts.jl")

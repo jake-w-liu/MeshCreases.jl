@@ -274,6 +274,11 @@ h.sources[pieces[2]]               # [1, 4]
 h.incidence[pieces[2]]             # [(1, 1), (2, 1)]
 rims = h.edges[h.kind .== :boundary]
 folds = h.edges[h.kind .== :crease]
+
+# The drawing confirms a smooth join only from vertex 4 to vertex 5.
+drawing = [e => (e==(4,5) ? :seam : :crease) for e in h.edges]
+confirmed = confirmed_intervals(MeshAnalysis(x,t),drawing)
+@assert Set(confirmed.edges) == Set(rims)
 ```
 
 `h.panels` gives the original `facet_edges` result. For each whole side
@@ -297,6 +302,16 @@ and the moment of each line in a common scale. Sorting costs at most
 `O(E log E)` comparisons for `E` distinct sides. With ordinary hash table
 costs, the remaining work is linear in the input and the returned incidences.
 Listing every covering side can require quadratic space for nested intervals.
+
+Use `confirmed_intervals` when a drawing specifies each piece. It
+requires one consistent physical label per stored interval. It
+returns the original coordinates through the vertex numbers, even
+if the assembly estimate joins nearby points. Each selected piece
+lists all its parent sides in `sources`. Using these parent numbers
+as a whole-side mask would put the seam back into the ray list.
+In the example, the two ends of side `(1,2)` remain free. The
+drawing omits the middle third. A label for `(1,2)` itself is
+invalid here because it covers three pieces.
 
 ### Checking panel contacts
 
