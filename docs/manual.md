@@ -458,8 +458,11 @@ covers two differently subdivided paths on a single straight edge.
 The proposed divisions must pair every interval, share both original
 ends and give a closed orientable triangulation with a single fan at
 each vertex. The method checks the resulting triangles before it uses
-the new divisions. It skips this recovery if it must discard a face,
-weld near copies, or account for a separate opening.
+the new divisions. It checks closure within each connected component.
+A shared vertex or a proposed subdivision connects the participating
+faces for this check. A discarded face, a cluster of possible copies,
+a weld or an unresolved opening can prevent recovery in that component.
+A separate open panel in the same search region need not close.
 
 For each such path pair the original positions must admit one straight
 line through all the rounding intervals of a single-precision export.
@@ -478,6 +481,15 @@ the frame after export can also erase the evidence of single
 precision. Supply the original positions to preserve that evidence.
 A failure to join two paths can leave duplicate rays near one another.
 Check both the endpoints and `sources` when counting rays.
+
+If the design confirms an open slit and the two paths are distinct
+on the input panels, use the literal boundaries from
+`h = facet_segments(points, triangles)`. The expression
+`h.edges[h.kind .== :boundary]` returns their intervals along with
+any other free edges. A Boolean mask passed to `ray_segments` selects
+sources on the inferred assembly. When that assembly closes the slit,
+selecting both paths still yields one set of shared intervals.
+If rounding has erased the opening, use the design coordinates.
 
 A fin may meet two panels that already share a whole side. When selected
 segments overlap on exactly the same line in the representative input coordinates, the

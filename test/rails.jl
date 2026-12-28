@@ -240,3 +240,80 @@ end
         @test all(==(:joint),s.reason[ids])
     end
 end
+
+@testset "A closed shell near an open sheet or a slit" begin
+    # The rounded ridge is within one shell. A separate opening
+    # must neither break its paired intervals nor share their cuts.
+    function sample_rims!(X,F,p,gap)
+        middle = (X[p]+X[p+1])/2
+        for (m,tip) in ((5,p+2),(7,p+3))
+            tail = p
+            for k in 1:m
+                u = p+1
+                if k<m
+                    sample = ((m-k)*X[p]+k*X[p+1])/m
+                    push!(X,sample+gap*(X[tip]-middle))
+                    u = length(X)
+                end
+                push!(F,(tail,u,tip))
+                tail = u
+            end
+        end
+    end
+    for sheet in (:slit,:panel,:pair,:thin,:pinched), backwards in (false,true), scale in (0.125,4.)
+        X = Point[(-1,0,0),(1,0,0),(0,1,0),(0,0,1)]
+        F = NTuple{3,Int}[]
+        sample_rims!(X,F,1,0.)
+        append!(F,[(1,3,4),(2,4,3)])
+        R = (@SMatrix [1. 2. 2.; 2. 1. -2.; -2. 2. -1.])/3
+        X = Point[Point(Float32.(R*v+Point(.25,-.5,.375))) for v in X]
+        n = length(X)
+        a = X[argmax(p[3] for p in X)]+Point(0.,0.,.02)
+        if sheet==:slit
+            append!(X,[a+q for q in Point[(-1,0,0),(1,0,0),(0,1,0),(0,-1,0)]])
+            sample_rims!(X,F,n+1,2.0^-24)
+        else
+            append!(X,[a+q for q in Point[(-.12,-.12,0),(.12,-.12,0),(0.,.12,0)]])
+            push!(F,(n+1,n+2,n+3))
+            h = 2.0^-25
+            if sheet==:pair
+                append!(X,[X[n+1]-Point(0.,h,0.),X[n+2]-Point(0.,h,0.),a+Point(0.,-.30,0.)])
+            elseif sheet==:thin
+                append!(X,[a+q for q in Point[(-.12,-.14,0),(.12,-.14,0),(.12,-.14-h,0)]])
+            elseif sheet==:pinched
+                append!(X,[X[n+1]-Point(0.,h,0.),X[n+1]-Point(0.,2h,0.),a+Point(-.2,-.4,0.)])
+            end
+            sheet==:panel || push!(F,(n+4,n+5,n+6))
+        end
+        @test minimum(p[3] for p in X[n+1:end])>maximum(p[3] for p in X[1:n])
+        X .*= scale
+        backwards && reverse!(F)
+        A = MeshAnalysis(X,F)
+        @test length(A.groups)==1
+        original(i) = backwards ? length(F)+1-i : i
+        rim = [A.panels.sides[original(i)][1] for i in 1:12]
+        order = sort([1;2;5:n],by=i -> dot(X[i]-X[1],X[2]-X[1]))
+        required = Set(minmax(i,j) for (i,j) in zip(order,order[2:end]))
+        w = scale*2.0^-27
+        b = decide(A,w)
+        @test all(==(:undecided),b.decision[rim])
+        @test all(b.ray[rim])
+        other = sheet==:slit ? [b.sides[original(i)][1] for i in 15:26] :
+                       collect(b.sides[original(15)])
+        if sheet in (:slit,:panel)
+            @test all(b.ray[other])
+        end
+        for r in (ray_segments(A,w),ray_segments(A,b.ray))
+            function check(edges,want,count)
+                pairs = [(e,q) for (e,q) in zip(r.edges,r.sources) if !isdisjoint(edges,q)]
+                @test length(pairs)==length(want)
+                @test Set(first.(pairs))==want
+                @test all(p -> length(last(p))==count && issubset(last(p),edges),pairs)
+            end
+            check(rim,required,2)
+            if sheet in (:slit,:panel)
+                check(other,Set(b.edges[other]),1)
+            end
+        end
+    end
+end

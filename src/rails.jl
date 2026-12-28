@@ -357,3 +357,107 @@ function rail_lips!(widths,points,edges,straight)
     end
     return widths
 end
+
+# A nearby open sheet may share the search region of a closed body.
+# Only a common vertex or a proposed subdivision couples their closure
+# tests. Include even tentative cuts in the connectivity so a third
+# owner or an intersecting fan cannot be dropped from a trial.
+function check_shells!(facets,from,sides,edges,found,extra,points,copy_of,
+                       radius,rounding,source,aperture,straight,refused_sites,lost)
+    altered = !isempty(refused_sites) || !isempty(lost) ||
+              any(i -> copy_of[i]!=i,eachindex(copy_of))
+    if !altered && isempty(extra)
+        protect_lips!(aperture,points,edges,straight,found,extra)
+        return nothing
+    end
+    parent = collect(eachindex(points))
+    for (a,b,c) in facets
+        unite!(parent,a,b)
+        unite!(parent,a,c)
+    end
+    for cuts in (found,extra), (side,line) in cuts
+        a = first(edges[side])
+        for v in line
+            unite!(parent,a,v)
+        end
+    end
+    root(v) = find_root(parent,v)
+    # Do not infer a closed pair or an exposed slit on a component
+    # with a lost facet, an ambiguous cluster or a displaced vertex.
+    # Protect both the copy and its proposed representative.
+    eligible = edges
+    if altered
+        excluded = Set(root(i) for i in refused_sites)
+        for f in lost, v in f
+            push!(excluded,root(v))
+        end
+        for i in eachindex(copy_of)
+            i==copy_of[i] && continue
+            push!(excluded,root(i),root(copy_of[i]))
+        end
+        eligible = filter(p -> root(first(last(p))) ∉ excluded,edges)
+        filter!(p -> haskey(eligible,first(p)),extra)
+    end
+    if !isnothing(aperture)
+        protect_lips!(aperture,points,eligible,straight,found,extra)
+    end
+    isempty(extra) && return nothing
+    groups = Dict(root(first(edges[side]))=>Int[] for side in keys(extra))
+    if !isnothing(aperture)
+        for (a,_) in keys(aperture)
+            delete!(groups,root(a))
+        end
+    end
+    isempty(groups) && return nothing
+    for (f,t) in enumerate(facets)
+        component = get(groups,root(first(t)),nothing)
+        isnothing(component) || push!(component,f)
+    end
+    for faces in values(groups)
+        if length(faces)==length(facets)
+            return closed_division(facets,from,sides,edges,found,extra,points,copy_of,radius,rounding,source)
+        end
+        # Renumber this component densely. Keep the original face,
+        # corner and vertex ordering for the fan and orientation tests.
+        sites = sort!(unique(v for f in faces for v in facets[f]))
+        index = Dict(v=>i for (i,v) in enumerate(sites))
+        F = [map(v -> index[v],facets[f]) for f in faces]
+        E = empty(edges)
+        anchored,tentative = empty(found),empty(extra)
+        for (i,f) in enumerate(faces), k in 1:3
+            side = side_number(f,k)
+            haskey(edges,side) || continue
+            s = side_number(i,k)
+            E[s] = map(v -> index[v],edges[side])
+            for (part,cuts) in ((anchored,found),(tentative,extra))
+                if haskey(cuts,side)
+                    part[s] = [index[v] for v in cuts[side]]
+                end
+            end
+        end
+        trial = closed_division(F,from[faces],sides[faces],E,anchored,tentative,
+                                points[sites],collect(eachindex(sites)),radius,rounding,view(source,sites))
+        # The check can reject even anchored end cuts if the paired
+        # runs do not fit a line. Transfer these rejections too.
+        for s in keys(E)
+            side = side_number(faces[facet_of(s)],position_of(s))
+            if haskey(tentative,s)
+                isnothing(trial) || (found[side]=extra[side])
+            elseif !haskey(anchored,s)
+                delete!(found,side)
+            end
+        end
+    end
+    # Apply the accepted cuts together in the original numbering.
+    return nothing
+end
+
+function protect_lips!(aperture,points,edges,straight,found,extra)
+    rail_lips!(aperture,points,edges,straight)
+    for (side,(u,v)) in edges
+        haskey(aperture,minmax(u,v)) || continue
+        delete!(extra,side)
+        delete!(found,side)
+    end
+    return nothing
+end

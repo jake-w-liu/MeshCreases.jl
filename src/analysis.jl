@@ -636,7 +636,10 @@ subdivisions. The split adds no points at crossings.
 Pass a Boolean mask in the order of `analysis.panels.edges` to choose
 rays from design information. For example, edit a copy of `s.ray` from
 `s = decide(analysis, wavelength)`. This form checks that every selected
-side contributes to the resulting segments. It throws an `ArgumentError`
+side contributes to the resulting segments. The mask keeps the
+inferred joins. For the literal free edges of an open slit, use
+[`facet_segments`](@ref) on the input panels. This form of
+`ray_segments` throws an `ArgumentError`
 if a selected side has no support on the stitched mesh. Selecting any
 parent of an overlapping piece retains that piece. Neither form changes
 the analysis or the physical labels.

@@ -114,7 +114,7 @@ that could not be assigned. All points of a group must lie within the radius of 
 facet may lose a side. A chain, in which `a` is near `b` and `b` near `c` but `a` not near `c`, is
 therefore not joined. It is tried again with the next smaller radius.
 """
-function find_copies(points, facets, candidates, radii)
+function find_copies(points, facets, candidates, radii, refused_sites=Int[])
     first_copy = collect(1:length(points))
     same = Dict{Vec3,Int}()
     left = Int[]
@@ -178,7 +178,10 @@ function find_copies(points, facets, candidates, radii)
                 end
             end
         end
-        level == 1 && (refused = length(later))
+        if level==1
+            append!(refused_sites,later)
+            refused = length(later)
+        end
         left = later
     end
     for v in candidates
@@ -542,7 +545,8 @@ function connect(input_points, input_facets, rounding, steepest, used=used_indic
         radii = copy_radii(used_points(points, used), supplied)
         radius = radii[1]
         candidates = with_neighbors(points, facets, sort!(unique(ends)), radius)
-        copy_of, refused = find_copies(points, facets, candidates, radii)
+        refused_sites = Int[]
+        copy_of, refused = find_copies(points, facets, candidates, radii, refused_sites)
         near_border = falses(length(points))
         near_border[candidates] .= true
 
@@ -562,18 +566,9 @@ function connect(input_points, input_facets, rounding, steepest, used=used_indic
         extra = Dict{Int,Vector{Int}}()
         hanging = isempty(open_sides) ? Dict{Int,Vector{Int}}() : hanging_vertices(points, open_sides, radius, extra)
         trial = nothing
-        intact = !isempty(open_sides) && isempty(lost) && iszero(refused) &&
-                 all(v -> copy_of[v]==v,eachindex(copy_of))
-        if intact && !isnothing(aperture)
-            rail_lips!(aperture,points,open_sides,straight)
-            for (side,(u,v)) in open_sides
-                haskey(aperture,minmax(u,v)) || continue
-                delete!(extra,side)
-                delete!(hanging,side)
-            end
-        end
-        if intact && !isempty(extra) && (isnothing(aperture) || isempty(aperture))
-            trial = closed_division(facets,from,sides,open_sides,hanging,extra,points,copy_of,radius,rounding,source)
+        if !isempty(open_sides) && (!isnothing(aperture) || !isempty(extra))
+            trial = check_shells!(facets,from,sides,open_sides,hanging,extra,points,copy_of,
+                                  radius,rounding,source,aperture,straight,refused_sites,lost)
         end
         if !isnothing(trial)
             facets,from,sides,mate = trial
