@@ -1,3 +1,5 @@
+include("scattered_loft.jl")
+
 include("dome_votes.jl")
 include("domes.jl")
 include("measured_disks.jl")
@@ -333,6 +335,10 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex)
        !any(corners) && !any(generators) && !any(varying)
         measured_disks!(varying,E,fit)
     end
+    if !ellipsoid && isnothing(dome) && all(isnan,sections) && !any(joint) &&
+       !any(corners) && !any(generators) && !any(varying) && length(m.facets)>=72
+        scattered_loft!(corners,E,planes,max(4E.resolution,sqrt(eps())*E.size))
+    end
     return AnalysisGroup(profile,power,mapping,original,ray_vertex,fit,angle,alternative,joint,sections,traced,exterior,unresolved,generators,corners,varying,dome,ellipsoid)
 end
 
@@ -601,8 +607,18 @@ function wall_choices(group::AnalysisGroup,wave,points)
         end
         # A smooth varying section is an alternative only for a
         # guessed ray. Preserve prior marks and resolved local jumps.
+        # A trace without a resolved wall fit can extrapolate a
+        # discontinuity much larger than the measured panel turn.
+        # Against a regular section, require the panel to support
+        # its sign and magnitude within the local error estimate.
+        trace=group.traced[e]
+        if trace && group.varying[e] && fit===:unresolved
+            t=E.mesh.turns[e]
+            trace=signbit(t)==signbit(E.excess[e]) &&
+                  abs(E.excess[e])<=abs(t)+E.errors[e]
+        end
         if group.varying[e] && candidate && !evidence && !group.corners[e] &&
-           !group.traced[e] && group.exterior[e]<=0 && !(fit in (:rim,:jump,:panel))
+           !trace && group.exterior[e]<=0 && !(fit in (:rim,:jump,:panel))
             candidate=false
             reason=:facets
         end

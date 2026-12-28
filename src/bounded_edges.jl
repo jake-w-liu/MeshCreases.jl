@@ -211,7 +211,7 @@ function close_normal_fans!(decision, lower, upper, excluded, panels, minimum)
         end
         for (e,k) in fan
             decision[e] === :seam && continue
-            must = any(excluded[e]) || max(lower[e]...)>0
+            must = decision[e]===:crease || any(excluded[e]) || max(lower[e]...)>0
             if max(upper[e]...) < minimum
                 must && throw(ArgumentError("incompatible minimum jump on side $(panels.edges[e])"))
                 decision[e] = :seam
@@ -229,7 +229,8 @@ end
 
 
 """
-    bounded_edges(points, triangles; radius, position_error=0, minimum_jump=0)
+    bounded_edges(points, triangles; radius, position_error=0, minimum_jump=0, design=())
+    bounded_edges(analysis::MeshAnalysis; radius, position_error=0, minimum_jump=0, design=())
 
 Bound physical changes of normal on regular two-face sides. Supply a
 positive tangent-ball radius, either common or one per triangle. All
@@ -247,7 +248,7 @@ Use only when these assumptions hold.
 * A seam has matching normals at both endpoints. Each physical crease
   has a normal jump of at least `minimum_jump` at one or both endpoints.
   A jump is the Euclidean distance of two unit normals, between 0 and 2.
-  With zero as the lower limit the method never asserts a seam.
+  With zero as the lower limit the method never infers a new seam.
 
 In addition to the maps, kinds and turns of [`facet_edges`](@ref), the
 result contains `decision` and pairs of bounds `lower` and `upper`, in
@@ -255,29 +256,49 @@ endpoint order. `excluded` flags endpoints where the local sample
 constraints exclude any common tangent plane. Other tests may detect
 a crease too. A failed test leaves possibilities open. It does not
 construct a surface. At a boundary, junction, degenerate or overlapping
-side the decision is `:undecided`, the bounds are NaN and both flags
-are false. Detected contradictions throw `ArgumentError`. The caller
+side the bounds are NaN and both flags are false. The decision there
+stays `:undecided` unless the caller supplies a design label.
+
+Optional `design` entries of the form `(i,j) => :seam` or
+`(i,j) => :crease` are independent facts about the same physical
+sides. They constrain the endpoint jumps and can resolve more sides
+around a vertex. Detected contradictions throw `ArgumentError`. The caller
 must establish the assumptions even if no contradiction is found.
 
 These conditional statements do not depend on wavelength. Use
 [`analyze_edges`](@ref) for automatic estimates and ray choices.
 """
-function bounded_edges(points, triangles; radius, position_error=0, minimum_jump=0)
+function bounded_edges(points, triangles; radius, position_error=0, minimum_jump=0, design=())
     X,F = check_mesh(points,triangles)
+    return bounded_sides(X,panel_incidence(X,F),radius,position_error,minimum_jump,design)
+end
+
+function bounded_edges(a::MeshAnalysis; radius, position_error=0, minimum_jump=0, design=())
+    t = a.panels
+    p = FacetEdges(copy(t.edges),copy(t.kind),copy(t.turn),copy(t.sides),copy(t.vertex))
+    return bounded_sides(a.points,p,radius,position_error,minimum_jump,design)
+end
+
+function bounded_sides(X,p,radius,position_error,minimum_jump,design)
+    decisions = fill(:undecided,length(p.edges))
+    design === () || add_labels!(decisions,p,design,false)
+    return bound_labels!(decisions,X,p,radius,position_error,minimum_jump)
+end
+
+function bound_labels!(decision,X,p,radius,position_error,minimum_jump)
+    standard_subnormals()
     tol = exact_limit(position_error, "position_error")
     minimum = exact_limit(minimum_jump, "minimum_jump")
     tol >= 0 || throw(ArgumentError("position_error must be nonnegative"))
     0 <= minimum <= 2 || throw(ArgumentError("minimum_jump must be between zero and two"))
     radii = if radius isa AbstractVector
-        length(radius)==length(F) || throw(ArgumentError("supply one radius per triangle"))
+        length(radius)==length(p.sides) || throw(ArgumentError("supply one radius per triangle"))
         Float64[exact_limit(r, "radius") for r in radius]
     else
-        fill(exact_limit(radius, "radius"),length(F))
+        fill(exact_limit(radius, "radius"),length(p.sides))
     end
     all(>(0),radii) || throw(ArgumentError("radius must be positive"))
-    p = panel_incidence(X,F)
     n = length(p.edges)
-    decision = fill(:undecided,n)
     excluded = fill((false,false),n)
     lower = fill((NaN,NaN),n)
     upper = copy(lower)
@@ -286,21 +307,24 @@ function bounded_edges(points, triangles; radius, position_error=0, minimum_jump
         e = t[k]
         iszero(e) && continue
         p.kind[e] in (:crease,:seam) || continue
-        v = p.vertex[F[f][next_side(next_side(k))]]
+        # The next side shares exactly one endpoint on each regular
+        # triangle. Use the original side map, even on loose meshes.
+        i,j = p.edges[e]
+        a,b = p.edges[t[next_side(k)]]
+        v = a==i || a==j ? b : a
         g,w = first[e]
         if g == 0
             first[e] = (f,v)
             continue
         end
-        i,j = p.edges[e]
         a,b,c,d,scale = integer_frame(X[i],X[j],X[w],X[v],Vec3(radii[g],radii[f],tol))
         ex,lo,hi = normal_bounds(b-a,c-a,d-a,scale...)
         ey,ly,hy = normal_bounds(a-b,c-b,d-b,scale...)
         excluded[e] = (ex,ey)
         lower[e] = (lo,ly)
         upper[e] = (hi,hy)
-        crease = ex || ey || max(lo,ly)>0
-        seam = max(hi,hy) < minimum
+        crease = decision[e]===:crease || ex || ey || max(lo,ly)>0
+        seam = decision[e]===:seam || max(hi,hy) < minimum
         crease && seam && throw(ArgumentError("the bounds contradict each other at side ($i,$j)"))
         decision[e] = crease ? :crease : seam ? :seam : :undecided
         seam && (upper[e] = (0.,0.))

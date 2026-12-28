@@ -301,6 +301,76 @@ function radial_steps(z,radius,tol)
     return min(low,high)>=2 ? at : nothing
 end
 
+# Sparse rings can hide the normal at an intermediate station.
+# Require a smooth fit with either a cubic radius or two quadratics
+# meeting with a common tangent at the largest chord departure.
+# On each straight branch a chord residual larger than twice the
+# allowance rules out the corresponding two-line explanation.
+function continuous_radius(z,r,tol)
+    s=(z .- z[1])/(z[end]-z[1])
+    δ=r .- r[1] .- (r[end]-r[1]).*s
+    k=argmax(abs.(δ))
+    abs(δ[k])>4tol || return false
+    # A kink in two lines attains its peak deviation at the hinge.
+    # Check every station that could maximize within the allowance.
+    for j in 2:length(s)-1
+        abs(δ[j])+4tol<abs(δ[k]) && continue
+        agrees(i)=abs(δ[i]-δ[j]*(i<j ? s[i]/s[j] : (1-s[i])/(1-s[j])))<=2tol
+        all(agrees,eachindex(s)) && return false
+    end
+    # Positive Bernstein control values keep the radius positive
+    # between observations. Use the measured station positions.
+    B=hcat(ones(length(s)),s,s.^2)
+    function check(t,split)
+        A=hcat(B,t)
+        cond(A)<1e4 || return false
+        w=A\r
+        maximum(abs,A*w-r)<=tol || return false
+        y,b,c,d=w
+        if split
+            x=s[k]
+            a=evalpoly(x,(y,b,c))
+            return min(y,y+b*x/2,a,a+(1-x)*(b+2c*x)/2,
+                       sum(w[1:3])+d*(1-x)^2)>tol
+        end
+        return min(y,y+b/3,y+(2b+c)/3,sum(w))>tol
+    end
+    check(s.^3,false) && return true
+    4<=k<=length(s)-3 && check(max.(s .- s[k],0.).^2,true)
+end
+
+# A short interval next to a rim can make the angle allowance
+# large even if two straight branches are well sampled. Check a
+# single break by its distance from the overall endpoint chord.
+# Compare it with two quadratics that share a tangent at that break.
+function frustum_turn!(angles,check_hinge,row,z,radius,tol)
+    n=length(z)
+    slope=(radius[end]-radius[1])/(z[end]-z[1])
+    dev=abs.(radius .- radius[1] .- slope.*(z .- z[1]))
+    k=argmax(dev)
+    4<=k<=n-3 && iszero(angles[row[k]]) || return
+    maximum(i->i==k ? 0. : dev[i],eachindex(dev))+4tol*hypot(1.,slope)<dev[k] || return
+    # Check each sample against the straight branch on its side.
+    # Treat the two endpoints of each chord as uncertain too.
+    a=(radius[k]-radius[1])/(z[k]-z[1])
+    b=(radius[end]-radius[k])/(z[end]-z[k])
+    for i in eachindex(z)
+        t=i<k ? a : b
+        abs(radius[i]-radius[k]-t*(z[i]-z[k]))<=2tol*hypot(1.,t) || return
+    end
+    # At fixed stations a row of the pseudoinverse annihilates
+    # every C1 pair of quadratics and returns the slope jump.
+    # Its one-norm bounds the effect of radius errors on this test.
+    s=(z .- z[k])/(z[end]-z[1])
+    p=max.(s,0.)
+    A=hcat(ones(n),s,s.^2,p.^2,p)
+    cond(A)<1e4 || return
+    w=A'\[0.,0.,0.,0.,1.]
+    abs(dot(w,radius .- radius[k]))>tol*sum(abs,w)*hypot(1.,max(abs(a),abs(b))) || return
+    angles[row[k]]=abs(atan(b)-atan(a))
+    check_hinge[row[k]]=true
+end
+
 # The profile of a verified revolution may start and end on the
 # axis. Strip the caps, and require height to be strictly monotone
 # on the remaining part. Use the same whole-strip test as on lofts.
@@ -313,14 +383,27 @@ function stepped_section!(angles,check_hinge,P,order,tol)
     while hi>lo && abs(height(hi)-height(hi-1))<=4tol
         hi-=1
     end
-    hi-lo>=7 || return
+    hi-lo>=6 || return
     row=@view order[lo:hi]
     z=[P[k][1] for k in row]
     radius=[P[k][2] for k in row]
     minimum(radius)>100tol || return
     all(>(100tol),diff(z)) || all(<(-100tol),diff(z)) || return
-    at=radial_steps(z,radius,tol)
-    isnothing(at) && return
+    at=hi-lo>=7 ? radial_steps(z,radius,tol) : nothing
+    if isnothing(at)
+        interior=@view row[2:end-1]
+        if all(k->iszero(angles[k]) || isnan(angles[k]),interior) &&
+           any(k->isnan(angles[k]),interior) && continuous_radius(z,radius,tol)
+            for k in interior
+                isnan(angles[k]) && (angles[k]=SLIDING_TURN)
+            end
+            return
+        end
+        # For two straight branches use the position resolution,
+        # one quarter of the allowance for grouping a full ring.
+        # Each observed turn must also agree with its fitted angle.
+        return frustum_turn!(angles,check_hinge,row,z,radius,tol/4)
+    end
     for k in @view row[2:end-1]
         angles[k]=0.
         check_hinge[k]=false

@@ -33,7 +33,6 @@ include("touching.jl")      # walls that touch an edge
 include("decision.jl")      # the labels for one wavelength
 include("input.jl")         # points and triangles in the usual forms
 include("facets.jl")        # local incidence and exact coplanarity
-include("bounded_edges.jl")  # physical changes of normal with declared error bounds
 include("intersections.jl") # component boxes and contact search
 include("issues.jl")        # exact optional checks across panels
 include("profiles.jl")      # optional wall profiles and the separate ray mask
@@ -53,6 +52,7 @@ include("stations.jl")
 include("elliptic_shells.jl")
 include("walls.jl")
 include("analysis.jl")
+include("bounded_edges.jl")  # physical changes of normal with declared error bounds
 include("convex_hull.jl")
 include("convex_chords.jl")
 

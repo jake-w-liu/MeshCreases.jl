@@ -77,4 +77,52 @@
             @test all(==(:undecided),s.decision[middle])
         end
     end
+
+    # The analytic velocity jump is parallel to the central tangent
+    # at zero bend. At positive bend its normal projection is
+    # 2*bend*abs(u+.2u^6), positive around the entire section.
+    # Check every side. A curvature estimate on a narrow triangle
+    # used to create a false chain along a generator of the sweep.
+    R=(@SMatrix [1. 2. 2.;2. 1. -2.;-2. 2. -1.])/3
+    for (n,d,gap) in ((24,8,.0016),(26,11,.0016),(37,11,.0016),
+                      (26,8,.01),(32,8,.02)), bend in (0.,5e-5,.00033,.001)
+        stations=[sign(j)*(1-gap*(6-abs(j))) for j=-6:6]
+        X,F=strip(n,false;stations,bend)
+        Y=[Point(Float32.(R*x+Point(.125,.20,-.25))) for x in X]
+        A=MeshAnalysis(Y,reverse(F);settings=Settings(passes=d))
+        for w in (.119,1.91)
+            s=decide(A,w)
+            target=map(s.edges) do (i,j)
+                l=cld(i,n)
+                l==cld(j,n) && (l in (1,13) || l==7 && bend>0)
+            end
+            @test count(target)==(2+(bend>0))*n
+            @test s.ray==target
+            @test all(i->s.decision[i]===:undecided ||
+                          (s.decision[i]===:crease)==target[i],eachindex(target))
+        end
+    end
+end
+
+@testset "Divided differences on unequal intervals" begin
+    # A bounded perturbation of a quadratic cannot exclude that
+    # curvature. A sharp slope change or two separated ones can.
+    s=[0.,.0008,.0016,.0024,.5,.9976,.9984,.9992,1.]
+    tol=2e-6
+    function locate(Y)
+        V=diff(Y;dims=1)./diff(s)
+        B=diff(V;dims=1)./(s[3:end]-s[1:end-2])
+        return MC.shared_triple(s,B,tol)
+    end
+    for sign in (-1,1)
+        Y=hcat(s,s.^2,sign*.9tol*(-1.).^(1:9))
+        @test locate(Y)==0
+        Y[:,2].+=sign*.25max.(s.-.5,0.)
+        @test locate(Y)==4
+        # Two remote jumps cannot both be attributed to the
+        # single central triple.
+        Z=copy(Y)
+        Z[:,2].+=sign*.5max.(s.-s[3],0.)
+        @test locate(Z)==0
+    end
 end

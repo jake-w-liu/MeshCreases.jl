@@ -10,8 +10,8 @@ with different creases. The package estimates geometry and supplies no field err
 
 The assembly interface checks for ridges on curved sheets, nearby folds
 in an extruded wall and changes of slope shared by successive rings.
-It can use irregular samples between circular rings or vertices inside
-repeated panel cells. For a pair of triangles in isolation it can propose
+It can use irregular samples between circular or elliptical rings
+and vertices inside repeated panel cells. For a pair of triangles in isolation it can propose
 a ray along the fold, but it leaves the physical label undecided. A mesh
 component too thin for a wall fit can retain its exact borders and steep
 folds when every side has regular incidence.
@@ -152,6 +152,14 @@ lower bound on the normal jump of a crease to allow seam decisions too.
 The conclusions require the tangent balls, orientation and incidence
 assumptions in the manual. Use `analyze_edges` for a wavelength-dependent
 ray estimate.
+
+For a partial drawing, use `bounded_edges(a; radius, design=drawing)`
+to combine supplied facts with those bounds. A known seam fixes
+both endpoint gaps to zero. This can reveal a crease on another
+side of the same vertex. The [folded fan](docs/manual.md#completing-a-partial-drawing)
+shows how to use these deductions with `confirmed_segments` or
+`confirmed_mask`. Either call raises an error if any side remains
+unresolved or the checks find a contradiction.
 
 For **exact samples on the boundary of one convex solid**, the
 [convex chord test](docs/manual.md#what-exact-convex-samples-determine)

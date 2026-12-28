@@ -198,7 +198,35 @@ end
 # A quadratic trajectory plus a hinge has a constant second divided
 # difference except at one station. Identify that station from the
 # whole matrix of trajectories, then verify *all* the samples.
-function loft_hinge(s,Y,tol)
+# At fixed stations a quadratic plus a hinge has the same second
+# divided difference on every triple except the one straddling the
+# hinge. If two adjacent comparisons both exclude equality, their
+# shared triple is the only possible location. This avoids comparing
+# a noisy narrow triple with a much wider one at face value.
+function shared_triple(s,B,tol)
+    steps=diff(s)
+    # The three coefficients have one-norm 2/(left*right).
+    bound(i)=2tol/(steps[i]*steps[i+1])
+    first=0
+    count=0
+    for i in 1:size(B,1)-1
+        limit=bound(i)+bound(i+1)
+        function separate(j)
+            v=Vec3(ntuple(a->B[i,j+a-1]-B[i+1,j+a-1],3))
+            return norm(v)>limit
+        end
+        any(separate,1:3:size(B,2)) || continue
+        count+=1
+        if count==1
+            first=i
+        elseif count>2 || i!=first+1
+            return 0
+        end
+    end
+    return count==2 ? first+1 : 0
+end
+
+function loft_hinge(s,Y,tol;registered=false)
     r=length(s)
     A=hcat(ones(r),s,s.^2)
     sv=svdvals(A)
@@ -208,11 +236,13 @@ function loft_hinge(s,Y,tol)
     fits(A*C-Y) && return (;k=0,C)
     D=diff(Y;dims=1)./diff(s)
     B=diff(D;dims=1)./(s[3:end]-s[1:end-2])
+    unique=registered ? shared_triple(s,B,tol) : 0
     B .-= sum(B;dims=1)/(r-2)
     score=[norm(b) for b in eachrow(B)]
-    i=argmax(score)
+    i=unique>0 ? unique : argmax(score)
     k=i+1
-    4<=k<=r-3 && all(j->j==i || score[j]<score[i]/2,eachindex(score)) || return nothing
+    4<=k<=r-3 || return nothing
+    unique>0 || all(j->j==i || score[j]<score[i]/2,eachindex(score)) || return nothing
     L=hcat(A,max.(0.0,s.-s[k]))
     sv=svdvals(L)
     sv[end]>1e-4sv[1] || return nothing
@@ -581,7 +611,7 @@ function loft_model(E,rows,tol)
         Y[l,3i-2:3i].=E.mesh.points[v]
     end
     s=(rows.z.-rows.z[1])/(rows.z[end]-rows.z[1])
-    model=loft_hinge(s,Y,tol)
+    model=loft_hinge(s,Y,tol;registered=true)
     isnothing(model) && return loft_twist(E,rows,s,Y,tol)
     k,C=model
     separated_chords(s,C,k,tol) || return nothing
@@ -605,7 +635,8 @@ function loft_model(E,rows,tol)
     # this estimate only for the fitted quadratic paths, never for a
     # rotating fit, and only when proposing rays on the hinge.
     weights=A'\[0.,0.,0.,1.]
-    return (;k,left=C[2,:]+2s[k]*C[3,:],jump=C[4,:],jump_error=tol*sum(abs,weights))
+    return (;k,left=C[2,:]+2s[k]*C[3,:],jump=C[4,:],jump_error=tol*sum(abs,weights),
+            residual=err)
 end
 
 # Start the fit from both caps. A displacement at the small end of a
@@ -628,7 +659,8 @@ function matched_loft(E,rows,tol)
         E.settings.straight*max(norm(forward.jump),norm(backward.jump)) || return nothing
     estimate=(;k,left=(forward.left+incoming)/2,jump=(forward.jump+backward.jump)/2)
     if hasproperty(forward,:jump_error) && hasproperty(backward,:jump_error)
-        return merge(estimate,(;jump_error=max(forward.jump_error,backward.jump_error)))
+        return merge(estimate,(;jump_error=max(forward.jump_error,backward.jump_error),
+                               residual=max(forward.residual,backward.residual)))
     end
     return estimate
 end
@@ -682,6 +714,91 @@ const UNCERTAIN_TURN = -7.0
 
 include("measured_hinge.jl")
 
+# For a family of ellipses with fixed material angles, the
+# transverse jump along a section is a polynomial in sin and cos
+# of degree at most two. One resolved value prevents that function
+# from vanishing on any open arc. Use this for ray guesses only.
+function ring_motion(E,rows,model,tol,err)
+    k=model.k
+    k>0 || return :unknown
+    axis=rows.axis
+    n=length(first(rows.rings))
+    X=E.mesh.points
+    circle=[Vec2(reverse(sincospi(2i/n))) for i in 1:n]
+    function moment(V)
+        c=sum(V)/n
+        M=sum(i->(V[i]-c)*circle[i]',1:n)*(2/n)
+        return c,M
+    end
+    # Require first harmonics at every registered level. An axial
+    # fit alone can accept a nonelliptical or unevenly sampled ring.
+    P=zero(SMatrix{3,2,Float64,6})
+    for (l,row) in enumerate(rows.rings)
+        Y=X[row]
+        c,M=moment(Y)
+        all(i->norm(Y[i]-c-M*circle[i])<=tol,1:n) || return :unknown
+        l==k && (P=M)
+    end
+    J=[Vec3(model.jump[3i-2],model.jump[3i-1],model.jump[3i]) for i in 1:n]
+    c,D=moment(J)
+    all(i->norm(J[i]-c-D*circle[i])<=err && abs(dot(J[i],axis))<=err,1:n) || return :unknown
+    # Orthogonality bounds the error of the first harmonic tangent
+    # by sqrt(2) times the maximum position error at fixed stations.
+    Y=X[rows.rings[k]]
+    p=sqrt(2.)*tol
+    supported=true
+    for i in 1:n
+        a,b=circle[i]
+        t=P*Vec2(-b,a)
+        j=J[i]
+        # At a smooth convex point a supporting tangent leaves
+        # both neighbors on the same side. Require evidence against
+        # such a change of sampling speed even without the ellipse.
+        u,v=Y[mod1(i-1,n)]-Y[i],Y[mod1(i+1,n)]-Y[i]
+        x=dot(axis,cross(j,u))
+        y=dot(axis,cross(j,v))
+        threshold(d)=err*(norm(d)+2tol)+2tol*norm(j)
+        strict=abs(x)>threshold(u) && abs(y)>threshold(v)
+        across=signbit(x)!=signbit(y)
+        supported &= strict && !across
+        if hasproperty(model,:jump_error) && strict && across &&
+           abs(dot(axis,cross(t,j)))>p*norm(j)+err*(norm(t)+p)
+            return :transverse
+        end
+    end
+    # Every proposed velocity jump admits a local supporting
+    # line. A shift in angular sampling could mimic the kink,
+    # even if the nearly elliptical fit suggests a weak turn.
+    return supported ? :supported : :unknown
+end
+
+# A large tangential displacement can carry a much smaller common
+# expansion or contraction. Test that component in a moving frame.
+# This is a ray hypothesis at the measured residual, not a physical
+# classification at the full position allowance. Require the slope
+# change itself to exceed the full error and the projected change
+# to be resolved with the same sign at every sample.
+function normal_sweep(axis,T,model,degree,noise,tol)
+    hasproperty(model,:residual) || return false
+    limit=model.jump_error*max(noise,model.residual)/tol
+    limit < model.jump_error || return false
+    # The weights of the discrete angular derivative have squared
+    # norm 2sum(k^2)/n by orthogonality. Apply Cauchy-Schwarz to
+    # the n central samples, each displaced by at most tol.
+    margin=tol*sqrt(2sum(abs2,1:degree))
+    direction=0
+    large=false
+    for (i,t) in enumerate(T)
+        j=Vec3(model.jump[3i-2],model.jump[3i-1],model.jump[3i])
+        large |= abs(dot(t,j))>norm(t)*model.jump_error+margin*(norm(j)+model.jump_error)
+        a=dot(cross(axis,t),j)
+        abs(a)>norm(t)*limit+margin*(norm(j)+limit) || return false
+        direction==0 || (a>0)==(direction>0) || return false
+        direction=a>0 ? 1 : -1
+    end
+    return large
+end
+
 function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=nothing; unit=0.)
     m=E.mesh
     length(m.facets)>=72 && all(p->p[2]>=0,m.neighbors) || return
@@ -719,7 +836,11 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=no
     k=model.k
     err=k>0 ? 16h*tol/min(z[k]-z[k-1],z[k+1]-z[k]) : 0.
     isnothing(measured) || (err = measured.bound)
-    bound=min(err,get(model,:jump_error,Inf))
+    # Stations can cluster near the ends and leave a wide gap
+    # around the joint. In that case local spacing understates
+    # the effect of position errors on the fitted jump.
+    bound=get(model,:jump_error,err)
+    err=max(err,bound)
     motion=regular && k>0 ? section_motion(rows.axis,tangents,model.jump,degree,margin,err) : nothing
     frame=if !isnothing(varying) && k>0 && (!regular || motion isa BitVector)
         moving_section(E,rows,tol,k,tangents)
@@ -727,6 +848,10 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=no
         :none
     end
     flexible |= frame!==:none && !polar
+    sweep=frame!==:none && normal_sweep(rows.axis,tangents,model,degree,
+                                       max(128eps(E.size),4unit),tol)
+    ring=regular && k>0 && motion!==:sliding && frame!==:tangential ?
+        ring_motion(E,rows,model,tol,bound) : :unknown
     for (e,(a,b)) in enumerate(m.edges)
         l=rows.labels[a]
         # A closed cap and a verified side strip support a rim ray
@@ -754,6 +879,10 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=no
             turn[e]=0.0
             continue
         end
+        if ring===:supported
+            turn[e]=UNCERTAIN_TURN
+            continue
+        end
         normal=normalize(cross(rows.axis,axis))
         velocity(Y,i)=Vec3(Y[3i-2],Y[3i-1],Y[3i])
         x,y=index[a],index[b]
@@ -764,7 +893,7 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=no
             # Closely spaced stations can match a tangential shift
             # within position tolerance and still resolve a jump in
             # the normal velocity. Check both measurements.
-            change=resolved(tangents[x],u) || resolved(tangents[y],v)
+            change=sweep || resolved(tangents[x],u) || resolved(tangents[y],v)
             if change || frame===:tangential
                 turn[e]=change ? PARTIAL_TURN : SLIDING_TURN
                 continue
@@ -774,7 +903,7 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=no
             # The two angular directions number the same interval
             # from different ends, including the closing chord.
             i=mod1(x+1,samples)==y ? x : y
-            turn[e]=motion[i] ? PARTIAL_TURN : UNCERTAIN_TURN
+            turn[e]=ring===:transverse || motion[i] ? PARTIAL_TURN : UNCERTAIN_TURN
             continue
         end
         da,db=dot(normal,u),dot(normal,v)
@@ -787,7 +916,7 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=no
                 # When the chord crosses a zero of the normal jump,
                 # its two panels can be coplanar. Missing evidence for
                 # a crease at the ends cannot establish a seam.
-                change=resolved(tangents[x],u,bound) || resolved(tangents[y],v,bound)
+                change=ring===:transverse || resolved(tangents[x],u,bound) || resolved(tangents[y],v,bound)
                 turn[e]=change ? PARTIAL_TURN : UNCERTAIN_TURN
             end
             continue

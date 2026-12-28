@@ -496,6 +496,12 @@ first row alone. Incomplete samples or an ill-conditioned fit give no
 corroboration. When the first row alone can explain the bend and
 there is no independent slope fit, a trace requires this corroboration.
 
+A ridge can also cross a sequence of smooth fitted sections. If the
+local wall fit is unresolved, the residual slope jump must have the
+sign of the panel turn and must not exceed its magnitude by more than
+the local error estimate. Otherwise this trace alone cannot override
+the smooth interpretation.
+
 This check affects ray guesses on undecided sides. A rounded feature
 narrower than the sample spacing can still look like a crease, and a
 real corner between sampled lines can move the apparent ridge.
@@ -616,6 +622,18 @@ also move the average point away from the physical center. In that
 case the method looks for one point attached to the section that
 follows a quadratic path.
 
+Uneven stations can make a short triple appear to bend more sharply
+than the true joint. For three stations with adjacent spacings $a,b$,
+a position error of at most $p$ changes a second divided difference by
+at most $2p/(ab)$. This is the sum of the absolute coefficients times
+$p$. A quadratic path plus a single hinge at a sampled station has
+constant second divided difference except on the triple centered at
+the hinge. If two consecutive comparisons of neighboring triples
+exceed the sums of their error bounds, the two comparisons have just
+one triple in common. The method tries its center as the joint and
+checks the fit at every vertex. This argument assumes fixed stations,
+fixed registration and a common quadratic coefficient on both sides.
+
 A change in just one radius of an ellipse can leave the two faces at
 a pole coplanar. For a fitted quadratic path with a slope change,
 the method uses all stations to estimate the jump. For fixed station
@@ -691,6 +709,79 @@ to check for a purely tangential change within the position allowance.
 Where a straight chord suggests a fold and the fitted ring shows only
 sliding, the method omits the ray and withholds the mark.
 
+**A weak fold around a whole ring.** At fixed stations with equally
+spaced material angles, suppose every section is an ellipse and each
+vertex track is quadratic with one common hinge. At the hinge, both
+the angular tangent $T$ and the jump $J$ in velocity contain only a
+constant and first harmonics. Their signed determinant in the section
+plane is a trigonometric polynomial of degree at most two. A single
+nonzero value prevents it from vanishing on any open arc. Averages
+can miss the fold when expansion on one side balances contraction on
+the other.
+
+The code checks the fits at all stations. At each node it compares
+the determinant magnitude with
+$p\|J\|+e(\|T\|+p)$, where $p$ is the position allowance times
+$\sqrt{2}$ and $e$ is the jump error from the full fit. The bound on
+the tangent follows by Cauchy–Schwarz on the first harmonic weights.
+The local station spacing can understate $e$ when samples cluster
+at the two ends. The axis and the stations are held fixed in this
+calculation.
+
+Sampling a stationary rippled cylinder at changing angles can give
+the same points as a changing ellipse. A supporting tangent at a
+smooth convex point leaves both neighbors on one side. For a new
+ring-wide ray estimate the fitted jump must leave the two chords on
+opposite sides at a resolved node. The same determinant test applies
+with the chord in place of the tangent and twice the position allowance
+in place of $p$. When all jumps admit local supporting lines, the
+method leaves the earlier ray guess in place. The support test can
+also withhold a guess on a rotating fit using a spacing estimate.
+These checks only affect ray estimates. Geometry between samples,
+the section model and the angular registration remain uncertain.
+
+**Scattered samples between elliptical rims.** A swept wall can
+retain the end loops and an interior loop while the other samples
+fall at different heights on each strip. When no earlier wall
+analysis supplies a section, the method looks for a single interior
+loop parallel to two opposite end planes. It fits each rim as a conic.
+A displaced hub or a nonuniform sampling of the rim need not give
+the ellipse center.
+
+The model interpolates the centers along a straight line. It assumes
+constant aspect ratio and uses the shortest rotation between the
+principal axes at a constant rate. Scaling the two coordinates by
+reciprocal factors makes a section circular while preserving area.
+The angles and heights of the side triangles must cover one turn
+with consistent orientation. No triangle may jump over the interior
+loop. The code fits a quadratic radius on each side without using
+the loop itself. Both fits must predict every point on the loop,
+and the two slopes must differ by more than their estimated errors.
+The method withholds the proposal if a pair of cubics meeting with
+a continuous derivative fits either the radius or its square within
+the residual allowance. A faster twist, a change of aspect or a
+smooth transition between measured heights can violate these
+assumptions. This test proposes rays and leaves the physical label
+undecided.
+
+**Irregular spacing on a surface of revolution.** A short chord
+near an end can hide a shallow change of slope. For a monotone
+height profile with at least seven stations the method looks for a
+single peak in the distance from the endpoint chord. If the radii
+fit two straight branches, a linear combination of the radii
+measures the slope jump and vanishes on every pair of quadratics
+with a common tangent at that site. The sum of the absolute weights
+times the estimated radial error sets the threshold at fixed
+heights. The local mesh turn must also agree with the fitted angle.
+
+Conversely, a long gap can create apparent corners on a smooth
+profile. If the local fits found no interior corner, the method
+checks a cubic radius and a pair of quadratics with a common tangent.
+It uses a smooth fit only if the radius stays positive and the
+two-line tests at all plausible peak locations fail. It can then
+suppress rays at unresolved stations. A short transition between
+stations can still contain an unseen crease.
+
 **Motion between samples.** The jump in velocity can be tangential
 at every vertex and still change the normal between vertices. If
 the vertex test and the continuous bound disagree, the method checks
@@ -721,15 +812,24 @@ as the first. This introduces a factor equal to the operator norm of the
 quarter turn in the coordinates of the first harmonic. The two bounds
 together must still satisfy the chord condition.
 
-In both fits the method also checks the jump in the velocity normal to
-the central curve at both ends of each edge. If either jump exceeds a
-threshold based on the spacing at the joint, the position tolerance
-and the fitted tangent, the edge stays in the ray set. This threshold
-helps choose rays. A cluster of stations away from the joint can amplify
-position errors in the fitted velocities well beyond the threshold.
-Check the proposed edges against another mesh or the design in this
-case. A mixed displacement alone does not justify removing the edge.
-The profile and assembly classifiers also allow for roundoff at the
+In both fits the method checks the jump in the velocity normal to
+the central curve at both ends of each edge. For a quadratic path it
+uses the larger of the local spacing estimate and the error from the
+full fit. A weak expansion or contraction can accompany a much larger
+tangential motion. In this case the method checks for a tangential
+jump above the full error allowance at one or more samples. It also
+requires the normal component to have the same sign at every sample
+and to exceed the error estimated from the largest fit residual and
+a floor for roundoff.
+
+For a central section of angular order $d$, orthogonality gives a
+squared norm $2\sum_{k=1}^d k^2/n$ for the weights of the derivative
+at a sample. For $n$ positions each displaced by at most $p$, the
+tangent can therefore change by at most $p\sqrt{2\sum_{k=1}^d k^2}$
+at fixed angles. The normal and tangential tests include this error.
+The residual can understate a systematic error in the samples, so
+the method uses this comparison to propose rays and leaves the
+physical label undecided. The profile and assembly classifiers also allow for roundoff at the
 30° threshold used to explain an uncertain label.
 
 Two walls with exactly the same sampled tracks can still have
@@ -1199,7 +1299,7 @@ establish the following facts independently of the observed mesh turns.
   both. This is **chord length** on the unit sphere. An angle $a$ gives
   $2\sin(a/2)$. Supply a lower bound, allowing for rounding. Leave
   `minimum_jump` at zero if a crease could fade out at both ends.
-  In that case the test never reports a seam.
+  In that case the test never infers a new seam.
 
 All three parameters must be finite and exactly representable as
 Float64 numbers. Round radii and minimum jumps down and positional
@@ -1231,8 +1331,9 @@ The edge and triangle maps match `facet_edges`. Each entry in
 of `edges`. The first two enclose the physical gaps. The third flags
 an endpoint where the common normal cannot exist, even when the
 reported lower bound is zero. A false flag leaves the question to the
-other tests. A boundary, junction, overlap or degenerate side remains
-`:undecided` with NaN bounds. The result has no automatic ray mask.
+other tests. At boundaries, junctions, overlaps and degenerate sides
+the bounds are NaN. These sides remain `:undecided` unless you
+supply a label. The result has no automatic ray mask.
 
 For measured chords $u,v$ from one corner, let $r$ be the radius,
 $d$ the position error and $n$ a physical unit normal there. When
@@ -1304,6 +1405,39 @@ any other gap minus the remaining sum. A seam sets both endpoint
 gaps to zero. If one end of a known crease cannot reach the prescribed
 minimum, the other end must reach it. The code revisits affected
 vertices until these deductions stop changing the bounds.
+
+### Completing a partial drawing
+
+Two known seams can determine a missing crease on a measured wall.
+Consider the four panels below. On each side of $x=0$ the wall follows
+$z=|x|(5-y)/8$. A side confined to either patch is a seam. Along the
+fold the gap at $y=1$ is $8/\sqrt{80}<1$, at the center it is
+$10/\sqrt{89}>1$ and at $y=-1$ it is $12/10$. Thus each half of the
+fold reaches a gap of one at one or both ends. On either patch the
+normal displacement across a chord is bounded by $|\Delta x\Delta y|/8$,
+at most its squared length divided by 16. This justifies radius 8.
+
+```julia
+X = [(0.,0.,0.),(0.,1.,0.),(-1/8,1.,1/16),(1/8,1.,1/16),(0.,-1.,0.)]
+F = [(1,2,3),(2,1,4),(1,3,5),(1,5,4)]
+a = MeshAnalysis(X,F)
+limits = (radius=8, minimum_jump=1)
+seams = [(3,1)=>:seam, (1,4)=>:seam]
+base = bounded_edges(a; limits...)
+b = bounded_edges(a; limits..., design=seams)
+e = findfirst(==((1,5)),b.edges)
+@assert base.decision[e] == :undecided
+@assert b.decision[e] == :crease
+rim = [side=>:crease for side in a.panels.edges if 1 ∉ side]
+segments = confirmed_segments(a,[rim;seams]; limits...)
+@assert length(segments.edges) == 6
+```
+
+The bound on edge $(1,2)$ rules out a seam and places the required
+gap at vertex 1. The two given seams leave $(1,5)$ as the only edge
+that can close the polygon of normals. The last call also declares
+the four free edges to be part of the requested outline. A missing
+outline label would leave the selection incomplete.
 
 ## What exact convex samples determine
 
@@ -1480,14 +1614,19 @@ about a straight segment settles that issue.
 
 ### From design labels to segments
 
-`confirmed_segments(a, design)` requires an explicit physical label for
-every geometric side. It checks for missing sides, conflicting labels
+`confirmed_segments(a, design)` requires a physical label for every
+geometric side. It checks for missing sides, conflicting labels
 on shared intervals and a lack of mesh support. With the optional
 `exact_convex_boundary=true` premise, forced crease and seam dispositions
 fill physical labels. A curved feature can join the ends of an interior
-chord. Supply its physical label in `design` even if the solver can
-prove the chord is interior. Labels supplied this way do not force the
+chord. An interior chord alone gives no label for this
+physical edge. Labels supplied this way do not force the
 corresponding chords to lie on the boundary. Use `constraints` for that.
+You can also pass `radius`, `position_error` and `minimum_jump` to
+use the physical bounds above. The routine uses all known labels
+as constraints on the endpoint gaps. When combining the two methods,
+check that the convex chord labels describe the same physical sides
+and that the coordinates meet the exact convex boundary premise.
 The routine cannot check the accuracy of the drawing, the physical
 model or the convexity premise.
 

@@ -268,7 +268,8 @@ function add_labels!(labels,p,design,allow_interior)
 end
 
 """
-    confirmed_segments(analysis::MeshAnalysis, design=(); exact_convex_boundary=false, constraints=())
+    confirmed_segments(analysis::MeshAnalysis, design=(); exact_convex_boundary=false,
+            constraints=(), radius=nothing, position_error=0, minimum_jump=0)
 
 Return selected `edges` with their `sources` in the original coordinates.
 Split only exactly collinear overlaps. Use no automatic estimates. Supply one `(i,j) => :crease` or `(i,j) => :seam`
@@ -283,14 +284,21 @@ Pass known straight chord facts in `constraints`. These must hold on one
 body. Supply a design label for each remaining undecided or interior
 chord. Such a label alone does not assert the segment is on the boundary.
 For instance, a curved crease can span endpoints of an interior chord.
+To use physical normal bounds, pass `radius` and optionally
+`position_error` and `minimum_jump` under the independent assumptions
+of [`bounded_edges`](@ref). All labels must describe the same physical
+sides. A remaining undecided side is an error even with bounds.
 The caller remains responsible for the premise, design and field model.
 """
-function confirmed_segments(a::MeshAnalysis, design=(); exact_convex_boundary::Bool=false, constraints=())
-    return confirmed_selection(a,design,exact_convex_boundary,constraints).segments
+function confirmed_segments(a::MeshAnalysis, design=(); exact_convex_boundary::Bool=false,
+                            constraints=(), radius=nothing, position_error=0, minimum_jump=0)
+    return confirmed_selection(a,design,exact_convex_boundary,constraints,
+                               radius,position_error,minimum_jump).segments
 end
 
 """
-    confirmed_mask(analysis::MeshAnalysis, design=(); exact_convex_boundary=false, constraints=())
+    confirmed_mask(analysis::MeshAnalysis, design=(); exact_convex_boundary=false,
+            constraints=(), radius=nothing, position_error=0, minimum_jump=0)
 
 Require the complete, consistent labels of [`confirmed_segments`](@ref).
 Return a `BitVector` in the order of `analysis.panels.edges`. A true
@@ -299,11 +307,13 @@ segments before returning the mask. Use [`confirmed_segments`](@ref) to
 retain the original coordinates. Passing the mask to [`ray_segments`](@ref)
 applies the assembly's stitching and approximate subdivisions.
 """
-function confirmed_mask(a::MeshAnalysis, design=(); exact_convex_boundary::Bool=false, constraints=())
-    return confirmed_selection(a,design,exact_convex_boundary,constraints).mask
+function confirmed_mask(a::MeshAnalysis, design=(); exact_convex_boundary::Bool=false,
+                            constraints=(), radius=nothing, position_error=0, minimum_jump=0)
+    return confirmed_selection(a,design,exact_convex_boundary,constraints,
+                               radius,position_error,minimum_jump).mask
 end
 
-function confirmed_selection(a,design,exact_convex_boundary,constraints)
+function confirmed_selection(a,design,exact_convex_boundary,constraints,radius,error,minimum)
     standard_subnormals()
     p = a.panels
     labels = fill(:undecided,length(p.edges))
@@ -318,6 +328,13 @@ function confirmed_selection(a,design,exact_convex_boundary,constraints)
         end
     end
     add_labels!(labels,p,design,false)
+    if isnothing(radius)
+        iszero(exact_limit(error,"position_error")) &&
+            iszero(exact_limit(minimum,"minimum_jump")) ||
+            throw(ArgumentError("position_error and minimum_jump require radius"))
+    else
+        bound_labels!(labels,a.points,p,radius,error,minimum)
+    end
     missing = findfirst(==(:undecided),labels)
     isnothing(missing) || throw(ArgumentError("no confirmed label for $(p.edges[missing])"))
     mask = BitVector(labels .== :crease)
