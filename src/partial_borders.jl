@@ -390,3 +390,128 @@ function gap_reaches(E, sections, unit, mapping, source)
     end
     return result
 end
+
+# On a planar circuit direct every side with material on its left.
+# The directions must make a closed walk. A clockwise walk bounds a
+# hole even when no point sees the entire rim. Reversing the reference
+# normal also reverses every side and leaves the area sign unchanged.
+function planar_hole(m,sides,block,center,perimeter,margin)
+    X = m.points
+    u,v,e = sides[first(block)]
+    n = normalize(cross(X[v]-X[u],gap_inward(m,e)))
+    net = Dict{Int,Int}()
+    area = 0.0
+    for i in block
+        a,b,j = sides[i]
+        p,q = X[a]-center,X[b]-center
+        max(abs(dot(n,p)),abs(dot(n,q))) <= margin || return false
+        g = gap_inward(m,j)
+        abs(dot(n,g)) <= 2e-6 || return false
+        sign = dot(cross(q-p,g),n) > 0 ? 1 : -1
+        net[a] = get(net,a,0)+sign
+        net[b] = get(net,b,0)-sign
+        area += sign*dot(cross(p,q),n)
+    end
+    return all(iszero,values(net)) && area < -2margin*perimeter
+end
+
+# Opposed parallel lips on a plate define a local width. An island
+# inside a cutout can make this much smaller than the cutout itself.
+# Use the measured separation on both lips, including a shorter one.
+function aperture_widths!(reach,E,holes,margin)
+    isempty(holes) && return
+    m = E.mesh
+    X = m.points
+    widths = Dict{Int,Float64}()
+    for (e,f) in E.gap_pairs
+        e in holes || f in holes || continue
+        a,b = m.edges[e]
+        c,d = m.edges[f]
+        p,q = X[b]-X[a],X[d]-X[c]
+        g,h = gap_inward(m,e),gap_inward(m,f)
+        norm(g+h) <= 2e-6 || continue
+        norm(cross(normalize(p),normalize(q))) <= 2e-6 || continue
+        n = normalize(cross(p,g))
+        max(abs(dot(n,X[c]-X[a])),abs(dot(n,X[d]-X[a]))) <= margin || continue
+        width = min(dot(g,X[a]-X[c]),dot(g,X[a]-X[d]),
+                    dot(h,X[c]-X[a]),dot(h,X[c]-X[b]))
+        for j in (e,f)
+            widths[j] = min(get(widths,j,Inf),width)
+        end
+    end
+    for (e,width) in widths
+        reach[e] = ldexp(max(width-2margin,0.0),-E.power)
+    end
+end
+
+
+# A narrow aperture can have facing sides that look like a pair of
+# disconnected lips. Look for an entire boundary circuit that bounds
+# an opening. From every side the center must be strictly opposite
+# the incident triangle. This rejects outer rims and a pair of
+# disconnected triangles, even when the sides project identically.
+# Use blocks so that openings meeting at one vertex remain separate.
+function aperture_reaches!(reaches,E,mapping)
+    m = E.mesh
+    any(p -> p[2] == GAP,m.neighbors) || return
+    parent = collect(eachindex(m.points))
+    sides = Tuple{Int,Int,Int}[]
+    for (e,(u,v)) in enumerate(m.edges)
+        m.neighbors[e][2] in (BORDER,GAP) || continue
+        push!(sides,(u,v,e))
+        unite!(parent,u,v)
+    end
+    groups = Dict{Int,Vector{Int}}()
+    for (i,(u,_,_)) in enumerate(sides)
+        push!(get!(Vector{Int},groups,find_root(parent,u)),i)
+    end
+    X = m.points
+    reach = Dict{Int,Float64}()
+    holes = Set{Int}()
+    margin = max(2E.resolution,2e-6*E.size)
+    for group in values(groups)
+        ray_blocks(group,sides) do block
+            any(i -> m.neighbors[sides[i][3]][2] == GAP,block) || return
+            vertices = unique!(Int[v for i in block for v in sides[i][1:2]])
+            length(vertices) == length(block) || return
+            # Integrate position along the polygon. Counting vertices
+            # instead moves the center if only one lip is subdivided.
+            origin = X[first(vertices)]
+            moment = zero(Vec3)
+            length_sum = 0.0
+            for i in block
+                u,v,_ = sides[i]
+                span = norm(X[u]-X[v])
+                moment += span*((X[u]-origin)+(X[v]-origin))
+                length_sum += span
+            end
+            length_sum > 0 || return
+            center = origin + moment/(2length_sum)
+            if planar_hole(m,sides,block,center,length_sum,margin)
+                union!(holes,(sides[i][3] for i in block))
+            end
+            distance = Inf
+            for i in block
+                u,v,e = sides[i]
+                normal = gap_inward(m,e)
+                distance = min(distance,dot(X[u]-center,normal),dot(X[v]-center,normal))
+            end
+            distance > margin || return
+            for i in block
+                e = sides[i][3]
+                m.neighbors[e][2] == GAP || continue
+                reach[e] = ldexp(2*(distance-margin),-E.power)
+            end
+        end
+    end
+    aperture_widths!(reach,E,holes,margin)
+    isempty(reach) && return
+    by_input = Dict{Int,Float64}()
+    for (k,e) in E.parts
+        haskey(reach,e) || continue
+        by_input[k] = max(get(by_input,k,0.0),reach[e])
+    end
+    for (i,k) in mapping
+        haskey(by_input,k) && push!(reaches,(i,by_input[k]))
+    end
+end

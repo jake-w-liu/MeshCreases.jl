@@ -76,3 +76,6 @@ const SIMILAR = 3.0
 # Smaller differences are not used for a choice, so that the numbering of vertices and facets cannot
 # matter.
 const TIE = 1e-9
+# In radians. The projected core test uses the equivalent squared
+# sine bound for normals, evaluated on integer coordinates.
+const ARM_ROUNDOFF = 0x1p-42

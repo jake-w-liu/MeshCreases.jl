@@ -126,10 +126,24 @@ end
 # deciding which walls meet. Remove that fraction of each altitude by
 # shifting the supporting lines inward. The common denominator cancels.
 # mesh_issues still reports every contact, including points on the rim.
-function crosses_cores(X,a,b)
+function crosses_cores(X,a,b,rounded=false)
     p,q,r,s,t,u = integer_frame(X[a[1]],X[a[2]],X[a[3]],X[b[1]],X[b[2]],X[b[3]])
     core(T) = map(v -> 997v + sum(T),T)
-    return possible_contact(core((p,q,r)),core((s,t,u)),Val(:interior))
+    P,Q = core((p,q,r)),core((s,t,u))
+    possible_contact(P,Q,Val(:interior)) && return true
+    rounded && any(v -> v in b,a) || return false
+    # A common vertex fixes the plane offset. With the normals
+    # parallel to within 2^-42 radians, project both
+    # cores along a common well-conditioned coordinate direction.
+    # Retain strict overlap in this projection. A shared edge or
+    # two disjoint patches with a narrow gap do not suffice.
+    n,m = cross(q-p,r-p),cross(t-s,u-s)
+    h = cross(n,m)
+    rhs = dot(n,n)*dot(m,m)
+    !iszero(rhs) && (dot(h,h) << 84) <= rhs || return false
+    k = argmax(abs.(n.*m))
+    project(v) = Base.setindex(v,BigInt(0),k)
+    return possible_contact(map(project,P),map(project,Q),Val(:interior))
 end
 
 # A closed shell can carry a consistent exterior even at a common
@@ -163,7 +177,7 @@ function crossed_vertices(X,F,contact)
     box_pairs(X,view(F,ids),0.0) do i,j
         a,b = F[ids[i]],F[ids[j]]
         all(v -> crossed[v],a) && all(v -> crossed[v],b) && return
-        crosses_cores(X,a,b) || return
+        crosses_cores(X,a,b,true) || return
         for v in (a...,b...)
             crossed[v] = true
         end

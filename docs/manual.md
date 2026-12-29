@@ -363,6 +363,16 @@ the other two faces continue in one plane. An accidental duplicate at
 a fin can give that same arrangement. Check the design before removing
 a fin from the ray mask.
 
+When two parts are exported several times, their copy counts
+can differ. Suppose a contact has three distinct triangles
+along one side. If the multiplicity of one is the sum of the
+other two, the selector treats that triangle as the two sides
+of a shared wall. It carries this interpretation across sides
+with two distinct triangles of equal multiplicity. On an
+interior grid line, two opposite pairs of coplanar arms give
+no turn. The selector omits this line from the default ray mask.
+A drawing or an explicit mask can resolve an accidental match.
+
 For exterior rays on opaque parts, the assembly method also looks
 for sides enclosed by a closed surface. Consider two blocks with a
 shared rectangular wall. One block can use the opposite diagonal
@@ -400,6 +410,78 @@ physical labels stay undecided. An explicit mask can request
 those sides when the interior matters. The search can take
 quadratic time when many panel boxes overlap.
 
+This geometric check concerns the original intervals. It gives no
+visibility guarantee for paths displaced by stitching, waves inside
+the parts or transmission through a wall.
+
+An aperture can give access to the inside corner even when
+the outside is flat. The selector follows each connected chain
+of contact edges. If it has no free ends and the surrounding
+surface is open, it keeps rays on the rim. It also keeps
+these rays at crossed fans on an open surface. Inspect
+`a.open_joints` for the side numbers. These are possible ray
+sources. The test does not determine which rays reach a
+particular receiver.
+
+When three or more triangles meet along a side, the order of
+their corners after coordinate sorting cannot tell us which
+sectors contain material. A rotation can change that order.
+`MeshAnalysis` leaves those sides as junctions for the wall
+fit. Ordinary two-face neighbors remain together. The separate
+ray tests at contacts still examine the incident panels.
+
+A sheet such as a Möbius strip has no globally consistent choice
+of normals. An orientation traversal can introduce a cut on an
+ordinary interior side. The cut can move after rotation. On
+components bounded only by free edges, `MeshAnalysis` keeps the
+interior physical labels undecided and estimates rays as follows.
+
+* On a strip with one boundary circuit, try joining pairs of
+  samples half a circuit apart. Require each chain to advance
+  monotonically across the width, with the same connections
+  in both directions. Every triangle must join consecutive
+  chains. Each chain must fit a straight or gently quadratic
+  section. The samples may be uniform in the parameter or
+  spaced according to their projections on the chord.
+* Given at least nine sections, fit tangents from one through
+  four neighbors on each side. Evaluate the fitted sections
+  and their transverse tangents at the center and quarter
+  points. Also check the straight chords at those positions.
+  A bend in the interior can leave the rims smooth. Conversely,
+  a changing interior can mask a bend shared by the rims.
+  Compare each normal jump with its variation across fits and
+  the estimated coordinate error.
+* A change in twist rate can leave the center smooth. Given
+  twelve or more sections, first look for an affine function
+  of their centers that traces a unit circle, stays normal
+  to each section chord and makes one circuit. If that fails,
+  try fitting an axis from the chords. Each chord direction
+  must lie in the plane of the axis and a rotating radius.
+  The angle may depart from uniform steps by a Fourier series
+  of degree at most four. Require a full rank fit, agreement
+  at every chord and one monotone revolution.
+* Estimate the twist rates on both sides against the angle of
+  rotation. At a stable jump, estimate the velocity of the
+  center with a trigonometric interpolant through seven
+  neighboring sections. Add the velocity from rotation
+  and twist to compare the limiting normals at each end.
+  The largest jump controls the whole section. A short part
+  near the center can be weak on its own. Sampling error in
+  the estimated angle can change a choice near the threshold.
+* If the strip fit is unavailable, the orientation double
+  cover gives each triangle both senses. Each directed side
+  has an oppositely directed mate across an interior edge.
+  Estimate the turn that the first rows cannot explain in
+  both senses and require agreement for a ray.
+
+The cover is internal. Each reported side and source number
+still refers to the input. The strip model assumes the wall is
+smooth between consecutive sections. Sparse samples can also
+describe a folded surface. Use supplied design labels when
+that distinction matters. A gap or a hole from a discarded
+triangle stops a neighborhood on the cover. Multiple junctions
+and partial contacts can still leave orientation conflicts.
+
 The assembly method allows for rounding at a joint. When checking
 whether two triangles cross, it moves each side inward by one
 thousandth of the corresponding altitude. If the interiors still
@@ -408,8 +490,14 @@ the method uses the panel boundaries, folds and junctions for the ray
 guess at nearby joints incident to these vertices. Their labels stay
 undecided. Each closed shell retains its exterior orientation. This
 distinction matters when two solids share a wall with different
-triangulations. A verified flat continuation still suppresses an internal
-ray. A grazing intersection can fall inside the rounding allowance.
+triangulations. At a shared vertex the assembly test also allows
+a small change of plane from rounding. If the sine of the angle
+between the normals is at most `2^-42`, it tests strict overlap
+of the reduced triangles in projection. For the crossing estimate
+it treats turns within `2^-42` radians of zero or a half-turn
+as straight continuations or overlaps. A fold within that
+allowance may be missed. The exact incidence in `facet_edges`
+and the intersection test in `mesh_issues` use the stored geometry.
 A triangle tip resting on the midpoint of a side contributes a wall
 there only if the side's line also reaches the opposite edge of the
 triangle within the position tolerance. A transverse panel that
@@ -431,6 +519,26 @@ remain separate. If the two rims at the tip supply distinct inward
 directions, the selector counts at least three walls and retains a
 ray. The physical mark remains undecided. Other contacts still call
 for the test of how many walls meet.
+
+Two opposite sides of a hole can look like the lips of a narrow
+gap. The assembly method checks the complete boundary. It
+separates circuits that share only a vertex. For a simple
+circuit it averages the side midpoints with weights proportional
+to length. Subdividing a straight side leaves that center in
+place. The center must lie across each side from the triangle
+beside it. Compare the smallest clearance in the triangle
+planes with the distance tolerance for the wave.
+
+On a plate, a second check works even when the hole bends
+around a corner. Direct the sides with material on the left.
+They must form a closed walk. A clockwise circuit bounds a
+hole. For parallel lips that face each other across the hole,
+use their local separation on both sides. This includes the
+rim of an insert in the hole. Subtract the coordinate error
+allowance before comparing the separation with twice the
+distance tolerance. Oblique or partly covered openings can
+still give ambiguous choices. These tests can restore rays
+on undecided sides. They supply no physical marks.
 
 A long straight rim may face a shorter rim across a narrow gap.
 A small turn between their panels can explain the overlap but leaves

@@ -107,4 +107,122 @@
             @test count(e -> panels.kind[e]===:junction,ids)==2n*(n-1)+(alt ? 0 : n^2)
         end
     end
+    @testset "Different export counts on both sides of a contact" begin
+        # Removing a square from y=0 opens the left cavity. From
+        # outside, a straight ray through the aperture center reaches
+        # each opposite rim on y=1, z=0 and z=1. The closed case
+        # exposes none of the contact. The panel indices must be
+        # preserved even when the two parts have unequal copy counts.
+        rng=Xoshiro(88701)
+        for n in (2,3), alt in (false,true), missing in (false,true)
+            X,F=blocks(n;alt,missing)
+            h=12n*n - (missing ? 2 : 0)
+            M=Matrix(qr(randn(rng,3,3)).Q)
+            shift=randn(rng,3)*6
+            for power in (0,-790,830)
+                Y=power==0 ? X : [ldexp.(Point(M*x+shift),power) for x in X]
+                wave=ldexp(.23,power)
+                for (l,r) in ((1,1),(2,2),(1,2),(3,2))
+                    G=[repeat(F[1:h],l);repeat(F[h+1:end],r)]
+                    G=[Tuple(shuffle(rng,collect(t))) for t in shuffle(rng,G)]
+                    a=MeshAnalysis(Y,G)
+                    s=decide(a,wave)
+                    @test length(s.sides)==length(G)
+                    at_rim(e)=begin
+                        u,v=map(i->X[i],e)
+                        u[1]==v[1]==0 && any(k->u[k]==v[k] && u[k] in (0.,1.),2:3)
+                    end
+                    function selected(e)
+                        u,v=map(i->X[i],e)
+                        outer=count(k->u[k]==v[k] &&
+                                    (k==1 ? abs(u[k])==1 : u[k] in (0.,1.)),1:3)>=2
+                        lip=all(p->p[2]==0 && p[1]<=-1+1/n && p[3]<=1/n,(u,v))
+                        return outer || (missing && (at_rim(e) || lip))
+                    end
+                    expected=selected.(s.edges)
+                    rim=findall(at_rim,s.edges)
+                    @test length(rim)==4n
+                    @test count(expected)==(missing ? 20n+2 : 16n)
+                    @test s.ray==expected
+                    @test Set(ray_segments(a,wave).edges)==Set(s.edges[expected])
+                    @test all(==(:undecided),s.decision[rim])
+                    @test isempty(intersect(rim,a.enclosed_joints))
+                    @test Set(rim)==Set(missing ? a.open_joints : a.flat_joints)
+                    mask=falses(length(s.ray))
+                    mask[first(rim)]=true
+                    @test only(ray_segments(a,mask).edges)==s.edges[first(rim)]
+                    @test decide(a,wave).ray==s.ray
+                end
+            end
+        end
+    end
+    @testset "An exposed fin and a crossing patch" begin
+        X=Point[(0,0,0),(1,0,0),(0,1,0),(1,1,0),
+                (.25,.125,-.25),(.25,.625,-.25),(.25,.375,.25),(.5,.5,-1)]
+        for f in 0:3, m in 1:3
+            G=repeat([(1,2,3),(3,2,4),fill((2,3,8),f)...],m)
+            push!(G,(5,6,7))
+            a=MeshAnalysis(X,G)
+            s=decide(a,.31)
+            e=only(findall(==((2,3)),s.edges))
+            @test a.crossed[e]
+            @test s.ray[e]==(f>0)
+            @test ((2,3) in ray_segments(a,.31).edges)==(f>0)
+        end
+    end
+    @testset "A resolved gap between nearly folded panels" begin
+        for power in (-700,0,840), k in 1:3, step in (0.,0x1p-49,0x1p-31,0x1p-29)
+            X=[ldexp.(circshift(x,k),power) for x in
+               Point[(0,0,0),(1,0,0),(0,1,0),(1,1,step)]]
+            F=[(1,2,3),(1,2,4)]
+            @test MC.crosses_cores(X,F...)==iszero(step)
+            @test MC.crosses_cores(X,F...,true)==(step<=0x1p-49)
+            @test isempty(mesh_issues(X,F).interior_intersections)==!iszero(step)
+            if step>=0x1p-31
+                @test !any(MeshAnalysis(X,F).crossed)
+            end
+        end
+    end
+    @testset "Coordinate order cannot pair incident walls" begin
+        # A superfluous fold across the shared wall can change a mark
+        # one plate away. A conflicting set of such pairings can introduce
+        # an artificial orientation cut on a remote, flat panel.
+        for (n,opening,M,b) in (
+            (2,true,
+             [-0.5018454764711922 0.4368694122978609 -0.7465227621070396
+               0.41747582523656185 -0.6335513830213775 -0.6514035465168666
+              -0.7575388129254195 -0.6385591293452952 0.1355624772616847],
+             Point(0.6675320463278401,-3.313816815238103,5.976316994830634)),
+            (6,false,
+             [-0.3828880977228253 0.9218134152102907 0.06047091995775024
+              -0.16296114891278748 -0.1318308725570676 0.9777853982269662
+               0.9093076314247125 0.36452798051615 0.20069624524040497],
+             Point(-0.49313046697820045,-2.7771895671554976,-10.311878993843406)))
+            X,F = blocks(n;missing=opening)
+            if !opening
+                for (i,(x,y,z)) in enumerate(X)
+                    if x==0 && 0<y<1 && z==(n-1)/n
+                        X[i] = Point(x,y,1+1/(8n))
+                    end
+                end
+            end
+            Y = [Point(M*x+b) for x in X]
+            a = MeshAnalysis(X,F)
+            s = decide(a,.23)
+            c = MeshAnalysis(Y,F)
+            t = decide(c,.23)
+            @test s.edges == t.edges
+            @test s.ray == t.ray
+            @test s.decision == t.decision
+            @test all(g -> all(e -> e[2] != MC.TWISTED,g.profile.base.mesh.neighbors),c.groups)
+            @test Set(ray_segments(a,.23).edges)==Set(ray_segments(c,.23).edges)
+            if opening
+                i = only(findall(e -> Set(X[collect(e)])==Set([Point(-1,1,0),Point(-1,1,.5)]),s.edges))
+                @test t.decision[i] === :crease
+                @test t.ray[i]
+            else
+                @test length(t.ray)==1212
+            end
+        end
+    end
 end

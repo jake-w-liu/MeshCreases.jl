@@ -350,7 +350,9 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source,pan
         plate_ridges!(exterior,unsupported,E,planes,fit,alternative,unresolved)
     end
     bore_radius = drilled_walls!(varying,E,planes,joint)
+    nonorientable_turns!(fit,angle,E)
     reaches = gap_reaches(E,sections,unit,mapping,source)
+    aperture_reaches!(reaches,E,mapping)
     return AnalysisGroup(profile,power,mapping,original,ray_vertex,panel_vertex,ray_paths,fit,angle,alternative,joint,sections,traced,exterior,unsupported,unresolved,generators,corners,varying,bore_radius,dome,ellipsoid,reaches)
 end
 
@@ -446,6 +448,13 @@ function wall_choices(group::AnalysisGroup,wave,points)
     # Combine independently along all parts of a subdivided edge. Any
     # disagreement leaves the complete side undecided.
     for (i,e) in E.parts
+        if group.fit[e] in (:strip,:lifted)
+            candidate = group.angle[e] > weak
+            marked[i] |= candidate
+            unmarked[i] |= !candidate
+            why[i] === :none && (why[i] = :hidden)
+            continue
+        end
         joint = group.joint[e]
         if joint
             group.sections[e] in (CUT_SIDE,EXPOSED_RIM) && (s.ray[i] = true)

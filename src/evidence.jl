@@ -21,6 +21,7 @@ struct Evidence
     errors::Vector{Float64}                 # and its error, zero if the edge is a crease in any case
     joints::Vector{Float64}                 # turn between the outer walls at a joint, NaN at all other edges
     joint_bends::Vector{Float64}            # the part of it that the bend of these walls explains
+    gap_pairs::Vector{NTuple{2,Int}}       # paired open sides in working coordinates
     partial_contact::BitVector           # opposite cap found beside a crease but absent at its midpoint
     size::Float64                           # diameter of the body, never too small
     connection::Connection
@@ -60,6 +61,20 @@ function look_at_both_sides!(walls::Walls, edges)
     for e in edges
         walls.views[e] = views_both!(walls.patch, walls.fit, walls.mesh, e, walls.stops, view_sizes(walls.settings), walls.settings)
     end
+end
+
+function first_rows(mesh,inner,settings)
+    # The proofs. Walls end at steep edges and where no smooth wall explains the turn. Each new one can
+    # change the first rows nearby.
+    walls = Walls(mesh, steep_creases(mesh, inner, settings), settings)
+    look_at_rows!(walls, inner)
+    while true
+        found = [e for e in inner if !walls.stops[e] && is_unexplained(mesh, walls.rows, e; allowance=ALLOWANCE)]
+        isempty(found) && break
+        walls.stops[found] .= true
+        look_at_rows!(walls, edges_near(mesh, found, settings))
+    end
+    return walls
 end
 
 function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, settings::Settings; supplied=0.0, prefer_parallel=true, source=points, aperture=nothing, ray_junctions=nothing)
@@ -109,16 +124,7 @@ function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, set
     roundoff = rounding .* sensitivities .+ 1e-9
     flat = BitVector([is_inner(mesh, e) && abs(mesh.turns[e]) <= roundoff[e] for e in 1:n])
 
-    # The proofs. Walls end at steep edges and where no smooth wall explains the turn. Each new one can
-    # change the first rows nearby.
-    walls = Walls(mesh, steep_creases(mesh, inner, settings), settings)
-    look_at_rows!(walls, inner)
-    while true
-        found = [e for e in inner if !walls.stops[e] && is_unexplained(mesh, walls.rows, e; allowance=ALLOWANCE)]
-        isempty(found) && break
-        walls.stops[found] .= true
-        look_at_rows!(walls, edges_near(mesh, found, settings))
-    end
+    walls = first_rows(mesh,inner,settings)
     look_at_both_sides!(walls, inner)
     hidden = [is_inner(mesh, e) ? hidden_crease(walls, e) : Inf for e in 1:n]
     distances = distances_from_wall(walls)
@@ -133,7 +139,7 @@ function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, set
     curvatures = max.(curvatures, [largest_curvature(walls.views[e], settings) for e in 1:n])
     joints, joint_bends, partial_contact = turns_at_joints(walls, across, copy_radii(coordinates,supplied)[1]; paired_borders=supplied>0)
     surface_points = mesh.points[sort!(unique(v for t in mesh.facets for v in t))]
-    return Evidence(mesh, roundoff, flat, rows, hidden, distances, curvatures, likely_curvatures, walls.stops, excess, errors, joints, joint_bends, partial_contact,
+    return Evidence(mesh, roundoff, flat, rows, hidden, distances, curvatures, likely_curvatures, walls.stops, excess, errors, joints, joint_bends, across, partial_contact,
         enclosing_diameter(surface_points), connection, edges_of_input(triangles, mesh, connection)..., settings, resolution, power)
 end
 

@@ -2,7 +2,7 @@
 # Follow the outer pair across a four-face rim. Candidate internal
 # lines have two coincident pairs of arms, as does a duplicated fold.
 # Suppress a guess only after checking enclosure by a separate skin.
-function enclosed_joints(X, F, panels, reason)
+function enclosed_joints(X, F, panels, reason, flat=Int[], exposed=Int[], crossed=nothing)
     :junction in panels.kind || return Int[]
     nf, ne = length(F), length(panels.edges)
     shell = collect(1:nf)
@@ -25,6 +25,8 @@ function enclosed_joints(X, F, panels, reason)
         end
     end
     seeds = Int[]
+    rims = Int[]
+    planar = Int[]
     targets = Dict{Int,Vector{Int}}()
     # At a rim two matching arms leave two distinct exterior panels.
     # Join these panels but retain the ray estimate for their bend.
@@ -32,8 +34,10 @@ function enclosed_joints(X, F, panels, reason)
         length(arms)==4 || continue
         a,b = panels.edges[e]
         paired = zeros(Int,4)
+        straight = 0
         for k in 1:3, l in k+1:4
             kind,angle = panel_hinge(X[a],X[b],X[arms[k][2]],X[arms[l][2]])
+            straight += angle <= TIE
             kind === :overlap || angle >= pi-TIE || continue
             paired[k]+=1
             paired[l]+=1
@@ -43,12 +47,17 @@ function enclosed_joints(X, F, panels, reason)
             u,v = arms[i][1],arms[j][1]
             unite!(shell,u,v)
             push!(seeds,u)
+            push!(rims,e)
         elseif all(==(1),paired)
+            straight == 4 && push!(planar,e)
             root = find_root(component,firstface[e])
             push!(get!(targets,root,Int[]),e)
         end
     end
-    isempty(seeds) && return Int[]
+    if isempty(seeds)
+        sort!(append!(flat,planar))
+        return Int[]
+    end
     outer = Set(find_root(shell,j) for j in seeds)
     # Opposite diagonal choices on the contact leave two faces at
     # each diagonal. Inspect only sides already unresolved at a joint.
@@ -59,7 +68,9 @@ function enclosed_joints(X, F, panels, reason)
         root = find_root(component,j)
         push!(get!(targets,root,Int[]),e)
     end
-    isempty(targets) && return Int[]
+    if !isempty(flat)
+        exposed_rims!(exposed,flat,panels,shell,seeds,rims,outer,crossed)
+    end
     skin = Dict{Int,Vector{Int}}()
     for j in eachindex(F)
         root = find_root(component,j)
@@ -70,7 +81,46 @@ function enclosed_joints(X, F, panels, reason)
     for (root,faces) in skin
         check_enclosure!(hidden,X,F,panels,faces,targets[root])
     end
+    append!(flat,setdiff(planar,hidden))
+    sort!(flat)
     return sort!(hidden)
+end
+
+# The outside of the contact can be flat even when light reaches
+# its other side through an aperture. Follow the two exterior arms.
+# A closed rim on an open skin needs a ray at the internal bend.
+# The same caution applies at a crossed open fan.
+function exposed_rims!(exposed,flat,panels,shell,seeds,rims,outer,crossed)
+    degree = zeros(Int,length(panels.vertex))
+    link = collect(eachindex(degree))
+    for i in rims
+        u,v = panels.edges[i]
+        degree[u] += 1
+        degree[v] += 1
+        unite!(link,u,v)
+    end
+    endpoints = Set(find_root(link,i) for i in eachindex(degree) if degree[i]==1)
+    count = Dict{Tuple{Int,Int},Int}()
+    for j in eachindex(shell)
+        s = find_root(shell,j)
+        s in outer || continue
+        for e in panels.sides[j]
+            count[(s,e)] = get(count,(s,e),0)+1
+        end
+    end
+    loose = Set(s for ((s,e),n) in count if n!=2 || e==0 ||
+                panels.kind[e] in (:degenerate,:overlap,:boundary))
+    isempty(loose) && return
+    eligible = Set(flat)
+    for (e,j) in zip(rims,seeds)
+        e in eligible && find_root(shell,j) in loose || continue
+        a,_ = panels.edges[e]
+        if !(find_root(link,a) in endpoints) || (!isnothing(crossed) && crossed[e])
+            push!(exposed,e)
+        end
+    end
+    sort!(exposed)
+    setdiff!(flat,exposed)
 end
 
 # The open interval lies inside when its midpoint has odd crossing

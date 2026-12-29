@@ -579,7 +579,7 @@ function connect(input_points, input_facets, rounding, steepest, used=used_indic
     end
 
     corner(side, k) = copy_of[side_corners(facets, side)[k]]
-    groups = pair_by_position!(mate, points, corner, radius)
+    groups = pair_by_position!(mate, points, corner, radius; winding=isnothing(ray_junctions))
     turned, twisted = orient!(parent, facets, mate, corner, points)
 
     # One number and one place for all copies that the paired sides connect.
@@ -714,7 +714,7 @@ Pairs the open sides that lie at the same place. An open side can also lie on an
 facets share, for example if a fin was meshed by itself. Then more than two walls meet there. The
 sides of such a junction get the negative number of its first side. Returns the sides at each place.
 """
-function pair_by_position!(mate, points, corner, radius)
+function pair_by_position!(mate, points, corner, radius; winding=true)
     groups = Dict{NTuple{2,Int},Vector{Int}}()
     key(side) = minmax(corner(side, 1), corner(side, 2))
     for side in eachindex(mate)
@@ -732,7 +732,12 @@ function pair_by_position!(mate, points, corner, radius)
     for ((a, b), group) in groups
         length(group) == 1 && continue
         around() = [(side, corner(side, 3), corner(side, 1) == a) for side in group]
-        matched = length(group) == 2 ? [(group[1], group[2])] : pairs_around_edge(points, a, b, around(), radius)
+        # MeshAnalysis sorts each triangle by coordinate order. The resulting
+        # winding contains no information about which material sector is
+        # inside. Pairing by that winding can insert a fold across a joint
+        # or create an orientation conflict on a distant two-face side.
+        matched = length(group) == 2 ? [(group[1], group[2])] :
+                  winding ? pairs_around_edge(points, a, b, around(), radius) : nothing
         if matched === nothing
             for side in group
                 mate[side] = -group[1]

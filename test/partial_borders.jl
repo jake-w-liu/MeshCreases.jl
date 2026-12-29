@@ -544,3 +544,69 @@ end
         end
     end
 end
+
+@testset "Apertures in a plate" begin
+    function check_opening(X,F,small,large)
+        counts = Dict{Tuple{Int,Int},Int}()
+        for t in F, k in 1:3
+            e = minmax(t[k],t[mod1(k+1,3)])
+            counts[e] = get(counts,e,0)+1
+        end
+        rim = Set(e for (e,n) in counts if n==1)
+        a = MeshAnalysis(X,F)
+        s = decide(a,small)
+        r = ray_segments(a,small)
+        @test Set(s.edges[s.kind .== :boundary]) == rim
+        @test Set(s.edges[s.ray]) == Set(r.edges) == rim
+        @test Set(Iterators.flatten(r.sources)) == Set(findall(s.ray))
+        @test all(i -> s.decision[i] === :undecided ||
+                  (s.edges[i] in rim)==(s.decision[i] === :crease),eachindex(s.edges))
+        t = decide(a,large)
+        @test Set(t.edges[t.ray]) == Set(ray_segments(a,large).edges)
+        return Set(t.edges[t.ray])
+    end
+
+    # Subdivide the two lips independently. The four outer sides
+    # and the ends of the slot remain exposed at both wavelengths.
+    for (top,bottom) in ((8,1),(1,8),(1,1),(8,8),(19,3),(64,1))
+        X = Point.([(-1,-1,0),(9,-1,0),(9,1.125,0),(-1,1.125,0)])
+        append!(X,[Point(8i/bottom,0,0) for i in 0:bottom])
+        append!(X,[Point(8*(1-i/top),.125,0) for i in 0:top])
+        e,f = 5,5+bottom
+        g,h = f+1,f+1+top
+        F = [(1,2,e),(2,3,f),(4,3,g),(1,4,h),(1,e,h),(3,g,f)]
+        append!(F,[(2,i,i+1) for i in e:f-1])
+        append!(F,[(4,i,i+1) for i in g:h-1])
+        @test check_opening(X,F,1.,4.) == Set([(1,2),(2,3),(3,4),(1,4),(e,h),(f,g)])
+    end
+
+    # An island leaves a thin gap on all four sides. Both rims
+    # must change together at the width of this gap.
+    square(a,b) = Point.([(a,a,0),(b,a,0),(b,b,0),(a,b,0)])
+    for gap in (1/128,1/1024)
+        X = vcat(square(-1,2),square(0,1),square(gap,1-gap))
+        F = [(9,10,11),(11,12,9)]
+        for i in 1:4
+            j = mod1(i+1,4)
+            push!(F,(i,j,i+4),(j,j+4,i+4))
+        end
+        @test check_opening(X,F,.01,1.) == Set([(1,2),(2,3),(3,4),(1,4)])
+    end
+
+    # Neither this L nor the U has its average boundary point
+    # opposite all the panels around the hole.
+    for extra_arm in (false,true)
+        x = [-2.,-1.,0.,.5,1.5,2.5,3.5,4.,5.,6.]
+        y = [-2.,-1.,0.,.5,1.5,2.5,3.5,4.5,5.5,6.5]
+        X = [Point(p,q,0) for p in x for q in y]
+        F = NTuple{3,Int}[]
+        for i in 0:8,j in 0:8
+            (2<=i<7 && j==2 || 2<=j<7 && (i==2 || extra_arm && i==6)) && continue
+            a = 10i+j+1
+            b,c,d = a+10,a+11,a+1
+            isodd(i+j) ? push!(F,(a,b,c),(a,c,d)) : push!(F,(a,b,d),(b,c,d))
+        end
+        long = check_opening(X,F,.01,16.)
+        @test length(long) == (extra_arm ? 42 : 40)
+    end
+end

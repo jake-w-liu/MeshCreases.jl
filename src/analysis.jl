@@ -13,7 +13,9 @@ struct MeshAnalysis
     groups::Vector{AnalysisGroup}
     flat_joints::Vector{Int}
     enclosed_joints::Vector{Int}
+    open_joints::Vector{Int}
     crossed::BitVector
+    crossing_rays::BitVector
     support::Vector{Symbol}
     points::Vector{Vec3}
     panel_only::Vector{Tuple{Int,Bool}}
@@ -451,7 +453,7 @@ end
 # degenerate there. It supplies no arm of a joint. Recount just the
 # affected sides for physical choices on intersected or touching sheets.
 function supporting_kinds(X, F, panels, valid)
-    all(valid) && return panels.kind
+    all(valid) && return panels.kind,panels.turn
     opposite = Dict{Int,Int}()
     for j in eachindex(valid)
         valid[j] && continue
@@ -459,8 +461,8 @@ function supporting_kinds(X, F, panels, valid)
             iszero(e) || (opposite[e] = 0)
         end
     end
-    isempty(opposite) && return panels.kind
-    kind = copy(panels.kind)
+    isempty(opposite) && return panels.kind,panels.turn
+    kind,turn = copy(panels.kind),copy(panels.turn)
     for j in eachindex(valid)
         valid[j] || continue
         for k in 1:3
@@ -473,13 +475,13 @@ function supporting_kinds(X, F, panels, valid)
                 kind[e] = :boundary
             elseif kind[e] === :boundary
                 u,v = panels.edges[e]
-                kind[e] = panel_kind(X[u],X[v],X[a],X[b])
+                kind[e],turn[e] = panel_hinge(X[u],X[v],X[a],X[b])
             else
                 kind[e] = :junction
             end
         end
     end
-    return kind
+    return kind,turn
 end
 
 # For a component with no resolved face, the wall fitter has no support.
@@ -601,6 +603,65 @@ function source_precision(source)
     return printed_unit(coordinates,magnitude), eps(magnitude)
 end
 
+# A component can be exported several times. Each copy contributes
+# one triangle on its outside and one at every shared wall. At three
+# distinct incident faces, the multiplicity of a shared face is the
+# sum of those of the other two. This also works when the parts have
+# different copy counts. Carry the second layer along ordinary sides
+# of that patch. Keep original incidence for the public panel map.
+function contact_layers(X,F,panels,valid,copies)
+    isempty(copies) && return F,panels,valid
+    multiplicity = ones(Int,length(F))
+    for (i,j) in copies
+        multiplicity[j] += 1
+        multiplicity[i] = 0
+    end
+    parent = collect(eachindex(F))
+    first = zeros(Int,length(panels.edges))
+    other = zeros(Int,length(first))
+    third = zeros(Int,length(first))
+    for (j,t) in enumerate(panels.sides)
+        valid[j] && multiplicity[j]>0 || continue
+        for e in t
+            if iszero(first[e])
+                first[e] = j
+            elseif iszero(other[e])
+                other[e] = j
+            elseif iszero(third[e])
+                third[e] = j
+            else
+                third[e] = -1
+            end
+        end
+    end
+    for e in eachindex(first)
+        j,k = first[e],other[e]
+        k>0 && iszero(third[e]) || continue
+        multiplicity[j] == multiplicity[k] || continue
+        unite!(parent,j,k)
+    end
+    wall = falses(length(parent))
+    for e in eachindex(third)
+        third[e]>0 || continue
+        ids = (first[e],other[e],third[e])
+        total = sum(i -> multiplicity[i],ids)
+        for i in ids
+            2*multiplicity[i]==total && (wall[find_root(parent,i)] = true)
+        end
+    end
+    keep = trues(length(F))
+    for (i,j) in copies
+        valid[j] || continue
+        keep[i] = wall[find_root(parent,j)] && multiplicity[j]>1
+        multiplicity[j] = 1
+    end
+    all(keep) && return F,panels,valid
+    faces = F[keep]
+    contact = panel_incidence(X,faces)
+    @assert contact.edges == panels.edges
+    return faces,contact,valid[keep]
+end
+
 function MeshAnalysis(points, triangles; settings=Settings())
     check_settings(settings)
     X, raw = check_mesh(points,triangles)
@@ -690,10 +751,12 @@ function MeshAnalysis(points, triangles; settings=Settings())
         # Reuse the exact incidence test. Only at a junction or a side
         # with discarded neighbors do we need to check individual pairs.
         function same_side(a,b,c,d)
-            kind = panels.kind[index(a,b)]
-            kind === :overlap && return true
-            kind in (:junction,:degenerate) || return false
-            return panel_kind(source[a],source[b],source[c],source[d]) === :overlap
+            i = index(a,b)
+            kind,turn = panels.kind[i],panels.turn[i]
+            if kind in (:junction,:degenerate)
+                kind,turn = panel_hinge(source[a],source[b],source[c],source[d])
+            end
+            return kind === :overlap || turn >= pi-ARM_ROUNDOFF
         end
         contact = isnothing(shell) ? contact_faces(Y,faces,128eps(),same_side) :
                                      contact_faces(b.mesh.points,shell,128eps())
@@ -764,14 +827,25 @@ function MeshAnalysis(points, triangles; settings=Settings())
         end
         push!(groups,group)
     end
-    support = supporting_kinds(X,F,panels,valid_faces)
+    support,turn = supporting_kinds(X,F,panels,valid_faces)
     # A copy has the same altitude as its surviving representative,
     # including after a group has been resolved in its local frame.
     for (i,representative) in copies
         valid_faces[i] = valid_faces[representative]
     end
-    flat = flat_contacts(X,F,panels,valid_faces,support)
-    enclosed = enclosed_joints(X,F,panels,reason)
+    layers, joints, usable = contact_layers(X,F,panels,valid_faces,copies)
+    flat = flat_contacts(X,layers,joints,usable,support)
+    exposed = Int[]
+    enclosed = enclosed_joints(X,layers,joints,reason,flat,exposed,crossed)
+    # The exact support stays available. On intersected fans roundoff
+    # can turn two coplanar arms into a tiny fold, or an overlap into
+    # an almost complete reversal. Keep these cases undecided.
+    crossing_rays = falses(length(support))
+    for k in eachindex(support)
+        crossed[k] || continue
+        crossing_rays[k] = support[k] in (:boundary,:junction) ||
+            (support[k] === :crease && ARM_ROUNDOFF < turn[k] < pi-ARM_ROUNDOFF)
+    end
     # A repeated small face can be removed before its representative
     # disappears in the assembly frame. Recover the local incidence
     # of the distinct panels for the fallback and partial borders.
@@ -807,7 +881,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
         filter!(p -> backed[first(p)],rims)
         align_rims!(rims,groups)
     end
-    return MeshAnalysis(panels,reason,groups,flat,enclosed,crossed,support,X,panel_only,rims)
+    return MeshAnalysis(panels,reason,groups,flat,enclosed,exposed,crossed,crossing_rays,support,X,panel_only,rims)
 end
 
 """
@@ -856,7 +930,7 @@ function assembly_estimates(analysis, wavelength)
                 # Use the observed panel folds and exposed sides as
                 # guesses at these joints. No physical mark is implied.
                 if analysis.crossed[i]
-                    ray[i] = analysis.support[i] in (:boundary,:crease,:junction)
+                    ray[i] = analysis.crossing_rays[i]
                 end
             end
             reason[i] === :none || continue
@@ -871,6 +945,7 @@ function assembly_estimates(analysis, wavelength)
                 decision[i] === :undecided && !haskey(analysis.rims,i) && (ray[i] = true)
         end
     end
+    ray[analysis.open_joints] .= true
     ray[analysis.flat_joints] .= false
     ray[analysis.enclosed_joints] .= false
     return EdgeAnalysis(copy(p.edges),copy(p.kind),copy(p.turn),decision,ray,reason,copy(p.sides),copy(p.vertex))
