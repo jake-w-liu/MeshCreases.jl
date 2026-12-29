@@ -3,8 +3,9 @@
     # vertices admit a smooth Fourier curve, but every fourth sample
     # lies inside an exact flat strip for the full length of this body.
     levels=(0.,.084,.195,.314,.469,.558,.719,.837,1.)
-    for h in (4,5,6,7,8), layout in (:mixed,:forward,:back), mirror in (false,true)
+    for h in (4,5,6,7,8), layout in (:mixed,:forward,:back,:independent), mirror in (false,true)
         n=4h
+        rng=Xoshiro(382h+1)
         m=length(levels)
         id(i,j)=1+mod(i,n)+n*(j-1)
         D(k)=1-cospi(2k/n)
@@ -35,7 +36,8 @@
         end
         for j in 1:m-1,i in 0:n-1
             a,b,c,d=id(i,j),id(i+1,j),id(i+1,j+1),id(i,j+1)
-            forward=layout===:mixed ? iseven(i+j) : layout===:forward
+            forward=layout===:independent ? rand(rng,Bool) :
+                    layout===:mixed ? iseven(i+j) : layout===:forward
             append!(F,forward ? ((a,b,c),(a,c,d)) : ((a,b,d),(b,c,d)))
         end
         for j in (1,m)
@@ -104,5 +106,34 @@ end
     @test turns == .!subdivisions
     for mode in (:parallel,:curved,:reverse)
         @test !any(first(longitudinal(mode)))
+    end
+end
+
+@testset "Two registrations of the same cross section" begin
+    # The second ring includes shear, nonuniform scaling and translation.
+    # Reversing the sweep exchanges the roles of the two noisy rings.
+    function changed(shape,delta,back,rotate)
+        tol=1e-6
+        P=Point[Point(x,y,0) for (x,y) in shape]
+        Q=[Point(.8x+.44y+1,.2x+1.7y-2,2) for (x,y,_) in P]
+        Q[2]+=Point(0,delta,0)
+        for k in eachindex(P)
+            P[k]+=Point(sin(k),cos(k),0)*(.8tol)
+            Q[k]+=Point(cos(k),-sin(k),0)*(.8tol)
+        end
+        R=rotate ? (@SMatrix [1. 2. 2.; 2. 1. -2.; -2. 2. -1.])/3 : I
+        n=length(P)
+        rings=[1:n,n+1:2n]
+        back && reverse!(rings)
+        E=(mesh=(points=[R*x for x in vcat(P,Q)],),)
+        rows=(;rings,axis=R*Point(0,0,back ? -1 : 1))
+        return MC.changes_section(E,rows,tol)
+    end
+    shape=[(1.,0.),(.4,1.),(-.6,.8),(-1.,-.2),(-.5,-.9),(.7,-.7)]
+    line=[(Float64(i),1e-8*i^2) for i in 1:7]
+    for back in (false,true),rotate in (false,true)
+        @test !changed(shape,0.,back,rotate)
+        @test changed(shape,.007,back,rotate)
+        @test !changed(line,.007,back,rotate)
     end
 end

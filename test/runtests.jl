@@ -48,6 +48,7 @@ labels(result) = Dict(minmax(e...) => (l, p) for (e, l, p) in zip(result.edges, 
     include("varying.jl")
     include("measured_hinge.jl")
     include("section_rails.jl")
+    include("transported_fillets.jl")
     include("partial_turns.jl")
     include("backed_arc.jl")
     include("aliased.jl")

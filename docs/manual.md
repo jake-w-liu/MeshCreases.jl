@@ -234,19 +234,38 @@ can put neighboring triangles on one plane. Even without rounding,
 the cross section `z = a(x^2 - h*abs(x))` has equal heights at `-h`,
 `0` and `h`, although its slopes at the center differ by `2a*h`.
 `MeshAnalysis` checks the bends on both sides of such a strip.
-On a closed sweep, a competing explanation can persist over the
-entire body. If the same vertex track lies inside a straight chord
-at every cross section, the neighboring bends alone do not add a
-ray along the flat track. The physical decision stays open.
+On the interior of a sampled plate, extrapolating the bends on
+opposite sides can suggest a fold along a single diagonal. That
+estimate alone adds a ray only if it continues along another candidate
+edge or reaches a boundary or a visible bend. The label stays undecided.
 
-The same geometry can support a polygonal model for the other
-tracks. The test requires straight subdivisions in two independent
-directions and linear motion of each vertex with height. The signed
-area formed by adjacent chords is then a quadratic in height.
-The three Bernstein coefficients must agree in sign beyond the
-coordinate uncertainty at each corner. This check covers positions
-between the measured sections. The resulting ray choices do not
-depend on which diagonal divides each strip into triangles.
+On a closed sweep, a cross section can have both straight sides
+and rounded corners. The analysis looks for subdivisions of straight
+sides in two independent directions. Each vertex must move linearly
+with height. The signed area formed by adjacent chords is then a
+quadratic in height. At each corner its three Bernstein coefficients
+must agree in sign beyond the coordinate uncertainty. At each
+straight subdivision all three must be close to zero. This tests
+the intervals between the measured sections as well as the sections
+themselves. Even when the mesh triangles tilt across a moving
+subdivision, the swept chords can share one tangent plane there.
+
+The analysis checks whether one affine map relates the two end
+sections within the coordinate uncertainty. It also compares the
+ratios of signed distances to each straight side along the adjoining
+bend. If both checks rule out affine motion, a persistent corner
+can support a ray along its track. The diagonal across a swept chord
+lies inside the same smooth patch. Such a patch can explain a weak
+ray estimate on the diagonal.
+
+A fillet can move independently of the straight sides. The analysis
+fits a quarter ellipse tangent to both sides and checks the order
+and positions of the samples at common angles on every section.
+This smooth alternative can remove a tentative ray. The fit cannot
+determine the design. For example, a single chord across a corner
+can represent either a bevel or a rounded transition. Changing the
+triangulation can still change a local estimate. Use the drawing
+to resolve ambiguous edges before treating a ray mask as physical.
 
 The analysis also withholds seam decisions on small flat patches surrounded by
 gentle turns when neither an interior sample nor two independently

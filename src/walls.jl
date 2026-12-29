@@ -195,6 +195,7 @@ end
 # uses the same point on the proposed hinge gives no such check.
 function cancelled_bends!(unresolved,exterior,E,sections,planes,sampled,flat_tracks)
     m = E.mesh
+    candidates=Int[]
     for (e,(a,b)) in enumerate(m.edges)
         E.flat[e] && isnan(sections[e]) || continue
         f,g = m.neighbors[e]
@@ -216,6 +217,23 @@ function cancelled_bends!(unresolved,exterior,E,sections,planes,sampled,flat_tra
         # well as local extrapolation supports a hidden fold. Keep
         # the ambiguity but do not add a ray from extrapolation.
         e in flat_tracks && continue
+        push!(candidates,e)
+    end
+    isempty(candidates) && return
+    # On the interior of a sampled plate a single diagonal can pick
+    # up both distant bends. A hidden crease needs some continuation
+    # or a place to end. Keep the uncertainty in either case.
+    visible=falses(length(m.points))
+    for (e,(a,b)) in enumerate(m.edges)
+        E.flat[e] && is_inner(m,e) && continue
+        visible[a]=visible[b]=true
+    end
+    degree=zeros(Int,length(m.points))
+    for e in candidates, i in m.edges[e]
+        degree[i]+=1
+    end
+    for e in candidates
+        any(i->visible[i] || degree[i]>1,m.edges[e]) || continue
         iszero(exterior[e]) && (exterior[e] = 3)
     end
 end

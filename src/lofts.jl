@@ -864,7 +864,145 @@ function flat_chord_tracks!(tracks,corners,E,rows,index,tol)
             corners[e]=true
         end
     end
-    return nothing
+    return folded ? straight : nothing
+end
+
+# Let A point from the first contact on a rounded bend to the
+# intersection of its tangents. Let B point from there to the other
+# contact. The arc p + A sin(t) + B (1-cos(t)) meets both lines
+# tangentially, even after an affine transformation. Fit one ordered
+# set of angles to every ring. The fit guides guesses only.
+function transported_fillet(E,rows,a,b,tol)
+    X=E.mesh.points
+    n=length(first(rows.rings))
+    point(r,i)=X[r[mod1(i,n)]]
+    area(u,v)=dot(rows.axis,cross(u,v))
+    function arc(r)
+        p,q=point(r,a+1),point(r,b-1)
+        u=p-point(r,a)
+        v=point(r,b)-q
+        D=area(u,v)
+        abs(D)>4tol*(norm(u)+norm(v)+4tol) || return nothing
+        x,y=area(q-p,v)/D,area(u,q-p)/D
+        x>0 && y>0 || return nothing
+        A,B=x*u,y*v
+        min(norm(A),norm(B))>4tol || return nothing
+        return (;p,A,B,u,v)
+    end
+    left,right=arc(first(rows.rings)),arc(last(rows.rings))
+    (isnothing(left) || isnothing(right)) && return false
+    # Both tangent vectors vary linearly. Test the signed area at
+    # both ends and its middle Bernstein coefficient. Also check the
+    # mixed terms of tangency to the adjacent straight segments.
+    radius=max(norm(left.A),norm(left.B),norm(right.A),norm(right.B))
+    margin=4tol*(2radius+4tol)
+    c0=area(left.A,left.B)
+    c1=(area(left.A,right.B)+area(right.A,left.B))/2
+    c2=area(right.A,right.B)
+    min(c0,c1,c2)>margin || max(c0,c1,c2)<-margin || return false
+    for (u,v,A,B) in ((left.u,right.u,left.A,right.A),(left.v,right.v,left.B,right.B))
+        abs(area(u,B)+area(v,A))<=4tol*(norm(u)+norm(v)+2radius+4tol) || return false
+        min(dot(u,A),dot(v,B),(dot(u,B)+dot(v,A))/2)>0 || return false
+    end
+    function matches(from,reference)
+        lastangle=0.
+        for i in a+2:b-2
+            w=point(from,i)-reference.p
+            D=area(reference.A,reference.B)
+            angle=atan(area(w,reference.B)/D,1-area(reference.A,w)/D)
+            lastangle<angle<pi/2 || return false
+            lastangle=angle
+            s,c=sincos(angle)
+            start=left.p+s*left.A+(1-c)*left.B
+            stop=right.p+s*right.A+(1-c)*right.B
+            for (k,ring) in enumerate(rows.rings)
+                t=(rows.z[k]-first(rows.z))/(last(rows.z)-first(rows.z))
+                norm(point(ring,i)-start-t*(stop-start))<=tol || return false
+            end
+        end
+        return true
+    end
+    return matches(first(rows.rings),left) || matches(last(rows.rings),right)
+end
+
+# A straight side can end in a smooth fillet. Allow each bend its own
+# affine deformation, including a change in the length of the straight
+# side. Under such a map, the distances to the transported tangent line
+# all change in the same ratio. Compare signed double areas instead of
+# dividing by a distance that might vanish.
+function changed_bends(E,rows,straight,tol)
+    X=E.mesh.points
+    n=length(straight)
+    changed=falses(n)
+    fillets=falses(n)
+    # A and B are straight subdivisions. The points strictly between
+    # them include both ends of the curved part of the section.
+    function incompatible(a,b)
+        step=sign(b-a)
+        point(ring,i)=X[ring[mod1(i,n)]]
+        function area(ring,i)
+            p=point(ring,a+step)
+            u=p-point(ring,a)
+            v=point(ring,i)-p
+            return dot(rows.axis,cross(u,v)),2tol*(norm(u)+norm(v)+2tol)
+        end
+        low,high=first(rows.rings),last(rows.rings)
+        c,dc=area(low,b-step)
+        d,dd=area(high,b-step)
+        abs(c)>dc && abs(d)>dd || return false
+        for i in a+2step:step:b-2step
+            x,dx=area(low,i)
+            y,dy=area(high,i)
+            error=abs(x)*dd+abs(d)*dx+dx*dd+abs(y)*dc+abs(c)*dy+dy*dc
+            abs(x*d-y*c)>error && return true
+        end
+        return false
+    end
+    anchors=findall(straight)
+    for j in eachindex(anchors)
+        a=anchors[j]
+        b=j==length(anchors) ? first(anchors)+n : anchors[j+1]
+        b-a>=4 || continue
+        if transported_fillet(E,rows,a,b,tol)
+            for i in a+1:b-1
+                fillets[mod1(i,n)]=true
+            end
+        elseif incompatible(a,b) || incompatible(b,a)
+            for i in a+1:b-1
+                changed[mod1(i,n)]=true
+            end
+        end
+    end
+    return changed,fillets
+end
+
+# A rounded section can contain several straight sides. Transporting
+# the entire section by one affine map gives no reason to treat its
+# round parts as polygons. Check the fit from both ends of the sweep.
+function changes_section(E,rows,tol)
+    X=E.mesh.points
+    axis=rows.axis
+    ref=abs(axis[1])<0.75 ? Vec3(1,0,0) : Vec3(0,1,0)
+    a=normalize(cross(axis,ref))
+    b=cross(axis,a)
+    function coordinates(ring)
+        c=sum(i->X[i],ring)/length(ring)
+        return [dot(X[i]-c,v) for i in ring, v in (a,b)]
+    end
+    P=coordinates(first(rows.rings))
+    Q=coordinates(last(rows.rings))
+    # Centering and projection cannot increase the Frobenius norm of
+    # the errors. If the true centered rings satisfy Q₀=P₀*A, then
+    # ||A|| ≤ (||Q|| + δ)/(σ₂(P) - δ). The least squares residual
+    # is at most δ*(1+||A||). Unresolved rank supports no change.
+    delta=sqrt(size(P,1))*tol
+    function incompatible(U,V)
+        F=svd(U)
+        last(F.S)>delta || return false
+        bound=(norm(V)+delta)/(last(F.S)-delta)
+        return norm(V-F.U*(F.U'*V))>delta*(1+bound)
+    end
+    return incompatible(P,Q) && incompatible(Q,P)
 end
 
 function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=nothing;
@@ -884,8 +1022,40 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=no
     for row in rows.rings, (j,i) in enumerate(row)
         index[i]=j
     end
-    isnothing(flat_tracks) || flat_chord_tracks!(flat_tracks,corners,E,rows,index,
-                                                 max(256eps(E.size),4planes.rounding))
+    if !isnothing(flat_tracks)
+        margin=max(256eps(E.size),4planes.rounding)
+        folded=isnothing(corners) ? nothing : falses(length(corners))
+        straight=flat_chord_tracks!(flat_tracks,folded,E,rows,index,margin)
+        if model.k==0 && !isnothing(straight)
+            bends,fillets=changed_bends(E,rows,straight,margin)
+            warped=any(bends) && changes_section(E,rows,margin)
+            # Each chord sweeps a bilinear patch. A diagonal lies inside
+            # it. Offer the competing smooth fit only on that diagonal.
+            # The existing decision rule retains supported local jumps.
+            for (e,(a,b)) in enumerate(m.edges)
+                i,j=index[a],index[b]
+                i>0 && j>0 && abs(rows.labels[a]-rows.labels[b])==1 || continue
+                if !isnothing(generators) && fillets[i] && fillets[j] && !E.flat[e] &&
+                   abs(m.turns[e])<E.settings.steepest_turn-TIE
+                    generators[e]=true
+                elseif i==j
+                    # When a straight subdivision moves with the section,
+                    # the triangles can still tilt across its track.
+                    # The two swept chords have the same tangent plane
+                    # there. Only challenge unresolved guesses.
+                    if straight[i] && !isnothing(varying) && !E.flat[e] &&
+                       abs(m.turns[e])<E.settings.steepest_turn-TIE
+                        varying[e]=true
+                    elseif warped && folded[e] && bends[i]
+                        corners[e]=true
+                    end
+                elseif warped && !isnothing(varying) && !E.flat[e] && (bends[i] || bends[j]) &&
+                       abs(m.turns[e])<E.settings.steepest_turn-TIE
+                    varying[e]=true
+                end
+            end
+        end
+    end
     # An affine stretch can concentrate the measured turn at the tip
     # of an ellipse. Check spacing in the fitted circular coordinates
     # before using a smooth alternative on a steep longitudinal edge.
