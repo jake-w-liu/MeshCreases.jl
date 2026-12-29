@@ -96,10 +96,13 @@ mark. A fitted profile alone never promotes a guess to a decided label.
 If the local model fits a crease but omits it from the rays solely because
 of the wavelength, the geometric decision remains `:undecided`.
 """
-function decide(evidence::ProfileEvidence, wavelength::Real)
+decide(evidence::ProfileEvidence, wavelength::Real) =
+    profile_decision(evidence,wavelength,nothing)
+
+function profile_decision(evidence::ProfileEvidence,wavelength::Real,restored)
     wave = check_wavelength(wavelength)
     base, q, a = evidence.base, evidence.quadrics, evidence.axes
-    local_result = local_decision(base, wave, TIE)
+    local_result = local_decision(base, wave, TIE, restored)
     prior = local_result.label .=== :crease
     n = length(prior)
     wave = working_wave(base, wave)

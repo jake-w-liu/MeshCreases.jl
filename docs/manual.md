@@ -1264,6 +1264,28 @@ admit a ray. One fan cannot supply a missing vote for another.
 The proposal preserves all physical labels. A smooth cap can
 pass through the same tip and first section.
 
+If the panels trace circular arcs, a third parallel section can
+resolve the wall radius. The selector follows the triangles of
+each strip between the same two ridges. In the plane normal to
+a straight section side, let `h` be the depth below the tip and
+`r` the distance from the tip axis. A circle tangent at the tip
+has radius `(h²+r²)/(2h)`. The selector allows for rounding
+and intersects the radius intervals from every sample in the
+three rows. All rows must be on the near side of the equator.
+To reconsider a ray omitted for wavelength alone, the full
+interval in every panel must lie above 1.1 wavelengths. The
+continuation of that ray must carry a crease mark.
+
+A short spoke can appear weaker than a crosswise seam. A line
+extended from the corner can then turn onto the first section
+and stop partway along it. With the circular fit and the spoke
+supported, the selector can remove that spur. It checks that
+the line grew from the same marked ridge, that each side is
+weak and undecided and that the line ends inside the section
+without meeting a branch. It preserves complete chords and rays
+that did not come from line growth. These tests change ray choices only. A
+faceted surface can have the same samples as the circular one.
+
 **Samples near a tip.** A single edge on the far rim can bound a
 triangular face of a fan. The selector can use that face to check
 for uncertainty even if it lacks enough samples for a ray vote.

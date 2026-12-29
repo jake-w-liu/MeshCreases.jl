@@ -74,7 +74,7 @@ decide(evidence::Evidence, wavelength::Real) = local_decision(evidence,wavelengt
 
 # Keep the historical exact cutoff in the original classifier. Use an
 # angular tolerance for reasons in the fitted profile and assembly.
-function local_decision(evidence::Evidence, wavelength::Real, tie)
+function local_decision(evidence::Evidence, wavelength::Real, tie, restored=nothing)
     wave = working_wave(evidence, check_wavelength(wavelength))
     mesh, settings = evidence.mesh, evidence.settings
     # Two surfaces that are nearer to each other than this are one body for the wave.
@@ -112,7 +112,7 @@ function local_decision(evidence::Evidence, wavelength::Real, tie)
             at_joint[v] = true
         end
     end
-    mend_ends!(crease, proven, at_joint, evidence, weakest)
+    mend_ends!(crease, proven, at_joint, evidence, weakest, restored)
 
     seam_turns = zeros(length(mesh.points))                         # the largest turn of a seam at each vertex
     for e in 1:n, v in mesh.edges[e]
@@ -217,7 +217,7 @@ in a line is closed, and creases without a proof that end inside a wall are drop
 edges and those that no smooth wall explains stay. If a crease that stays ends inside a wall, its line must go on, and
 the dropped edges that continue it come back.
 """
-function mend_ends!(crease, proven, at_joint, evidence::Evidence, weakest)
+function mend_ends!(crease, proven, at_joint, evidence::Evidence, weakest, restored=nothing)
     mesh = evidence.mesh
     may_end = copy(at_joint)
     creases_at = zeros(Int, length(mesh.points))
@@ -246,8 +246,16 @@ function mend_ends!(crease, proven, at_joint, evidence::Evidence, weakest)
     ends = [v for v in eachindex(mesh.points) if is_end(v)]
     while !isempty(ends)
         # All ends grow by one edge at the same time, so that their order does not matter.
-        found = unique!([continuation(mesh, v, lines_at[v], crease, evidence.settings) for v in ends])
-        filter!(>(0), found)
+        found = [continuation(mesh, v, lines_at[v], crease, evidence.settings) for v in ends]
+        if !isnothing(restored)
+            # If both ends chose this edge, it cannot belong to a
+            # dangling path. Otherwise remember where the line started.
+            for (v,e) in zip(ends,found)
+                iszero(e) && continue
+                restored[e] = restored[e] in (0,v) ? v : -1
+            end
+        end
+        filter!(>(0), unique!(found))
         for e in found, v in mesh.edges[e]
             crease[e] = true
             creases_at[v] += 1

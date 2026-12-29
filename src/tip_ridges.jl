@@ -169,7 +169,7 @@ function tip_chain(m,planes,incident,plate,p,q,v,width,tol)
     return length(path)>=3 ? path : nothing
 end
 
-function tip_fan(E,planes,incident,tip,tol)
+function tip_fan(E,planes,incident,tip,tol,caps)
     m = E.mesh
     link = tip_link(m,tip,incident)
     isnothing(link) && return nothing
@@ -206,12 +206,18 @@ function tip_fan(E,planes,incident,tip,tol)
         j = mod1(i+1,n)
         tip_chord(m,planes,incident,first(strips[i]),corners[i],corners[j],outer[i],outer[j],tol) || return nothing
     end
+    if !isnothing(caps)
+        fit = tip_cap(E,planes,incident,tip,link,ids,corners,axis,strips,outer,tol)
+        if !isnothing(fit)
+            push!(caps,(; fan, radius=fit.radius, lower=fit.lower, rims=fit.rims))
+        end
+    end
     return fan
 end
 
 # One pair of mesh edge indices per corner, in cyclic order. The caller
 # must check all anchor rays before applying any proposals from a fan.
-function tip_continuations(E,planes)
+function tip_continuations(E,planes,caps=nothing)
     fans = Vector{NTuple{2,Int}}[]
     m = E.mesh
     iszero(E.connection.refused) && iszero(E.connection.joined) || return fans
@@ -222,7 +228,7 @@ function tip_continuations(E,planes)
         length(edges)>=6 || continue
         bends = count(e->!E.flat[e],edges)
         3<=bends<=length(edges)÷2 || continue
-        fan = tip_fan(E,planes,incident,tip,tol)
+        fan = tip_fan(E,planes,incident,tip,tol,caps)
         isnothing(fan) || push!(fans,fan)
     end
     return fans
@@ -231,7 +237,7 @@ end
 # Mesh edge indices and original edge indices need not agree. Require
 # a bijection, and read every vote before changing any ray. One fan
 # cannot supply the missing support for another on this pass.
-function continue_rays!(s,E,fans,weak)
+function continue_rays!(s,E,fans,weak,caps=(),restored=nothing,wave=Inf)
     n = length(E.mesh.edges)
     length(E.parts)==n==length(s.edges) || return
     index = zeros(Int,n)
@@ -242,13 +248,27 @@ function continue_rays!(s,E,fans,weak)
         seen[i] = true
     end
     pending = BitSet()
+    dropped = BitSet()
+    guards = BitSet()
+    if !isempty(caps)
+        for fan in fans, (t,a) in fan
+            push!(guards,t,a)
+        end
+    end
     for fan in fans
+        # All normal sections must clear the cutoff, even at the
+        # smallest radius allowed by the coordinates. Allow for
+        # rounding in the interval endpoints and the scaled wavelength.
+        k = findfirst(c->c.fan===fan && c.lower>ALLOWANCE*wave+8eps(c.lower),caps)
         supported = true
         for (target,anchor) in fan
             i = index[target]
+            # Use the measured cap radius in place of an unresolved
+            # local radius only on an independently supported ridge.
+            resolved = !isnothing(k) && s.reason[i]===:wave && s.decision[index[anchor]]===:crease
+            eligible = s.decision[i]===:undecided && (resolved || s.reason[i] in (:facets,:weak,:hidden))
             if !s.ray[index[anchor]] || s.ruling[i] ||
-               !(E.mesh.turns[target]>ALLOWANCE*weak) ||
-               (!s.ray[i] && !(s.decision[i]===:undecided && s.reason[i] in (:facets,:weak,:hidden)))
+               !(E.mesh.turns[target]>ALLOWANCE*weak) || (!s.ray[i] && !eligible)
                 supported = false
                 break
             end
@@ -257,6 +277,12 @@ function continue_rays!(s,E,fans,weak)
         for (target,_) in fan
             push!(pending,index[target])
         end
+        if !isnothing(k) && !isnothing(restored)
+            cap_ends!(dropped,s,E.mesh,index,caps[k],restored,guards)
+        end
+    end
+    for i in dropped
+        s.ray[i] = false
     end
     for i in pending
         s.ray[i] = true
