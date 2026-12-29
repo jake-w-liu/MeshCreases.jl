@@ -158,6 +158,26 @@ function rounding_cell(x,power)
     return ldexp(lo-x,power-1),ldexp(hi-x,power-1)
 end
 
+# A power-of-two change of units preserves the significands but can
+# take an entire band outside the Float32 exponent range. Try one
+# binary shift for the whole grid. Keep a native Float32 export in
+# its own frame, including any extreme cells rejected above.
+function band_shift(source,ids)
+    native = true
+    lower,upper = typemin(Int),typemax(Int)
+    for i in ids, x in source[i]
+        iszero(x) && continue
+        native &= Float32(x)==x
+        e = exponent(x)
+        # Stay one binade inside either end so both neighbors are normal.
+        lower = max(lower,-125-e)
+        upper = min(upper,126-e)
+    end
+    native && return 0
+    lower <= upper || return nothing
+    return clamp(0,lower,upper)
+end
+
 # When a whole regular band was stored in single precision, one
 # shared sample after rounding is necessary but insufficient. The
 # neighboring band must fit to roundoff. Continue its profile through
@@ -165,14 +185,17 @@ end
 function fits_rounded_band(m,source,power,low,rim,high,cap,precise,tol,shared)
     isnothing(source) && return shared
     ids = Set(i for f in low.faces for i in m.facets[f])
-    single(p) = Vec3(Float32.(p))
-    all(i -> single(source[i])==source[i],ids) || return shared
-    any(single(source[i])!=source[i] for e in precise for i in m.edges[e]) || return shared
+    shift = band_shift(source,ids)
+    isnothing(shift) && return shared
+    scaled(i) = ldexp.(source[i],shift)
+    single(i) = Vec3(Float32.(scaled(i)))
+    all(i -> single(i)==scaled(i),ids) || return shared
+    any(single(i)!=scaled(i) for e in precise for i in m.edges[e]) || return shared
     n = length(rim)
     levels,remainder = divrem(length(ids),n)
     levels>=2 && remainder==0 || return false
-    samples = Set(source[i].+0. for i in rim)
-    anchors = Set(i for e in precise for i in m.edges[e] if (single(source[i]).+0.) in samples)
+    samples = Set(scaled(i).+0. for i in rim)
+    anchors = Set(i for e in precise for i in m.edges[e] if (single(i).+0.) in samples)
     isempty(anchors) && return false
     far = norm(low.a.origin-cap.origin)>norm(low.b.origin-cap.origin) ? low.a : low.b
     t = copysign(1.,dot(far.origin-cap.origin,high.t))*high.t
@@ -201,7 +224,7 @@ function fits_rounded_band(m,source,power,low,rim,high,cap,precise,tol,shared)
             step = (k/(levels-1))*(t+slope*r)
             w = d-cap.r*r
             for l in 1:3
-                cell = rounding_cell(source[i][l],power)
+                cell = rounding_cell(ldexp(source[i][l],shift),power-shift)
                 isnothing(cell) && return false
                 lower,upper = w[l]+cell[1]-tol,w[l]+cell[2]+tol
                 if iszero(step[l])

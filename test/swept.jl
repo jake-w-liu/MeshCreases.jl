@@ -395,6 +395,17 @@ end
     @test isnothing(MC.rounding_cell(1. + eps(),0))
     @test isnothing(MC.rounding_cell(Float64(floatmax(Float32)),0))
     @test isnothing(MC.rounding_cell(Float64(floatmin(Float32)),0))
+    # One shift must work at every station and on all three axes.
+    @test MC.band_shift([Point(0.,1.,floatmin(Float32))],1:1)==0
+    @test isnothing(MC.band_shift([Point(2.0^-500,0.,2.0^500)],1:1))
+    for power in (-687,743)
+        z = ldexp.(Point(1.,-.5,0.),power)
+        k = MC.band_shift([z],1:1)
+        for j in 1:3
+            @test MC.rounding_cell(ldexp(z[j],k),-power-k)==
+                  MC.rounding_cell(ldexp(z[j],-power),0)
+        end
+    end
     R = (@SMatrix [2. 2. -1.; -1. 2. 2.; 2. -1. 2.])/3
     function pair(mode; h=1.)
         X = Point[]
@@ -432,7 +443,7 @@ end
     @test first(pair(:tiny))!=first(pair(:join))
     for mode in (:join,:cone,:gap,:step,:taper,:phase,:tiny)
         X,F,middle = pair(mode)
-        for power in (-12,0,12)
+        for power in (-687,-12,0,12,743)
             points = [ldexp.(p,power) for p in X]
             triangles = power==0 ? F : reverse(reverse.(F))
             a = MeshAnalysis(points,triangles)
@@ -446,6 +457,50 @@ end
                 # keeps both open rims as a conservative guess.
                 @test all(==(mode in (:gap,:step,:taper,:phase)),s.ray[rims])
             end
+        end
+    end
+end
+
+@testset "A taper is not a hole between two bands" begin
+    # For positive slope the upper band points away from the
+    # circle center, and for negative slope the lower band does.
+    # Both pairs of rims describe one continuous wall.
+    for (m,n) in ((13,19),(23,17)), slope in (-.25,.25),
+        mode in (:join,:gap,:step,:kink)
+        X = Point[]
+        F = NTuple{3,Int}[]
+        mid = Bool[]
+        R = (@SMatrix [2. 2. -1.; -1. 2. 2.; 2. -1. 2.])/3
+        for (h,N) in enumerate((m,n))
+            base = length(X)
+            for k in 0:3, i in 0:N-1
+                d = h-2+k/3
+                r = 1+slope*d
+                z = d
+                if h==2
+                    mode===:gap && (z+=.0125)
+                    mode===:step && (r+=.0125)
+                    mode===:kink && (r-=.1*d)
+                end
+                p = R*Point(r*cospi(2i/N),r*sinpi(2i/N),z)
+                push!(X,Point(Float32.(p)))
+                push!(mid,d==0)
+            end
+            for k in 0:2, i in 1:N
+                a = base+k*N+i
+                b = base+k*N+mod1(i+1,N)
+                push!(F,(a,b,a+N),(b,b+N,a+N))
+            end
+        end
+        a = MeshAnalysis(X,F)
+        for w in (.001,2.)
+            s = decide(a,w)
+            rims = findall(e -> mid[e[1]] && mid[e[2]],s.edges)
+            @test length(rims)==m+n
+            @test all(==(mode!==:join),s.ray[rims])
+            @test all(==(:undecided),s.decision[rims])
+            sources = Set(Iterators.flatten(ray_segments(a,w).sources))
+            @test intersect(sources,Set(rims)) == Set(rims[s.ray[rims]])
         end
     end
 end

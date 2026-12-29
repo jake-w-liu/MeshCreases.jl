@@ -610,3 +610,44 @@ end
         @test length(long) == (extra_arm ? 42 : 40)
     end
 end
+
+function tilted_ring(n,gap,slope)
+    points = Point[]
+    faces = NTuple{3,Int}[]
+    for (a,b,h) in ((-1.,2.,0.),(0.,1.,0.),(gap,1-gap,slope))
+        corners = Point.([(a,a,h*a),(b,a,h*b),(b,b,h*b),(a,b,h*a)])
+        for i in 1:4, j in 0:n-1
+            push!(points,corners[i]+(j/n)*(corners[mod1(i+1,4)]-corners[i]))
+        end
+    end
+    push!(points,Point(.5,.5,slope/2))
+    for j in 1:4n
+        k = mod1(j+1,4n)
+        push!(faces,(j,k,j+4n),(k,k+4n,j+4n),(j+8n,k+8n,12n+1))
+    end
+    return points,faces
+end
+
+@testset "Printed plate around a separate insert" begin
+    # Both projected widths exceed half the nominal gap at
+    # these tilts. Neither projection reaches twice the gap.
+    R = (@SMatrix [2. 2. -1.; -1. 2. 2.; 2. -1. 2.])/3
+    offset = Point(.1125,-.02218,.076)
+    gap = 1/256
+    for n in (1,4,16), slope in (0.,.003,-.003), power in (-22,0,22)
+        X,F = tilted_ring(n,gap,slope)
+        outer = Set(minmax(i,mod1(i+1,4n)) for i in 1:4n)
+        inner = Set(minmax(i+j,mod1(i+1,4n)+j) for i in 1:4n for j in (4n,8n))
+        points = [ldexp.(round.(R*x+offset;sigdigits=6),power) for x in X]
+        faces = power==0 ? F : reverse(reverse.(F))
+        a = MeshAnalysis(points,faces)
+        for factor in (8,32)
+            wave = ldexp(factor*gap,power)
+            s = decide(a,wave)
+            expected = factor==8 ? union(outer,inner) : outer
+            @test Set(s.edges[s.ray]) == expected
+            @test all(i -> s.decision[i]===:undecided,findall(in(inner),s.edges))
+            @test Set(Iterators.flatten(ray_segments(a,wave).sources)) == Set(findall(s.ray))
+        end
+    end
+end

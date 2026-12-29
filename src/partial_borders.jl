@@ -391,48 +391,67 @@ function gap_reaches(E, sections, unit, mapping, source)
     return result
 end
 
-# On a planar circuit direct every side with material on its left.
-# The directions must make a closed walk. A clockwise walk bounds a
-# hole even when no point sees the entire rim. Reversing the reference
-# normal also reverses every side and leaves the area sign unchanged.
-function planar_hole(m,sides,block,center,perimeter,margin)
+# A rounding displacement is a length. Checking the angle of a
+# short edge against a fixed number would reject a planar export.
+function on_aperture_plane(m,e,center,n,margin)
+    face = m.facets[m.neighbors[e][1]]
+    return all(i -> abs(dot(m.points[i]-center,n)) <= margin,face)
+end
+
+# Direct the sides with material on their left. They must form a
+# closed walk. A clockwise walk bounds a hole. Fit its plane from
+# the oriented area vector, then check all supporting triangles.
+function aperture_plane(m,sides,block,center,perimeter,margin)
     X = m.points
-    u,v,e = sides[first(block)]
-    n = normalize(cross(X[v]-X[u],gap_inward(m,e)))
+    function area(i)
+        t = m.facets[m.neighbors[sides[i][3]][1]]
+        a,b,c = X[t[1]],X[t[2]],X[t[3]]
+        return cross(b-a,c-a)
+    end
+    axis = normalize(area(argmax(i -> norm(area(i)),block)))
     net = Dict{Int,Int}()
-    area = 0.0
+    total = zero(Vec3)
     for i in block
         a,b,j = sides[i]
         p,q = X[a]-center,X[b]-center
-        max(abs(dot(n,p)),abs(dot(n,q))) <= margin || return false
-        g = gap_inward(m,j)
-        abs(dot(n,g)) <= 2e-6 || return false
-        sign = dot(cross(q-p,g),n) > 0 ? 1 : -1
-        net[a] = get(net,a,0)+sign
-        net[b] = get(net,b,0)-sign
-        area += sign*dot(cross(p,q),n)
+        s = dot(cross(q-p,gap_inward(m,j)),axis) > 0 ? 1 : -1
+        net[a] = get(net,a,0)+s
+        net[b] = get(net,b,0)-s
+        total += s*cross(p,q)
     end
-    return all(iszero,values(net)) && area < -2margin*perimeter
+    all(iszero,values(net)) || return nothing
+    signed = dot(total,axis)
+    abs(signed) > 2margin*perimeter || return nothing
+    n = normalize(total)
+    for i in block
+        on_aperture_plane(m,sides[i][3],center,n,margin) || return nothing
+    end
+    return (n,signed < 0)
 end
 
-# Opposed parallel lips on a plate define a local width. An island
-# inside a cutout can make this much smaller than the cutout itself.
-# Use the measured separation on both lips, including a shorter one.
-function aperture_widths!(reach,E,holes,margin)
-    isempty(holes) && return
+# For two edges, project each onto the in-plane normal of the
+# other. The signed distance is affine along a segment, so testing
+# both endpoints bounds the clearance over both edges. This works
+# for a tilted insert too. A hole and an insert can have different
+# supporting planes. Keep the smaller width if several lips face
+# one side.
+function aperture_widths!(reach,E,planes,margin)
+    isempty(planes) && return
     m = E.mesh
     X = m.points
     widths = Dict{Int,Float64}()
     for (e,f) in E.gap_pairs
-        e in holes || f in holes || continue
+        haskey(planes,e) && haskey(planes,f) || continue
+        n,hole = planes[e]
+        r,other = planes[f]
+        hole || other || continue
         a,b = m.edges[e]
         c,d = m.edges[f]
         p,q = X[b]-X[a],X[d]-X[c]
-        g,h = gap_inward(m,e),gap_inward(m,f)
-        norm(g+h) <= 2e-6 || continue
-        norm(cross(normalize(p),normalize(q))) <= 2e-6 || continue
-        n = normalize(cross(p,g))
-        max(abs(dot(n,X[c]-X[a])),abs(dot(n,X[d]-X[a]))) <= margin || continue
+        g,h = normalize(cross(n,p)),normalize(cross(r,q))
+        dot(g,gap_inward(m,e)) < 0 && (g = -g)
+        dot(h,gap_inward(m,f)) < 0 && (h = -h)
+        dot(g,h) < 0 || continue
         width = min(dot(g,X[a]-X[c]),dot(g,X[a]-X[d]),
                     dot(h,X[c]-X[a]),dot(h,X[c]-X[b]))
         for j in (e,f)
@@ -467,7 +486,13 @@ function aperture_reaches!(reaches,E,mapping)
     end
     X = m.points
     reach = Dict{Int,Float64}()
-    holes = Set{Int}()
+    planes = Dict{Int,Tuple{Vec3,Bool}}()
+    # A ring at the end of a cone can also face its center. If its
+    # counterpart is on a different circuit, this test measures the
+    # slope of the cone, not a gap. Use the center only for a pair
+    # of lips on the same circuit. The planar test below measures
+    # separation directly and also covers a separate insert.
+    opposite = Dict(E.gap_pairs)
     margin = max(2E.resolution,2e-6*E.size)
     for group in values(groups)
         ray_blocks(group,sides) do block
@@ -487,8 +512,11 @@ function aperture_reaches!(reaches,E,mapping)
             end
             length_sum > 0 || return
             center = origin + moment/(2length_sum)
-            if planar_hole(m,sides,block,center,length_sum,margin)
-                union!(holes,(sides[i][3] for i in block))
+            plane = aperture_plane(m,sides,block,center,length_sum,margin)
+            if !isnothing(plane)
+                for i in block
+                    planes[sides[i][3]] = plane
+                end
             end
             distance = Inf
             for i in block
@@ -497,14 +525,14 @@ function aperture_reaches!(reaches,E,mapping)
                 distance = min(distance,dot(X[u]-center,normal),dot(X[v]-center,normal))
             end
             distance > margin || return
-            for i in block
-                e = sides[i][3]
-                m.neighbors[e][2] == GAP || continue
+            circuit = Set(sides[i][3] for i in block)
+            for e in circuit
+                get(opposite,e,0) in circuit || continue
                 reach[e] = ldexp(2*(distance-margin),-E.power)
             end
         end
     end
-    aperture_widths!(reach,E,holes,margin)
+    aperture_widths!(reach,E,planes,margin)
     isempty(reach) && return
     by_input = Dict{Int,Float64}()
     for (k,e) in E.parts

@@ -526,18 +526,27 @@ separates circuits that share only a vertex. For a simple
 circuit it averages the side midpoints with weights proportional
 to length. Subdividing a straight side leaves that center in
 place. The center must lie across each side from the triangle
-beside it. Compare the smallest clearance in the triangle
-planes with the distance tolerance for the wave.
+beside it. This test applies only to two lips of the same
+circuit. The end of a cone may also face its center, even
+where two separately meshed bands join without a gap.
+Compare the smallest clearance in the triangle planes with
+the distance tolerance for the wave.
 
 On a plate, a second check works even when the hole bends
 around a corner. Direct the sides with material on the left.
 They must form a closed walk. A clockwise circuit bounds a
-hole. For parallel lips that face each other across the hole,
-use their local separation on both sides. This includes the
-rim of an insert in the hole. Subtract the coordinate error
-allowance before comparing the separation with twice the
-distance tolerance. Oblique or partly covered openings can
-still give ambiguous choices. These tests can restore rays
+hole. The oriented area of a circuit gives a plane through its
+center. The triangles along that rim must lie in this plane to
+the coordinate tolerance. An insert can lie in a different plane.
+
+For each pair of facing sides at the hole, measure the signed
+distance in the plane of each plate, perpendicular to its side.
+The distance varies linearly along the opposing edge. The
+smaller value at its endpoints therefore bounds the distance
+along the whole edge. Take the least of the four values, then
+subtract the coordinate error allowance before comparing with
+twice the distance tolerance. Oblique or partly covered openings
+can still give ambiguous choices. These tests can restore rays
 on undecided sides. They supply no physical marks.
 
 A long straight rim may face a shorter rim across a narrow gap.
@@ -843,8 +852,13 @@ the same conservative choice.
 Two exports of the same cross section can store a common vertex
 at different precisions. If one band fits to roundoff and the other
 lies on the single precision grid, the method checks for a matching
-sample after rounding. It then tests an equally spaced angular and
-axial grid on the rounded band. Every grid point must have one sample.
+sample after rounding. A change of units by a power of two can
+move samples outside the range of single precision. If needed,
+try one binary shift that places every nonzero coordinate of the
+rounded band in the normal range with both neighbors. The shift
+must preserve the stored values exactly. The test then uses an
+equally spaced angular and axial grid on the rounded band.
+Every grid point must have one sample.
 Each coordinate gives an interval of band lengths consistent with
 its rounding cell, allowing for roundoff in the fit. The intervals
 must share a positive length. For a cone, the radius at each station
