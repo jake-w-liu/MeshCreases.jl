@@ -468,7 +468,14 @@ interior physical labels undecided and estimates rays as follows.
   The largest jump controls the whole section. A short part
   near the center can be weak on its own. Sampling error in
   the estimated angle can change a choice near the threshold.
-* If the strip fit is unavailable, the orientation double
+* An opening can expose part of a section without destroying it.
+  Look for an outer circuit longer than all other circuits combined.
+  Require every section to follow an unbroken chain of observed
+  sides, including sides exposed on an inner circuit. A gap on the
+  outer circuit rules this fit out. Keep each opening and use the
+  two-sided test below. A jump inferred from the sections can raise
+  the estimated turn only on an existing interior side of a section.
+* For a perforated strip or when the fit fails, the orientation double
   cover gives each triangle both senses. Each directed side
   has an oppositely directed mate across an interior edge.
   Estimate the turn that the first rows cannot explain in
@@ -493,8 +500,13 @@ distinction matters when two solids share a wall with different
 triangulations. At a shared vertex the assembly test also allows
 a small change of plane from rounding. If the sine of the angle
 between the normals is at most `2^-42`, it tests strict overlap
-of the reduced triangles in projection. For the crossing estimate
-it treats turns within `2^-42` radians of zero or a half-turn
+of the reduced triangles in projection. Two copies of a panel can
+differ slightly at any corner. For the crossing estimate, match all
+three corners within `2^-42` times the shorter of the two minimum
+altitudes. A pair that passes this test cannot by itself switch
+a neighboring fan to the crossing rule. A separate crossing still
+counts. This test can also group genuinely distinct triangles within
+that tolerance. The selector treats turns within `2^-42` radians of zero or a half-turn
 as straight continuations or overlaps. A fold within that
 allowance may be missed. The exact incidence in `facet_edges`
 and the intersection test in `mesh_issues` use the stored geometry.
