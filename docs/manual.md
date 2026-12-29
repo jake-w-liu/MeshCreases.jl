@@ -2626,6 +2626,91 @@ a one-to-one mesh can still support a length-weighted vote on each
 ring. These choices can miss a real narrow feature. Inspect undecided
 sides or use a drawing when that ambiguity matters.
 
+## Four possible sections of a swept sheet
+
+Suppose the wall bends between two sampled rows. One section can
+have a fold there and no fold along either row. A straight bridge
+joining the two rows can put a fold on both. A shorter bridge can
+put one fold on a row and the other inside the gap. All four walls
+can pass through the same sampled positions. The function
+`swept_fold_examples(points, triangles; tolerance)` looks for
+examples of these four designs.
+
+Use a single triangulated sheet. The search fits a rectangular
+strip swept in a constant direction, with at least two steps along
+the sweep and four rows on each side of the gap. It expects equally
+spaced parameters along each boundary and a quadratic section on
+either side of the interior fold. Each of the two rows must be an
+unbroken chain of mesh sides. The test checks every used vertex,
+including vertices away from the regular grid, and requires
+consistently orientable triangles in a common projection.
+A position strictly inside the proposed gap can rule out the bridges.
+
+Supply a finite, positive distance in the units of the points.
+Boolean flags are invalid. The function converts both the coordinates
+and the tolerance to `Float64` before comparing distances. Include
+any uncertainty from conversion or alignment.
+It declines a tolerance below 64 spacings at the largest absolute
+coordinate in use. A return value of `nothing` leaves the question
+open. This can happen even on a swept wall, for example if a
+chord meets an arc almost tangentially.
+
+For a result `h`, the two lists in `h.rows` index the edge array
+returned by `facet_edges`. The order follows the fitted section.
+Use the positions to compare rows across files since the section
+can reverse. The four examples have the following folds.
+
+| Example | First row | Second row | Between the rows |
+|---|---|---|---|
+| `h.neither` | No | No | One |
+| `h.both` | Yes | Yes | None |
+| `h.first_only` | Yes | No | One |
+| `h.second_only` | No | Yes | One |
+
+The pairs in `folds` give the rounded endpoints of each straight
+fold, including any fold in the gap. The field `probes` gives the
+rounded coordinates of the surface at two common stations.
+At either station compare heights along `h.normal`. Any two of
+these four examples differ by at least `h.separation` at one or
+both stations. The separation accounts for rounding of the returned
+probe coordinates. The two stations distinguish the four examples
+if the uncertainty bands around their predicted heights are disjoint
+at the distinguishing station. Other designs remain possible.
+
+### Reconstructing an example
+
+Let `c = h.section`. Each used vertex has parameters `(u,z)` in
+`h.parameters` in input order. The sweep parameter `z` runs from
+zero to one. The first and second rows are at `u = 0` and `u = 1`.
+Unused vertices have two `NaN` values. The section coordinate
+ranges over `c.domain`. Set `s = u - c.t` and take `(v,a)` from
+`c.first` when `s ≤ 0` and from `c.second` otherwise. The model
+point is `c.meeting + s*v + s^2*a + z*c.span`. For each example,
+replace the section on the open `interval` by its chord at fixed
+`z`. An interval of zero length leaves the two arcs unchanged.
+
+To reconstruct the probes, take the component of `c.transverse`
+perpendicular to `c.span`. Projection along this direction increases
+strictly with `u`. The two stations are the projections of the
+original section at `h.second_only.interval[1]` and
+`h.first_only.interval[2]`. At each station, intersect each example
+with the plane of constant projection. Each intersection is a
+segment parallel to `c.span`. Project those four segments onto
+`c.span`, take the midpoint of their common interval and put each
+probe there along its segment. The separation bound holds both
+before and after rounding the coordinates.
+
+The search uses floating point to find the model. It then treats
+the returned coefficients and parameters as exact binary numbers
+to check the fit, the change in tangent at each fold and the
+separation of the probes. The field `h.error` bounds the largest
+Euclidean distance between a used vertex and its model point.
+All sampled parameters lie outside the open gap, so the same bound
+holds for each example. This bound concerns the sampled points.
+It gives no bound on the surface between them or on the resulting
+field. The examples leave physical labels and ray choices
+unchanged.
+
 ## Which changes in slope are necessary on a short radial profile?
 
 Use `bounded_profile(heights, radii; radial_error, jumps, max_jumps=3)` only when
