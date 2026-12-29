@@ -233,8 +233,22 @@ Moving a part far from the origin before saving it in single precision
 can put neighboring triangles on one plane. Even without rounding,
 the cross section `z = a(x^2 - h*abs(x))` has equal heights at `-h`,
 `0` and `h`, although its slopes at the center differ by `2a*h`.
-`MeshAnalysis` checks the bends on both sides of such a strip. It
-also withholds seam decisions on small flat patches surrounded by
+`MeshAnalysis` checks the bends on both sides of such a strip.
+On a closed sweep, a competing explanation can persist over the
+entire body. If the same vertex track lies inside a straight chord
+at every cross section, the neighboring bends alone do not add a
+ray along the flat track. The physical decision stays open.
+
+The same geometry can support a polygonal model for the other
+tracks. The test requires straight subdivisions in two independent
+directions and linear motion of each vertex with height. The signed
+area formed by adjacent chords is then a quadratic in height.
+The three Bernstein coefficients must agree in sign beyond the
+coordinate uncertainty at each corner. This check covers positions
+between the measured sections. The resulting ray choices do not
+depend on which diagonal divides each strip into triangles.
+
+The analysis also withholds seam decisions on small flat patches surrounded by
 gentle turns when neither an interior sample nor two independently
 subdivided straight borders support the plane.
 

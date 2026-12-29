@@ -3,7 +3,7 @@
     # vertices admit a smooth Fourier curve, but every fourth sample
     # lies inside an exact flat strip for the full length of this body.
     levels=(0.,.084,.195,.314,.469,.558,.719,.837,1.)
-    for h in (5,6)
+    for h in (4,5,6,7,8), layout in (:mixed,:forward,:back), mirror in (false,true)
         n=4h
         m=length(levels)
         id(i,j)=1+mod(i,n)+n*(j-1)
@@ -35,7 +35,8 @@
         end
         for j in 1:m-1,i in 0:n-1
             a,b,c,d=id(i,j),id(i+1,j),id(i+1,j+1),id(i,j+1)
-            append!(F,iseven(i+j) ? ((a,b,c),(a,c,d)) : ((a,b,d),(b,c,d)))
+            forward=layout===:mixed ? iseven(i+j) : layout===:forward
+            append!(F,forward ? ((a,b,c),(a,c,d)) : ((a,b,d),(b,c,d)))
         end
         for j in (1,m)
             push!(X,Point(0,0,3.19levels[j]))
@@ -43,6 +44,10 @@
                 a,b=id(i,j),id(i+1,j)
                 push!(F,j==1 ? (length(X),b,a) : (length(X),a,b))
             end
+        end
+        if mirror
+            X=[Point(2+x[3],4-x[2],1-x[1]) for x in X]
+            F=[(a,c,b) for (a,b,c) in reverse(F)]
         end
         A=MeshAnalysis(X,F)
         for wave in (.09,1.4)
@@ -60,5 +65,44 @@
             @test all(e->r.decision[e]==:undecided || (r.decision[e]==:crease)==expected[e],
                       eachindex(expected))
         end
+    end
+end
+
+@testset "A straight sample on each of two chords" begin
+    # Isolate the longitudinal edges of a polygonal sweep. The two
+    # midpoints are subdivisions. Two parallel subdivisions alone
+    # give no independent transverse support.
+    function longitudinal(mode)
+        z=[0.,.21,.39,.65,.8,1.]
+        shape=mode===:parallel ? ((0,0),(1,0),(2,0),(2,2),(1,2),(0,2)) :
+                                 ((0,0),(1,0),(2,0),(2,1),(2,2),(0,2))
+        X=Point[]
+        for t in z, (x,y) in shape
+            # The reversed shape contracts to a point between rings.
+            scale=mode===:reverse ? 1-2t : 1+.2t
+            shift=mode===:curved ? t*(1-t) : t
+            push!(X,Point(scale*x+shift,scale*y,t))
+        end
+        n=length(shape)
+        ids=[collect(n*(j-1)+1:n*j) for j in eachindex(z)]
+        edges=[(i,i+n) for i in 1:length(X)-n]
+        mid=BitVector(mod1(i,n) in (2,4) for i in eachindex(edges))
+        if mode===:parallel
+            mid.=map(i->mod1(i,n) in (2,5),eachindex(edges))
+        end
+        index=repeat(1:n,length(z))
+        labels=repeat(1:length(z);inner=n)
+        E=(mesh=(points=X,edges=edges),flat=mid)
+        rows=(rings=ids,z=z,labels=labels,axis=Point(0,0,1))
+        flat=BitSet()
+        corners=falses(length(edges))
+        MC.flat_chord_tracks!(flat,corners,E,rows,index,1e-11)
+        @test flat==BitSet(findall(mid))
+        return corners,mid
+    end
+    turns,subdivisions=longitudinal(:linear)
+    @test turns == .!subdivisions
+    for mode in (:parallel,:curved,:reverse)
+        @test !any(first(longitudinal(mode)))
     end
 end

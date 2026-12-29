@@ -355,3 +355,23 @@ end
         end
     end
 end
+
+@testset "One identifiable change of sampling speed" begin
+    # Call the variable direction fit directly. The simpler parallel
+    # fit can explain this wall before this solver is reached.
+    s,v,_=MC.surface_family(17,17,3)
+    w=abs.(s)
+    P=hcat(ones(length(s)),v,v.^2,v.^3,s.^2,s.^2 .* v,s.^3)
+    B=hcat(P,s,s.*v)
+    J=hcat(zero(P),w,w.*v)
+    K=hcat(zero(P),s.*v,s.*v.^2)
+    full=hcat(B,s.*v.^2,w,w.*v,w.*v.^2)
+    for jump in (0.,.0003)
+        Y=round.(65536 .* hcat(s+.125w,v,.0794s.^3+.015625v.^2+jump*w))
+        C=B\Y
+        proj=M->vec(M-B*(B\M))
+        S=svdvals(hcat(proj(J*C),proj(K*C)))
+        @test S[1]>1 && S[2]<1.e-6*S[1]
+        @test MC.speed_trial(Y,full,B,(J,K),a->sum(abs,a)<1)==iszero(jump)
+    end
+end

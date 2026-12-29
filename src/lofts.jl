@@ -799,7 +799,76 @@ function normal_sweep(axis,T,model,degree,noise,tol)
     return large
 end
 
-function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=nothing; unit=0.)
+# A chord that stays straight on every ring supports a flat strip.
+# When two independent directions carry such subdivisions, also test
+# the polygon swept by the intervening corners. This is ray evidence
+# only. A smooth surface through the same samples is still possible.
+function flat_chord_tracks!(tracks,corners,E,rows,index,tol)
+    m=E.mesh
+    X=m.points
+    firstrow,lastrow=first(rows.rings),last(rows.rings)
+    n=length(firstrow)
+    function chords(ring,k)
+        p=X[ring[k]]
+        return X[ring[mod1(k-1,n)]]-p,X[ring[mod1(k+1,n)]]-p
+    end
+    straight=falses(n)
+    for k in 1:n
+        straight[k]=all(rows.rings) do ring
+            u,v=chords(ring,k)
+            min(norm(u),norm(v))>4tol && dot(u,v)<0 &&
+                norm(cross(u,v))<=tol*norm(u-v)
+        end
+    end
+    any(straight) || return
+    # With affine tracks, the signed area between the two chords is
+    # quadratic in height. Bound it on the whole sweep by its three
+    # Bernstein coefficients, allowing for error in both chords.
+    function polygon()
+        isnothing(corners) && return false
+        a,_=chords(firstrow,findfirst(straight))
+        any(findall(straight)) do k
+            b,_=chords(firstrow,k)
+            norm(cross(a,b))>2tol*(norm(a)+norm(b)+2tol)
+        end || return false
+        z=rows.z
+        for (j,ring) in enumerate(rows.rings)
+            t=(z[j]-first(z))/(last(z)-first(z))
+            for i in 1:n
+                p=X[firstrow[i]]
+                norm(X[ring[i]]-p-t*(X[lastrow[i]]-p))<=tol || return false
+            end
+        end
+        for i in 1:n
+            u,v=chords(firstrow,i)
+            a,b=chords(lastrow,i)
+            c0=dot(rows.axis,cross(u,v))
+            c1=dot(rows.axis,cross(u,b)+cross(a,v))/2
+            c2=dot(rows.axis,cross(a,b))
+            margin=4tol*(max(norm(u),norm(a))+max(norm(v),norm(b))+4tol)
+            if straight[i]
+                max(abs(c0),abs(c1),abs(c2))<=margin || return false
+            else
+                (min(c0,c1,c2)>margin || max(c0,c1,c2)<-margin) || return false
+            end
+        end
+        return true
+    end
+    folded=polygon()
+    for (e,(a,b)) in enumerate(m.edges)
+        k=index[a]
+        k>0 && k==index[b] && abs(rows.labels[a]-rows.labels[b])==1 || continue
+        if straight[k]
+            E.flat[e] && push!(tracks,e)
+        elseif folded
+            corners[e]=true
+        end
+    end
+    return nothing
+end
+
+function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=nothing;
+                     unit=0., flat_tracks=nothing)
     m=E.mesh
     length(m.facets)>=72 && all(p->p[2]>=0,m.neighbors) || return
     all(isnan,turn) || return
@@ -815,6 +884,8 @@ function loft_turns!(turn,E,planes,generators=nothing,corners=nothing,varying=no
     for row in rows.rings, (j,i) in enumerate(row)
         index[i]=j
     end
+    isnothing(flat_tracks) || flat_chord_tracks!(flat_tracks,corners,E,rows,index,
+                                                 max(256eps(E.size),4planes.rounding))
     # An affine stretch can concentrate the measured turn at the tip
     # of an ellipse. Check spacing in the fitted circular coordinates
     # before using a smooth alternative on a steep longitudinal edge.

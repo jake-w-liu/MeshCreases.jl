@@ -193,7 +193,7 @@ end
 # samples. Both rows must bend in the same sense and the separate
 # fit of the slope change must account for their sum. A row that
 # uses the same point on the proposed hinge gives no such check.
-function cancelled_bends!(unresolved,exterior,E,sections,planes,sampled)
+function cancelled_bends!(unresolved,exterior,E,sections,planes,sampled,flat_tracks)
     m = E.mesh
     for (e,(a,b)) in enumerate(m.edges)
         E.flat[e] && isnan(sections[e]) || continue
@@ -212,6 +212,10 @@ function cancelled_bends!(unresolved,exterior,E,sections,planes,sampled)
             i!=a && i!=b && j!=a && j!=b && abs(m.turns[k]) < E.settings.steepest_turn
         end || continue
         unresolved[e] = true
+        # Repeated straight chords support the flat strip just as
+        # well as local extrapolation supports a hidden fold. Keep
+        # the ambiguity but do not add a ray from extrapolation.
+        e in flat_tracks && continue
         iszero(exterior[e]) && (exterior[e] = 3)
     end
 end
@@ -470,7 +474,8 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source,pan
     generators=falses(n)
     corners=falses(n)
     dome = all(isnan,sections) ? domed_turns!(sections,E,planes,unit) : nothing
-    loft_turns!(sections,E,planes,generators,corners,varying; unit)
+    flat_tracks=BitSet()
+    loft_turns!(sections,E,planes,generators,corners,varying; unit,flat_tracks)
     all(isnan,sections) && fan_corners!(corners,generators,E,fit,planes)
     joint .|= (sections .== JOINED_RIM) .| (sections .== EXPOSED_RIM)
     traced = traced_ridges(E,fit,angle,alternative,joint,q,a)
@@ -492,7 +497,7 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source,pan
         plate_ridges!(exterior,unsupported,E,planes,fit,alternative,unresolved)
     end
     flat_islands!(unresolved,E,planes,sampled)
-    cancelled_bends!(unresolved,exterior,E,sections,planes,sampled)
+    cancelled_bends!(unresolved,exterior,E,sections,planes,sampled,flat_tracks)
     coarse_borders!(unresolved,E,planes,exterior,sections,joint,unit)
     bore_radius = drilled_walls!(varying,E,planes,joint)
     nonorientable_turns!(fit,angle,E)

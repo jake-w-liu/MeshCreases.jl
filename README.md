@@ -20,7 +20,7 @@ before interpreting a ray choice on a coarse or noisy mesh.
 
 ## Install
 
-The package needs Julia 1.10 or newer.
+The package requires Julia 1.13 or newer. CI tests the latest stable Julia on Linux, macOS and Windows.
 
 ```julia
 using Pkg
