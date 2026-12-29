@@ -53,3 +53,61 @@
         end
     end
 end
+
+@testset "A measured fold below the assumed export error" begin
+    # Two strips meeting along x=0 at an angle 2atan(abs(h)).
+    # A second patch can cross an attached triangle below y=0.
+    # The attachment shares only one endpoint with the fold.
+    function short_wall(n,m,h,attached)
+        xx = n==2 ? [-.83,0.,1.12] : [-1.84,-.61,0.,.68,1.47]
+        yy = m==1 ? [0.,.83] : [0.,.421,.88,1.28]
+        X = [Point(x,y,h*abs(x)) for y in yy for x in xx]
+        F = NTuple{3,Int}[]
+        for j in 0:m-1, i in 1:n
+            a = (n+1)*j+i
+            b,c,d = a+1,a+n+1,a+n+2
+            append!(F,isodd(i) ? ((a,b,d),(a,d,c)) : ((a,b,c),(b,d,c)))
+        end
+        u = n÷2+1
+        if attached
+            k = length(X)
+            append!(X,Point[(.5,-1,0),(-.5,-1,0),(0,-.25,-.25),(0,-.25,.25),(0,-.75,.25)])
+            push!(F,(u,k+1,k+2),(k+3,k+4,k+5))
+        end
+        return X,F,[(u+j*(n+1),u+(j+1)*(n+1)) for j in 0:m-1]
+    end
+
+    # Swap winding and rotate about an oblique axis. The six decimal
+    # orders between the small and large units should not set a turn.
+    rotate(x) = (2dot(Point(1,2,2),x)/9)*Point(1,2,2)-x
+    for n in (2,4), m in (1,3), attached in (false,true)
+        for h in (0.,0x1p-29,-0x1p-24,0x1p-24,0x1p-19,0x1p-16,.01,.41)
+            X,F,line = short_wall(n,m,h,attached)
+            for unit in (1.,.001,1000.)
+                Y = unit==1 ? X : [unit*(rotate(x)+Point(-2.,4.,3.)) for x in X]
+                G = unit==1 ? F : reverse.(reverse(F))
+                A = MeshAnalysis(Y,G)
+                idx = Dict(minmax(edge...)=>e for (e,edge) in enumerate(A.panels.edges))
+                targets = [idx[edge] for edge in line]
+                @test A.crossed[first(targets)]==attached
+                @test all(i -> isapprox(A.panels.turn[i],2atan(abs(h));atol=1e-13),targets)
+                for w in (.001,.1,.5,3.,10.,100.)
+                    s = decide(A,w*unit)
+                    if h==0
+                        @test !any(s.ray[targets])
+                        @test all(i->s.decision[i]!=:crease,targets)
+                        unit==1 && @test s.decision[first(targets)]==:seam
+                    else
+                        @test all(i->s.decision[i]!=:seam,targets)
+                        if abs(h)<=0x1p-24
+                            @test all(i->s.decision[i]==:undecided,targets)
+                            @test !any(s.ray[targets])
+                        elseif h==.41 && w<=.1
+                            @test all(s.ray[targets])
+                        end
+                    end
+                end
+            end
+        end
+    end
+end

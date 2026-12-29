@@ -1126,6 +1126,17 @@ suggests omitting the ray. This reduces the number of marks on curved
 walls. Conversely, a turn small enough to be lost in roundoff does
 not establish that a hidden physical crease is absent.
 
+A fold can be measurable in the stored coordinates but small enough
+to disappear in an earlier single-precision export. On an interior
+panel pair which the export tolerance would treat as flat, the assembly
+method checks the minimum slab again for a measured turn above
+`2^-42` radians. Use the larger of the binary64 spacings at the source
+coordinate magnitude and the component size, expressed in the same
+local units. If the slab is wider than 32 such spacings, a single
+plane fails this check. The physical seam decision becomes undecided.
+This test leaves ray selection unchanged. A crease that falls below
+the wavelength allowance can still be absent from the list of rays.
+
 Rounding can make several adjacent triangles lie in one plane
 even across a crease. A flat patch surrounded by gentle bends
 can support a seam through an interior sample or through two

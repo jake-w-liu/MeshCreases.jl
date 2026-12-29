@@ -504,6 +504,7 @@ struct AnalysisGroup
     traced::BitVector
     exterior::Vector{Int8}
     unsupported::BitSet
+    bends::BitSet
     staggered::BitSet
     tip_fans::Vector{Vector{NTuple{2,Int}}}
     caps::Vector{CircularCap}
@@ -532,6 +533,12 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source,pan
     supported = supported_border(E,planes,sampled)
     buf = SectionBuffer()
     noise = max(64eps(E.size),planes.rounding)
+    # A possible earlier Float32 export sets the tolerance for a
+    # smooth ray model. The current coordinates may still resolve a
+    # competing fold. Bound binary64 rounding in the source and the
+    # working frame separately from the possible export error.
+    bends = BitSet()
+    slab = 16max(ldexp(unit,E.power),eps(E.size))
     for e in eachindex(m.edges)
         f,g = m.neighbors[e]
         joint[e] |= !isnan(E.joints[e]) || g<0
@@ -541,6 +548,13 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source,pan
             continue
         end
         t = abs(m.turns[e])
+        if E.flat[e] && t>ARM_ROUNDOFF
+            i,j = m.edges[e]
+            k = m.facets[f][next_side(next_side(side_of(m,f,e)))]
+            l = m.facets[g][next_side(next_side(side_of(m,g,e)))]
+            X = m.points
+            outside_flat_slab(X[i],X[j],X[k],X[l],slab) && push!(bends,e)
+        end
         # Two planes sampled only at their outer rails could be a
         # segment of a round wall. Seek transverse samples on either side.
         if !E.flat[e] && length(planes.vertices[planes.byface[f]])>=4 &&
@@ -636,7 +650,7 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source,pan
     reaches = gap_reaches(E,sections,unit,mapping,source)
     aperture_reaches!(reaches,E,mapping)
     staggered = !any(joint) && isempty(profile.internal) ? staggered_edges(E) : BitSet()
-    return AnalysisGroup(profile,power,mapping,original,ray_vertex,panel_vertex,ray_paths,fit,angle,alternative,joint,sections,traced,exterior,unsupported,staggered,tip_fans,caps,unresolved,generators,corners,varying,bore_radius,dome,ellipsoid,reaches)
+    return AnalysisGroup(profile,power,mapping,original,ray_vertex,panel_vertex,ray_paths,fit,angle,alternative,joint,sections,traced,exterior,unsupported,bends,staggered,tip_fans,caps,unresolved,generators,corners,varying,bore_radius,dome,ellipsoid,reaches)
 end
 
 # At a rail running from cap to cap, both section tangents and a
@@ -985,7 +999,9 @@ function wall_choices(group::AnalysisGroup,wave,points)
                 reason = :facets
             end
         end
-        if e in group.unsupported && evidence
+        # A measurable turn rules out a definite seam even when
+        # the wavelength makes the two wall models interchangeable.
+        if evidence && (e in group.unsupported || (!candidate && e in group.bends))
             evidence = false
             reason = :facets
         end
