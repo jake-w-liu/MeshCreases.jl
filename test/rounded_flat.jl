@@ -577,6 +577,20 @@ end
             @test all(i->t.decision[i]===:undecided,inside)
             @test all(i->t.kind[i]!=:boundary || t.ray[i],eachindex(t.edges))
         end
+        # Change the length unit for both the points and the wave.
+        # Millimetres can still look binary on a much finer grid.
+        for (points,factor) in ((X,1000.),(Y,.001),(Y,1/.0254))
+            scaled=MeshAnalysis(factor.*points,F)
+            for λ in (.06,2.2)
+                s,t=decide(a,λ),decide(scaled,factor*λ)
+                @test s.edges==t.edges
+                @test s.ray==t.ray
+                @test s.decision==t.decision
+                @test s.reason==t.reason
+                inside=findall(!=(:boundary),t.kind)
+                @test Set(minmax(t.edges[i]...) for i in inside if t.ray[i])==expected
+            end
+        end
     end
 end
 
@@ -618,6 +632,28 @@ end
             end
             X[4]+=step*Point(.03,-.04,.05)
             @test isnothing(MC.rotated_storage(m,1.e-6,noise))
+            # Scale by a nonbinary factor, including conversions
+            # made after rotation around a remote survey origin.
+            unit=(1000.,.001,1/.0254,sqrt(3.),1.e-7,1.e9)[mod1(k,6)]
+            H=unit*h
+            origin=ldexp(H,(16,24,30,32,33,36)[mod1(k,6)])
+            Y=[Point(Q*(H*v)).+origin for v in W]
+            X,q=MC.local_frame(Y)
+            step=ldexp(H,q)
+            noise=max(ldexp(eps(maximum(p->maximum(abs,p),Y)),q),eps(2.))
+            index=reshape(1:143,13,11)
+            m=(;points=X,edges=E)
+            g=MC.scaled_storage(m,index,1.e-6,noise)
+            @test !isnothing(g)
+            isnothing(g) && continue
+            @test abs(g.step-step)<=4noise
+            @test all(E) do (i,j)
+                u=g.records[i]-g.records[j]
+                v=W[i]-W[j]
+                dot(u,u)==dot(v,v)
+            end
+            X[4]+=step*Point(.03,-.04,.05)
+            @test isnothing(MC.scaled_storage(m,index,1.e-6,noise))
         end
     end
     # A pair may match even though no trial frame fits all the
@@ -626,4 +662,82 @@ end
     @test isnothing(MC.oblique_axes(pair,R->nothing))
     @test isnothing(MC.oblique_axes([pair[1],2pair[1]],identity))
     @test isnothing(MC.oblique_axes([pair[1],Point(1,2.0^25,1)],identity))
+end
+
+@testset "Scaled storage after a change of survey origin" begin
+    # d^3 times the Gram determinant must be a square. The
+    # smallest multiplier d must also fit above the noise floor.
+    for (n,d) in ((1,1),(4,1),(63,7),(225,1),(150,6),(588,3),(659*11^2,659))
+        @test MC.volume_factor(Int128(n),d)==d
+        d==1 || @test MC.volume_factor(Int128(n),d-1)==0
+    end
+    @test MC.volume_factor(Int128(0),10)==0
+    @test MC.volume_factor(Int128(-1),10)==0
+    E=[(k-r,k) for k=1:121 for r in (1,11,12)
+        if (r==11 || mod1(k,11)>1) && (r==1 || k>11)]
+    index=reshape(1:121,11,11)
+    h=1.25
+    P=[h*Point(270i,i+242j,3(max(i,0)+max(j,0))).+2.0^29
+       for j=-5:5 for i=-5:5]
+    X,k=MC.local_frame(P)
+    noise=ldexp(eps(2.0^29),k)
+    rng=Xoshiro(129631)
+    for order=1:6
+        if order<3
+            sort!(E;by=e->last(e)-first(e),rev=order==1)
+        else
+            shuffle!(rng,E)
+        end
+        g=MC.scaled_storage((;points=X,edges=E),index,1e-6,noise)
+        @test !isnothing(g)
+        isnothing(g) && continue
+        @test g.step≈ldexp(h,k)
+        @test all(E) do (i,j)
+            norm(X[i]-X[j])≈g.step*norm(g.records[i]-g.records[j])
+        end
+    end
+    @test isnothing(MC.scaled_storage((;points=X,edges=E),index,1e-6,ldexp(h,k)))
+    line=[Point(i+2j,0,0) for j=-5:5 for i=-5:5]
+    flat=[Point(i,j,0) for j=-5:5 for i=-5:5]
+    for points in (line,flat)
+        @test isnothing(MC.scaled_storage((;points,edges=E),index,1e-6,eps()))
+    end
+end
+
+@testset "The same sample intervals need not follow a rotation" begin
+    # K=round(i^3/9) differs by ±1/9 at the eight nonmultiples of
+    # three. On a fixed row the cubic error in 5K alternates in
+    # sign seven times and exceeds half a step. Rotating gives
+    # errors 3/9 and 4/9, both inside the rounding box.
+    F=NTuple{3,Int}[]
+    for j=1:10,i=2:11
+        n=i+11j
+        append!(F,((n-12,n-11,n),(n-12,n,n-1)))
+    end
+    _,_,B=MC.surface_family(11,11,3)
+    Q=(@SMatrix [3. 0. -4.; 0. 5. 0.; 4. 0. 3.])/5
+    rng=Xoshiro(23871)
+    for p in (0,1,2),s in (1,0,3)
+        X=[Point(5*(round(i^3/9)+p*j^2+s*i*j),31j,25i) for j=-5:5 for i=-5:5]
+        Y=[round.(Q*x) for x in X]
+        R=Matrix(qr(randn(rng,3,3)).Q)
+        Z=[Point(R*x).+2. for x in X]
+        @test all(eachindex(Y)) do i
+            5Y[i]==round.(5Q)*X[i]
+        end
+        @test MC.box_status(B,[x[k] for x in X,k=1:3])===:outside
+        @test MC.box_status(B,[x[k] for x in Y,k=1:3])===:inside
+        a=MeshAnalysis(X,F)
+        for (points,factor) in ((Y,1.),(Z,1.),(X,1.001),(Y,1.001))
+            b=MeshAnalysis(factor.*points,F)
+            for λ in (16.,512.)
+                u,v=decide(a,λ),decide(b,factor*λ)
+                @test u.edges==v.edges
+                @test u.ray==v.ray
+                @test u.decision==v.decision
+                @test u.reason==v.reason
+                @test all(i->v.kind[i]==:boundary || !v.ray[i],eachindex(v.edges))
+            end
+        end
+    end
 end

@@ -788,6 +788,132 @@ function fit_storage(m,axes,step,noise)
     return (;step,records)
 end
 
+# If a trial squared spacing is an integer multiple d of the true
+# one, the Gram determinant in trial units times d^3 is a square:
+# it is the squared volume of an integer parallelepiped. Therefore
+# the squarefree part of the determinant divides d.
+function volume_factor(D,limit)
+    D>0 || return 0
+    factor=1
+    p=2
+    while true
+        isqrt(D)^2==D && return factor
+        while !iszero(rem(D,p)) && D>=Int128(p)^3
+            p<=limit/factor || return 0
+            p+=p==2 ? 1 : 2
+        end
+        # With all smaller primes removed, a nonsquare below p^3
+        # is either prime or the product of two distinct primes.
+        if D<Int128(p)^3
+            D<=limit/factor || return 0
+            return factor*Int(D)
+        end
+        p<=limit/factor || return 0
+        odd=false
+        while iszero(rem(D,p))
+            D÷=p
+            odd=!odd
+        end
+        odd && (factor*=p)
+        p+=p==2 ? 1 : 2
+    end
+end
+
+# A uniform change of units preserves ratios of scalar products.
+# An edge and any difference of two edges still have integer
+# coordinates in grid units. Use short nonzero differences so that
+# the reference squared length contains few grid cells.
+function scaled_storage(m,index,lower,noise)
+    X=m.points[index]
+    A=diff(X;dims=1)
+    B=diff(X;dims=2)
+    V=[m.points[j]-m.points[i] for (i,j) in m.edges]
+    for changes in (diff(A;dims=1),diff(B;dims=2),diff(A;dims=2)), v in changes
+        norm(v)>16noise && push!(V,v)
+    end
+    sort!(V;by=v->(dot(v,v),Tuple(v)))
+    a=first(V)
+    r=norm(a)
+    r>lower && noise<=r/1024 || return nothing
+    b=argmax(x->norm(cross(a,x)),V)
+    n=cross(a,b)
+    c=argmax(x->abs(dot(n,x)),V)
+    abs(dot(n,c))>16noise*norm(n) || return nothing
+    # If ||a||^2 = d h^2, each scalar product divided by ||a||^2
+    # has a reduced denominator dividing d. An edge difference
+    # uses at most four vertices. Allow 8 units of roundoff for
+    # its length, including the three coordinate errors.
+    base=dot(a,a)
+    L=norm(last(V))
+    # Retain fractional bits in products of two denominators.
+    # A distinguishable metric also requires a squared step
+    # above the product uncertainty on the longest vector.
+    limit=min(2.0^23,base/max(lower,1024noise)^2,base/(16noise*L))
+    d=1
+    constraints=Tuple{Float64,Float64}[]
+    for v in V, u in (v,a,b,c)
+        y=abs(dot(v,u)/base)
+        x=abs(y-round(y))
+        tol=8noise*(norm(v)+norm(u)+2y*r)/base
+        x>tol || continue
+        k=denominator(rationalize(Int,x;tol))
+        d=max(d,k)
+        d<=limit || return nothing
+        push!(constraints,(x,tol))
+    end
+    sort!(constraints)
+    # At d, every fractional part must have an integer in
+    # d * [x-tol,x+tol]. If the first integer above the lower
+    # endpoint is too large, it bounds the next possible d.
+    while true
+        accepted=true
+        for (x,tol) in constraints
+            nearest=ceil(d*(x-tol))
+            nearest<=d*(x+tol) && continue
+            d=max(d+1,ceil(Int,nearest/(x+tol)))
+            d<=limit || return nothing
+            accepted=false
+            break
+        end
+        accepted && break
+    end
+    # Refine with progressively longer vectors, then recheck every
+    # scalar product against the same proposed spacing.
+    q=base/d
+    for v in V
+        t=dot(v,v)
+        tol=8noise*(norm(v)+t/r)/q
+        tol<.5 && abs(t/q-round(t/q))<.125 || continue
+        q=t/round(t/q)
+        r=sqrt(t)
+    end
+    for v in V, u in (v,a,b,c)
+        x=dot(v,u)/q
+        tol=8noise*(norm(v)+norm(u)+2abs(x)*q/r)/q
+        abs(x-round(x))<=min(tol,.125) || return nothing
+    end
+    # Six triple products of 40-bit entries fit in signed Int128.
+    frame=hcat(a,b,c)
+    G=round.(frame'*frame/q)
+    maximum(abs,G)<=2.0^40 || return nothing
+    u,v,w=eachcol(Int128.(G))
+    D=dot(u,cross(v,w))
+    factor=volume_factor(D,q/max(lower,1024noise)^2)
+    factor>0 || return nothing
+    q/=factor
+    # Refine the length from a long vector. The full vertex fit
+    # still has to confirm this single spacing and orientation.
+    s=maximum(v->dot(v,v),V)
+    step=sqrt(s/round(s/q))
+    step>lower && noise<=step/1024 || return nothing
+    for v in V
+        d=dot(v,v)
+        abs(d-step^2*round(d/step^2))<=32noise*sqrt(d) || return nothing
+    end
+    edges=[(m.points[i]-m.points[j])/step for (i,j) in m.edges]
+    return cubic_axes(edges,R->fit_storage(m,R,step,noise))
+end
+
 # The displacement of each edge vector between two rounded
 # endpoints is at most sqrt(3)*step. Expand the cross product of
 # the perturbed vectors and bound its two linear terms and the
@@ -799,9 +925,8 @@ function resolved_corner(a,b,n,step)
     return dot(cross(a,b),n)>norm(n)*(r*(p+q+r)+TIE*p*q)
 end
 
-function stored_sheet(E,step,coarse,records=nothing)
+function stored_sheet(E,step,coarse,records=nothing,index=warped_grid(E.mesh))
     m=E.mesh
-    index=warped_grid(m)
     isnothing(index) && return nothing
     p,q=size(index)
     # Use the same cell centers and units for the projection
@@ -890,6 +1015,57 @@ function stored_sheet(E,step,coarse,records=nothing)
         box_status(D,Y)==:outside || return nothing
     end
     return (;ids,axis,rows)
+end
+
+# A different integer frame can have the same distances but
+# different rounding intervals. Three independent displacements
+# determine a frame. Group signed permutations of its axes.
+function frame_key(M)
+    cols=[Tuple(M[:,i]) for i in 1:3]
+    return Tuple(sort!([min(v,map(-,v)) for v in cols]))
+end
+
+function grid_sheet(E,step,coarse,records,index)
+    best=stored_sheet(E,step,coarse,records,index)
+    (!coarse || isnothing(index) || (!isnothing(best) && best.axis==0)) && return best
+    m=E.mesh
+    X=isnothing(records) ? [x/step for x in m.points] : records
+    X=X .- Ref(first(X))
+    # Keep the scalar products of integer triples exact in Float64.
+    all(x->norm(x)<2.0^24 && all(isinteger,x),X) || return best
+    a=argmax(norm,X)
+    b=argmax(x->norm(cross(a,x)),X)
+    n=cross(a,b)
+    c=argmax(x->abs(dot(n,x)),X)
+    origin=hcat(a,b,c)'
+    dot(Int128.(n),Int128.(c))!=0 || return best
+    key=frame_key(origin)
+    seen=Set([key])
+    conflict=false
+    function consider(R)
+        axes=round.(origin*R)
+        maximum(abs,axes)<2.0^24 || return nothing
+        k=frame_key(axes)
+        k in seen && return nothing
+        Y=[round.(R'*x) for x in X]
+        for i in eachindex(X)
+            norm(Y[i])<2.0^24 && origin*X[i]==axes*Y[i] || return nothing
+        end
+        push!(seen,k)
+        model=stored_sheet(E,step,true,Y,index)
+        isnothing(model) && return nothing
+        # A smooth fit already leaves every physical mark open.
+        model.axis==0 && return model
+        if isnothing(best)
+            best=model
+        elseif model.axis!=best.axis || model.rows!=best.rows
+            conflict=true
+        end
+        return nothing
+    end
+    smooth=cubic_axes([X[i]-X[j] for (i,j) in m.edges],consider)
+    isnothing(smooth) || return smooth
+    return conflict ? nothing : best
 end
 
 function stored_votes!(exterior,model,E,coarse)

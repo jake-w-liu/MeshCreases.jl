@@ -167,7 +167,16 @@ function coarse_borders!(unresolved,E,planes,exterior,sections,joint,unit)
     if !any(joint) && all(isnan,sections) &&
        all(e->!is_inner(m,e) || abs(m.turns[e])<E.settings.steepest_turn,eachindex(m.edges))
         model = try
-            stored_sheet(E,interval,coarse,records)
+            index = warped_grid(m)
+            noise = max(unit,eps(E.size))
+            grid = isnothing(index) ? nothing : scaled_storage(m,index,interval,noise)
+            if !isnothing(grid) && grid.step>interval+32noise
+                coarse = true
+                radius = (sqrt(3)/2)*grid.step
+                interval = grid.step
+                records = grid.records
+            end
+            grid_sheet(E,interval,coarse,records,index)
         catch err
             err isa LinearAlgebra.LAPACKException || rethrow()
             nothing

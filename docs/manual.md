@@ -279,14 +279,38 @@ junctions and a common projection with convex cells. Other inputs
 retain the local and profile checks. A crease running through the
 interiors of triangles cannot be recovered as a row of mesh sides.
 
-If the coordinates share a coarse binary spacing, the fit treats each
-stored coordinate as the center of an interval one step wide. That
+If the coordinates share a coarse grid spacing, the fit treats each
+stored coordinate as the center of an interval one step wide. This
 spacing is a hypothesis about the export. Preserve the source file.
-A rotation can hide the spacing on each coordinate axis. A side of a
-rotated cubic grid still has squared length equal to an integer times
-the square of the step. The analysis uses these lengths to propose a
-power of two as the step. Lengths alone can mislead. A regular tetrahedron
-of side one passes that test for a unit grid, yet two integer unit vectors
+A rotation can hide the spacing along each coordinate axis. A side of
+a rotated cubic grid still has squared length equal to an integer times
+the square of the step. The first search looks for a power of two
+consistent with all the side lengths.
+
+Converting metres to millimetres can make this search return a step
+125 times too small. The factor 1,000 contains only three factors of
+two. On a rectangular sheet the analysis also looks for a coarser
+spacing in the current unit. It uses the edge vectors and the changes
+of those vectors between adjacent cells. Let $a$ be the shortest
+resolved vector and $h$ the grid step. For any two such vectors $u,v$,
+
+$$
+d = \lVert a\rVert^2/h^2 \in \mathbb{Z},\qquad
+d\, (u\cdot v)/\lVert a\rVert^2 \in \mathbb{Z}.
+$$
+
+The ratio stays the same after rotation and a uniform change of units.
+The search checks squared lengths and dot products with three
+independent directions. It tests denominators through $2^{23}$ where
+the coordinate precision permits. Longer vectors refine the estimate
+of $h$. All products are checked again against this spacing.
+
+Three integer vectors span a parallelepiped of integer volume. Its
+squared volume is the determinant of their matrix of dot products.
+If this determinant has a prime factor to an odd power, the proposed
+squared step needs a divisor containing that factor. Even a length
+match on every edge can mislead. A regular tetrahedron of side one
+passes the length test for a unit grid, yet two integer unit vectors
 cannot enclose a 60 degree angle.
 
 To recover the axes, the method uses a property of three integer
@@ -311,14 +335,23 @@ roundoff can obscure integer differences.
 
 Every proposed frame must fit **all** the vertices. The fit uses
 the centroid so that errors near a corner of a long patch do not
-set the translation. If a proposal fails, the search can try the next
-pair of triples. The intervals follow the axes of the fitted frame. The original
-triangle test still uses the stored coordinates and can detect tiny
-departures from coplanarity introduced by rotation.
+set the translation. The intervals follow the fitted axes.
+A second frame can have the same integer distances but different
+rounding boxes. For a sheet spanning three dimensions, the method
+checks other frames against three independent displacements. Equality
+of the three dot products at each vertex verifies all positions.
+Changing the signs or order of the axes preserves each box.
 
-Sparse samples, a change of units or further rounding can prevent this
-reconstruction. Even an exact fit cannot establish which coordinate
-grid the author used.
+If a smooth fit is available, the sheet fit proposes no interior
+rays. If two different fold patterns survive, the sheet fit makes
+no choice between them. The local checks remain available. The
+original triangle test still detects departures from coplanarity
+introduced by rotation.
+
+Sparse samples, a large offset from the origin or further rounding can
+prevent reconstruction. Even an exact fit cannot establish which
+coordinate grid the author used. Two grids giving identical distances
+can give different coordinate intervals for a smooth surface.
 
 Before fitting a surface, the method checks that rounding preserves
 the orientation of each cell in a common projection. Let $h$ be the
