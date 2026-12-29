@@ -73,6 +73,7 @@ labels(result) = Dict(minmax(e...) => (l, p) for (e, l, p) in zip(result.edges, 
     include("bounded_edges.jl")
     include("bounded_profile.jl")
     include("swept_folds.jl")
+    include("quadric_pairs.jl")
     include("design_bounds.jl")
     include("normal_groups.jl")
     include("issues.jl")

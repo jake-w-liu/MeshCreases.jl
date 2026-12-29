@@ -2626,6 +2626,104 @@ a one-to-one mesh can still support a length-weighted vote on each
 ring. These choices can miss a real narrow feature. Inspect undecided
 sides or use a drawing when that ambiguity matters.
 
+## Two known quadratic surfaces
+
+A cylinder can meet a sphere at a shallow angle. With coarse triangles,
+turns inside either wall can exceed the turn at the join. A design that
+limits the wall to two quadratic surfaces supplies different information.
+The vertices away from the join constrain which surface equations can
+pass through the sampled positions.
+
+Use `quadric_edges` under these conditions.
+
+* Each triangle samples one of at most two regular implicit surfaces of
+  degree at most two. Its three true corners belong to that surface.
+  A change of surface across a side is exactly a physical crease. This
+  excludes a tangent join and a hidden fold inside a triangle.
+* The mesh gives the physical incidence. Identical positions of used
+  vertices refer to a common true position. A free side is a genuine
+  boundary. A split side, overlapping triangles or disconnected fans at a
+  vertex require repair. A gap caused by rounding can look like two
+  legitimate free sides, so check the incidence against the design.
+* `position_error` bounds the distance from each stored Float64 point
+  to its true position. Include the uncertainty in the measurement,
+  conversion and rounding. Supply a finite, nonnegative value exactly
+  representable in Float64. Round an uncertain bound upward.
+
+```julia
+s = quadric_edges(points, triangles; position_error=1e-7)
+open_sides = s.edges[s.decision .== :undecided]
+if isempty(open_sides)
+    design = Dict(s.edges .=> s.decision)
+    mask = confirmed_mask(MeshAnalysis(points, triangles), design)
+end
+```
+
+The error is in the same length unit as the coordinates. Replace the
+example bound with one you can justify. Set `planar_patches=1` if at
+most one surface can be curved. Use `planar_patches=2` only if both
+must be planes. With two planes and exact positions, each triangle
+determines a plane. The test compares these planes in integer arithmetic
+and rejects a third distinct plane.
+
+The fields `edges`, `sides`, `turn`, `kind` and `vertex` describe the
+triangles as in `facet_edges`. The physical labels in `decision` are
+conditional on the supplied assumptions. A true entry of `exclusive`
+rules out that vertex being on both surfaces. A false entry leaves the
+question open. An edge joining two common points can still be a seam.
+For example, a triangle with all three vertices on a curved junction can
+have the same corner positions under either surface assignment.
+
+**How a label is established.** The product of the two surface equations
+vanishes at every true vertex. Its gradient vanishes wherever both
+equations are zero, by the product rule. The maximum product degree is
+four, three or two for the three choices of `planar_patches`. There are
+35, 20 or 10 monomials respectively, including the constant.
+
+For a basis of size `n`, the test chooses `n-1` vertices. Write `H` for
+the matrix of their monomials at their unknown true positions. Pick a
+coefficient as pivot. Construct a vector `q` whose pivot is one and a
+matrix `V` with a zero pivot row and `n-1` columns. If the maximum
+absolute row sum of `I - H*V` is bounded by `ρ < 1`, then `H*V` is
+invertible. The columns of `V` span the zero-pivot subspace, so a
+nonzero solution of `H*c = 0` must have a nonzero pivot. Scale the pivot
+to one. Every such solution then satisfies
+
+```text
+c = q + V*u
+‖u‖∞ ≤ ‖H*q‖∞ / (1 - ρ).
+```
+
+For a derivative row `D` at a vertex, a lower bound on `abs(D*q)`
+greater than the upper bound on `‖D*V‖₁ ‖u‖∞` rules out a zero
+derivative. That vertex is exclusive. The same test with a value row
+can expose an inconsistent position bound or model.
+
+The search uses floating point to propose rows, a pivot and approximate
+inverses. Integer inequalities check the proposals. Translation and
+uniform scaling give bounded coordinates. Each coordinate interval
+includes the stated position error and rounding in this change of
+coordinates. The linear part of a coordinate change acts on all
+monomials together. The test sums those signed contributions before
+taking absolute values and bounds higher powers by the binomial
+expansion. A poor proposal can leave a side undecided.
+
+All faces sharing an exclusive vertex must be on the same surface.
+Merge them and collect their corners. If the union of two neighboring
+groups has ten independent quadratic rows, the groups cannot share
+one surface. For two planes, four independent linear rows suffice.
+A bound below one on the maximum absolute row sum of `I - B*A` proves
+independence for the chosen square sample matrix `A` and a proposed
+inverse `B`. Along a chain of proven differences the surface alternates.
+An odd number of differences implies a crease and an even number
+implies a seam. Groups with no proven relation stay undecided.
+
+A contradiction can raise `ArgumentError`. A successful call cannot
+validate the model. On one smooth quadric, its squared equation vanishes
+with zero gradient at every point. Even many precise samples can then
+leave every interior side undecided. Never infer the number of surfaces
+or a smaller error bound from the number of labels returned.
+
 ## Four possible sections of a swept sheet
 
 Suppose the wall bends between two sampled rows. One section can

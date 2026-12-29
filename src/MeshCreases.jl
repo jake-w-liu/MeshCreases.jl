@@ -21,7 +21,7 @@ export select_edges, Evidence, decide, decisions, CreaseSelection, Settings
 export ConvexChords, convex_chords, chord_questions, confirmed_mask, confirmed_segments, confirmed_intervals
 export analyze_edges, MeshAnalysis, EdgeAnalysis, ray_segments
 export facet_edges, FacetEdges, facet_segments, mesh_issues, bounded_edges
-export bounded_profile, swept_fold_examples
+export bounded_profile, swept_fold_examples, quadric_edges
 export ray_variation
 export profile_edges, ProfileEvidence, ProfileSelection
 
@@ -73,5 +73,6 @@ include("bounded_profile.jl")
 include("convex_hull.jl")
 include("convex_chords.jl")
 include("swept_folds.jl")
+include("quadric_pairs.jl")
 
 end

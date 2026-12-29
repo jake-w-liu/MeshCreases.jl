@@ -100,6 +100,11 @@ even an apparently flat strip can hide a second fold. Use the original
 coordinates and preserve any crease information from the design.
 For a swept sheet, [four compatible sections](docs/manual.md#four-possible-sections-of-a-swept-sheet)
 can show which sampled rows might carry the fold.
+When the design limits a wall to [two quadratic surfaces](docs/manual.md#two-known-quadratic-surfaces),
+use `quadric_edges(points, triangles; position_error)` with a known
+bound on the position error. It can distinguish a shallow join from
+larger turns within a wall. Its physical labels depend on that model.
+It leaves unresolved sides undecided.
 Since version 0.4.7 a measurable panel turn can prevent a seam mark even
 when the estimated wall is smooth. For an explicit set of physical labels
 see [Requiring confirmed labels](#requiring-confirmed-labels).

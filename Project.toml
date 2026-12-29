@@ -1,6 +1,6 @@
 name = "MeshCreases"
 uuid = "add014d5-0420-4e3a-aea7-f5baef11a509"
-version = "0.4.19"
+version = "0.4.20"
 
 [deps]
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
