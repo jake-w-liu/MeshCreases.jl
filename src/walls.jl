@@ -129,6 +129,148 @@ function sampled_plates(E, pl)
     return sampled
 end
 
+# The common offset of an export may have used up most of the
+# significand. The original spacing can survive subtraction as a
+# shared power of two in every difference, even after the coordinates
+# are read as doubles. A grid is an alternative explanation for a
+# small turn. Keep the original incidence and vertex joining.
+function coarse_borders!(unresolved,E,planes,exterior,sections,joint,unit)
+    m = E.mesh
+    step = Inf
+    for x in m.points, v in x
+        iszero(v) && continue
+        bits = min(52,trailing_zeros(reinterpret(UInt64,v)))
+        step = min(step,ldexp(eps(v),bits))
+        step > E.resolution || break
+    end
+    radius = (sqrt(3)/2)*step
+    coarse = radius > E.resolution
+    interval = max(step,unit,2E.resolution/sqrt(3))
+    # A short exact integer description alone gives no evidence of
+    # rounding. The two endpoints must be well separated even under
+    # the proposed rounding radius.
+    affected = falses(length(planes.vertices))
+    model = nothing
+    if !any(joint) && all(isnan,sections) &&
+       all(e->!is_inner(m,e) || abs(m.turns[e])<E.settings.steepest_turn,eachindex(m.edges))
+        model = try
+            stored_sheet(E,interval,coarse)
+        catch err
+            err isa LinearAlgebra.LAPACKException || rethrow()
+            nothing
+        end
+        if !isnothing(model)
+            stored_votes!(exterior,model,E,coarse)
+            if coarse
+                # Even a unique single fold can coexist with a
+                # second small jump inside the same rounding boxes.
+                # The fitted trace may guide rays only.
+                for e in eachindex(m.edges)
+                    is_inner(m,e) && (unresolved[e]=true)
+                end
+                return
+            end
+        end
+    end
+    coarse || return
+    for (e,(f,g)) in enumerate(m.neighbors)
+        g > 0 && !E.flat[e] || continue
+        a,b = m.edges[e]
+        norm(m.points[a]-m.points[b]) > 8radius || continue
+        angle = abs(m.turns[e])
+        angle < E.settings.steepest_turn || continue
+        angle <= E.settings.certain*radius*sensitivity(m,e) || continue
+        unresolved[e] = true
+        affected[planes.byface[f]] = affected[planes.byface[g]] = true
+    end
+    for (e,(f,g)) in enumerate(m.neighbors)
+        g>0 && E.flat[e] && affected[planes.byface[f]] || continue
+        unresolved[e] = true
+    end
+end
+
+# A nonzero slope change can cancel the bend across the first
+# samples. Both rows must bend in the same sense and the separate
+# fit of the slope change must account for their sum. A row that
+# uses the same point on the proposed hinge gives no such check.
+function cancelled_bends!(unresolved,exterior,E,sections,planes,sampled)
+    m = E.mesh
+    for (e,(a,b)) in enumerate(m.edges)
+        E.flat[e] && isnan(sections[e]) || continue
+        f,g = m.neighbors[e]
+        g>0 && sampled[planes.byface[f]] || continue
+        l,r = E.rows[e]
+        l.main>0 && r.main>0 && l.main!=r.main || continue
+        isfinite(l.mean) && isfinite(r.mean) && signbit(l.mean)==signbit(r.mean) || continue
+        min(abs(l.mean),abs(r.mean)) > E.settings.certain*max(E.errors[e],E.roundoff[e]) || continue
+        jump = E.excess[e]
+        t = abs(jump)
+        abs(jump+l.mean+r.mean) <= E.settings.straight*t || continue
+        abs(E.hidden[e]-t) <= E.settings.straight*t || continue
+        all((l.main,r.main)) do k
+            i,j = m.edges[k]
+            i!=a && i!=b && j!=a && j!=b && abs(m.turns[k]) < E.settings.steepest_turn
+        end || continue
+        unresolved[e] = true
+        iszero(exterior[e]) && (exterior[e] = 3)
+    end
+end
+
+# Rounding can flatten several adjacent triangles of a curved wall.
+# Two independently subdivided borders support a strip even when
+# there is no sample between them. Count only straight continuations
+# between the same two plates. Subdividing one border more finely
+# cannot supply the second one.
+function flat_islands!(unresolved,E,planes,sampled)
+    m = E.mesh
+    plate = planes.byface
+    # Pairs of triangles are checked separately by isolated_diagonal.
+    eligible = BitVector(!sampled[i] && length(v)>=5 for (i,v) in enumerate(planes.vertices))
+    any(eligible) || return
+    for (e,(f,g)) in enumerate(m.neighbors)
+        if g <= 0 || !(abs(m.turns[e]) < E.settings.steepest_turn)
+            eligible[plate[f]] = false
+            g > 0 && (eligible[plate[g]] = false)
+        end
+    end
+    any(eligible) || return
+    first_border = zeros(Int,length(eligible))
+    ends = Dict{NTuple{3,Int},Tuple{Int,Int}}()
+    tol = max(128eps(E.size),8planes.rounding)
+    X = m.points
+    for (e,(f,g)) in enumerate(m.neighbors)
+        g > 0 && !E.flat[e] || continue
+        i,j = minmax(plate[f],plate[g])
+        i != j && (eligible[i] || eligible[j]) || continue
+        a,b = m.edges[e]
+        for (v,u) in ((a,b),(b,a))
+            key = (i,j,v)
+            w,z = get(ends,key,(0,0))
+            # Three arms at one vertex give no unique continuation.
+            ends[key] = w==0 ? (u,0) : z==0 ? (w,u) : (w,-1)
+        end
+    end
+    for ((i,j,v),(a,b)) in ends
+        b > 0 || continue
+        x,y,z = X[a],X[v],X[b]
+        # The middle sample must lie between two resolved endpoints
+        # and within the positional uncertainty of their chord.
+        dot(x-y,z-y) < 0 || continue
+        min(norm(x-y),norm(z-y)) > 4tol || continue
+        norm(cross(x-y,z-y)) <= tol*norm(z-x) || continue
+        for (p,q) in ((i,j),(j,i))
+            if iszero(first_border[p])
+                first_border[p] = q
+            elseif first_border[p] != q
+                eligible[p] = false
+            end
+        end
+    end
+    for (e,(f,g)) in enumerate(m.neighbors)
+        g > 0 && E.flat[e] && eligible[plate[f]] && (unresolved[e] = true)
+    end
+end
+
 # A steep turn beside a plate may come from an unsampled crease
 # *inside* a single strip. The other wall must extend transversely
 # beyond that strip before a turn on its boundary can be marked.
@@ -349,6 +491,9 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source,pan
        !any(corners) && !any(generators) && !any(varying)
         plate_ridges!(exterior,unsupported,E,planes,fit,alternative,unresolved)
     end
+    flat_islands!(unresolved,E,planes,sampled)
+    cancelled_bends!(unresolved,exterior,E,sections,planes,sampled)
+    coarse_borders!(unresolved,E,planes,exterior,sections,joint,unit)
     bore_radius = drilled_walls!(varying,E,planes,joint)
     nonorientable_turns!(fit,angle,E)
     reaches = gap_reaches(E,sections,unit,mapping,source)

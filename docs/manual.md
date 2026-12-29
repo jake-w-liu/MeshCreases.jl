@@ -227,6 +227,96 @@ A rotation or unit change can erase evidence of decimal rounding. Marks can
 therefore change even when the ray choice stays the same. Preserve the
 original mesh when comparing results.
 
+### Folds hidden by rounding
+
+Moving a part far from the origin before saving it in single precision
+can put neighboring triangles on one plane. Even without rounding,
+the cross section `z = a(x^2 - h*abs(x))` has equal heights at `-h`,
+`0` and `h`, although its slopes at the center differ by `2a*h`.
+`MeshAnalysis` checks the bends on both sides of such a strip. It
+also withholds seam decisions on small flat patches surrounded by
+gentle turns when neither an interior sample nor two independently
+subdivided straight borders support the plane.
+
+For a connected rectangular grid, the analysis can compare whole
+surfaces. It counts mesh steps from opposite sides to find each grid
+position and verifies the two triangles in every cell. This check
+requires 10 to 32 cells along each axis, one boundary loop, no
+junctions and a common projection with convex cells. Other inputs
+retain the local and profile checks. A crease running through the
+interiors of triangles cannot be recovered as a row of mesh sides.
+
+If the coordinates share a coarse binary spacing, the fit treats each
+stored coordinate as the center of an interval one step wide. That
+spacing is a hypothesis about the export. Preserve the source file.
+An arbitrary rotation after export can obscure the spacing.
+
+The fit compares a smooth cubic background with surfaces that change
+slope along a row, column or complete diagonal. It also checks for
+two parallel folds along rows or columns. A jump in the sampling speed
+can look like a fold. The analysis compares tangents and checks
+whether one smooth surface can account for the samples. It verifies
+that a proposed fit stays inside the coordinate intervals. A failed
+numerical search can leave a case unresolved.
+
+For example, samples on one side of a row can be farther apart than
+those on the other side. They may also shift along the row. A step
+across the row then points in a different direction on each side.
+The tangent plane may still be the same. The analysis fits changes
+of spacing and shifts along a quadratic row. It checks both the
+coordinates and the directions in which the two sides advance.
+When a quadratic model fits with a constant slope jump, the analysis
+checks whether that degree also supports a change of spacing alone.
+These comparisons guide the choice of rays. They cannot rule out
+a weak fold hidden by rounding.
+
+A second weak fold can leave every stored number unchanged, even
+when a single fold explains the entire grid. The analysis leaves
+interior decisions on such coarse grids open when it uses a fitted
+surface. A forced ray choice still carries that uncertainty. Use
+`s.decision` to inspect it.
+
+Even exact vertices can hide the difference. Suppose the mesh samples
+the profile `abs(d)` at multiples of the spacing `h`. Within one step
+of the fold, replace the profile by
+
+    h * (15t^2 - 10t^4 + 3t^6) / 8,    t = d/h.
+
+The new profile has zero slope at the center. It joins the original
+profile with matching height, slope and curvature at both ends.
+All sampled heights and all triangle turns stay the same. A change
+of wavelength cannot distinguish these walls from the mesh alone.
+If the drawing specifies the edges, use
+[`confirmed_segments`](#from-design-labels-to-segments) with those
+labels. If the triangles define the manufactured part, use the
+exact panel routines below.
+
+### Bends along a curved row
+
+A fillet and a fold can run along the same row of vertices.
+For a warped grid on which the straight grid tests fail,
+`MeshAnalysis` compares three height models. A smooth surface
+may carry a fold, a rounded transition or both. Each model uses
+the same polynomial background of degree six and allows the
+amplitude to vary along the row. All heights enter the fit,
+including those on the proposed fold.
+
+The fit uses the projected coordinates and repeats the comparison
+with transverse distances measured from the curved row. The two
+comparisons must select the same row and type of transition. If
+rounding hides the improvement, or a shift on just one row can
+explain the bend as well as a narrow transition, the fit can
+leave the earlier choice in place. A resolved fit guides the
+ray estimate. If a smooth bend could hide a fold on the same row,
+the row can retain the local ray estimate while its neighbors
+use the fitted bend. The samples cannot establish whether a bend
+lies between them. Check `s.decision` separately.
+
+The grid and projection requirements above also apply here.
+This comparison needs at least four rows on either side of the
+proposed trace. Short creases, overlapping bends and features
+close to the rim may escape the comparison.
+
 ## 11. Panel geometry and physical edges on an assembly
 
 A mesh can be the final specification of a faceted part, or it can sample a
@@ -840,6 +930,15 @@ on a part whose panel turn exceeds its roundoff bound, even when a fit
 suggests omitting the ray. This reduces the number of marks on curved
 walls. Conversely, a turn small enough to be lost in roundoff does
 not establish that a hidden physical crease is absent.
+
+Rounding can make several adjacent triangles lie in one plane
+even across a crease. A flat patch surrounded by gentle bends
+can support a seam through an interior sample or through two
+independently sampled straight borders. Each such border needs
+consecutive segments shared with the same neighboring patch.
+The two neighbors must be distinct. Without that support the
+assembly method leaves the interior sides undecided. The
+estimated rays stay available.
 
 The assembly method also checks open tubes meshed in separate bands.
 At a suspected gap it looks for two simple circular rims per band,

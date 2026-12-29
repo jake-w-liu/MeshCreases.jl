@@ -95,6 +95,9 @@ input faces and sides covering it.
 To reuse the geometric analysis at several wavelengths, construct `a = MeshAnalysis(points, triangles)`
 once and call `decide(a, wavelength)` for each wavelength. A ray choice is a
 hypothesis. Check the undecided edges and contacts before using them in a field sum.
+On a [sheet with rounded coordinates](docs/manual.md#folds-hidden-by-rounding),
+even an apparently flat strip can hide a second fold. Use the original
+coordinates and preserve any crease information from the design.
 Since version 0.4.7 a measurable panel turn can prevent a seam mark even
 when the estimated wall is smooth. For an explicit set of physical labels
 see [Requiring confirmed labels](#requiring-confirmed-labels).

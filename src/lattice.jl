@@ -706,7 +706,7 @@ function lattice_turns!(votes,E,fit,sections;unit=0.)
     grid=height_lattice(E)
     graded=isnothing(grid)
     graded && (grid=height_lattice(E;graded=true))
-    isnothing(grid) && return
+    isnothing(grid) && return warped_votes!(votes,E,fit;unit)
     ids,z,x,y,slop=grid
     tol,certain=E.resolution,E.settings.certain
     a=graded ? nothing : grid_profile(z,x,y,slop,tol,certain)

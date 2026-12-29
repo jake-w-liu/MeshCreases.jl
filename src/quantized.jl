@@ -1,0 +1,694 @@
+# If a rectangular array is triangulated one diagonal per cell, an
+# edge changes a row or column number by at most one. A straight run
+# along the array attains the bound. Thus distance in edges from each
+# side recovers both indices, even when no side lies in a plane.
+function chart_steps(nbr,side)
+    queue=collect(side)
+    steps=Dict(i=>0 for i in queue)
+    for i in queue
+        for j in nbr[i]
+            haskey(steps,j) && continue
+            steps[j]=steps[i]+1
+            push!(queue,j)
+        end
+    end
+    return steps
+end
+
+function warped_grid(m)
+    200<=length(m.facets)<=2048 || return nothing
+    free=NTuple{2,Int}[]
+    for (e,(_,j)) in enumerate(m.neighbors)
+        j<0 && return nothing
+        j==0 && push!(free,m.edges[e])
+    end
+    40<=length(free)<=128 || return nothing
+    loop=SurfaceModels.simplecycle(free)
+    L=length(loop)
+    L==length(free) || return nothing
+    x(i)=m.points[loop[mod1(i,L)]]
+    cue(i)=dot(normalize(x(i)-x(i-1)),normalize(x(i+1)-x(i)))
+    turn=cue.(1:L)
+    order=sortperm(turn)
+    turn[order[5]]-turn[order[4]]>TIE || return nothing
+    a,b,c,d=sort(order[1:4])
+    p,q=b-a,c-b
+    d-c==p && L+a-d==q && 10<=min(p,q)<=max(p,q)<=32 || return nothing
+    2p*q==length(m.facets) || return nothing
+    nbr=Dict{Int,Vector{Int}}()
+    for (u,v) in m.edges
+        push!(get!(nbr,u,Int[]),v)
+        push!(get!(nbr,v,Int[]),u)
+    end
+    length(nbr)==(p+1)*(q+1) || return nothing
+    left=chart_steps(nbr,vcat(loop[d:end],loop[1:a]))
+    bottom=chart_steps(nbr,loop[a:b])
+    length(left)==length(nbr) || return nothing
+    right=chart_steps(nbr,loop[b:c])
+    top=chart_steps(nbr,loop[c:d])
+    index=zeros(Int,p+1,q+1)
+    for i in keys(nbr)
+        s,t=left[i],bottom[i]
+        s+right[i]==p && t+top[i]==q || return nothing
+        index[s+1,t+1]=i
+    end
+    all(>(0),index) || return nothing
+    # A triangle omits one corner of its unit cell. Each cell has
+    # to omit exactly two opposite corners, one on each triangle.
+    cells=zeros(Int,p,q)
+    for f in m.facets
+        s=map(i->left[i],f)
+        t=map(i->bottom[i],f)
+        i,j=minimum(s),minimum(t)
+        maximum(s)==i+1 && maximum(t)==j+1 || return nothing
+        missing=15-sum(k->1<<(2*(s[k]-i)+t[k]-j),1:3)
+        missing in (1,2,4,8) && iszero(cells[i+1,j+1]&missing) || return nothing
+        cells[i+1,j+1]|=missing
+    end
+    all(v->v in (6,9),cells) || return nothing
+    return index
+end
+
+# Is there a vector of coefficients whose errors all lie between
+# -1/2 and 1/2, in units of the stored coordinate spacing?
+# Q spans the proposed model in an orthonormal basis. A feasible
+# point and a separating vector both admit direct checks. Failure
+# to find either is inconclusive.
+function cell_fit(Q,y,witness=nothing)
+    n,k=size(Q)
+    margin=256eps()*max(1.,norm(y))*sqrt(n)
+    margin<.25 || return :unknown
+    c=Q'*y
+    r=y-Q*c
+    target=.5-2margin
+    v=similar(r)
+    function outside(w)
+        # For an exact annihilator of the columns of Q, each
+        # admissible error vector gives |w'y| <= norm(w,1)/2.
+        # Account for the residual projection of w on Q as well.
+        a=norm(Q'*w)*(norm(y)+sqrt(n)/2)
+        return abs(dot(w,y))>a+(.5+margin)*norm(w,1)
+    end
+    outside(r) && return :outside
+    for _ in 1:48
+        if maximum(abs,r)<.5-margin
+            isnothing(witness) || copyto!(witness,c)
+            return :inside
+        end
+        @. v=r-clamp(r,-target,target)
+        g=Q'*v
+        outside(v-Q*g) && return :outside
+        H=zeros(k,k)
+        for i in 1:n
+            iszero(v[i]) && continue
+            for j in 1:k, l in 1:j
+                H[l,j]+=Q[i,l]*Q[i,j]
+            end
+        end
+        for j in 1:k
+            H[j,j]+=sqrt(eps())
+        end
+        change=cholesky!(Symmetric(H))\g
+        slope=dot(change,g)
+        slope>0 || return :unknown
+        before=dot(v,v)
+        step=1.
+        improved=false
+        for _ in 1:24
+            update=c+step*change
+            next=y-Q*update
+            error=sum(x->abs2(max(0.,abs(x)-target)),next)
+            if error<before-step*slope/2
+                c,r=update,next
+                improved=true
+                break
+            end
+            step/=2
+        end
+        improved || return :unknown
+    end
+    return :unknown
+end
+
+function box_status(B,Y,witness=nothing)
+    n,k=size(B)
+    n>k || return :unknown
+    F=svd(B)
+    F.S[end]>1.e-6*F.S[1] || return :unknown
+    Q=F.U
+    # Try the most restrictive component first. One infeasible
+    # coordinate excludes the whole surface.
+    R=Y-Q*(Q'*Y)
+    loss=vec(sum(abs2,R;dims=1))
+    order=sortperm(loss,rev=true)
+    unknown=false
+    for j in order
+        coef=isnothing(witness) ? nothing : zeros(k)
+        test=cell_fit(Q,view(Y,:,j),coef)
+        if test==:inside && !isnothing(witness)
+            raw=F.V*(coef./F.S)
+            # Recheck after converting from the orthonormal basis.
+            maximum(abs,B*raw-Y[:,j])<.5 || return :unknown
+            witness[:,j]=raw
+        end
+        test==:outside && return :outside
+        unknown |= test==:unknown
+    end
+    return unknown ? :unknown : :inside
+end
+
+function surface_family(p,q,d)
+    x=repeat(collect(range(-1.,1.;length=p)),q)
+    y=repeat(collect(range(-1.,1.;length=q));inner=p)
+    B=reduce(hcat,(x.^i.*y.^j for i in 0:d for j in 0:d-i))
+    return x,y,B
+end
+
+function line_basis(x,y,u,diagonal=false)
+    d=x.-u
+    h=abs.(d)
+    A=hcat(h,h.*y,h.*y.*y)
+    # On a diagonal, amplitudes varying with either original grid
+    # coordinate mix both variables. The last three columns vanish
+    # to first order on the line and do not enter its slope jump.
+    return diagonal ? hcat(A,h.*d,h.*d.*y,h.*d.*d) : A
+end
+
+# Candidate traces are rows, columns and complete runs of aligned
+# diagonals. A slope break away from the actual sides of the mesh
+# cannot nominate a ray on those sides.
+function sheet_index((i,j),r)
+    return r==1 ? i : r==2 ? j : r==3 ? i+j : i-j
+end
+
+function sheet_lines(index,ids,m,r)
+    d=map(i->sheet_index(ids[i],r),vec(index))
+    lo,hi=extrema(d)
+    rows=collect(lo+1:hi-1)
+    if r>2
+        count=zeros(Int,hi-lo+1)
+        for i in d
+            count[i-lo+1]+=1
+        end
+        samples=copy(count)
+        for (a,b) in m.edges
+            k=sheet_index(ids[a],r)
+            k==sheet_index(ids[b],r) && (count[k-lo+1]-=1)
+        end
+        filter!(k->count[k-lo+1]==1 && samples[k-lo+1]>=4,rows)
+    end
+    t=map(i->sheet_index(ids[i],isodd(r) ? r+1 : r-1),vec(index))
+    normalize_steps(a)=(2 .* a .- (maximum(a)+minimum(a))) ./ (maximum(a)-minimum(a))
+    s,v=normalize_steps(d),normalize_steps(t)
+    knots=[(2k-lo-hi)/(hi-lo) for k in rows]
+    return (;d,s,v,rows,knots,diagonal=r>2)
+end
+
+# Test each transverse line separately. The direction of a ruling
+# can vary along a smooth wall. Centering is a contraction in the
+# Frobenius norm. The distance to rank one on a true ruling is at
+# most the original rounding budget sqrt(3n)/2.
+function straight_rulings(v,Y)
+    for t in unique(v)
+        Z=Y[v.==t,:]
+        size(Z,1)>=4 || return false
+        a=svdvals(Z .- sum(Z;dims=1)./size(Z,1))
+        hypot(a[2],a[3])<=sqrt(length(Z))/2 || return false
+    end
+    return true
+end
+
+# Speed changes enter these models as an affine change of basis.
+function speed_basis(base,terms,c)
+    B=copy(base)
+    for (i,M) in enumerate(terms)
+        B .+= c[i].*M
+    end
+    return B
+end
+
+# The least squares speed need not satisfy every rounding box.
+# Move the speed and the linear coefficients together. Only an
+# interval check on the actual nonlinear model can accept a step.
+function speed_boxes(Y,base,terms,c,advances)
+    # Leave room for roundoff when restoring the original coordinates.
+    margin=256eps()*max(1.,norm(Y))*sqrt(length(Y))
+    shrink=1-4margin
+    shrink>0 && advances(c) || return false
+    for _ in 1:6
+        B=speed_basis(base,terms,c)
+        box_status(B,Y)==:inside && return true
+        F=svd(B)
+        F.S[end]>1.e-6*F.S[1] || return false
+        C=F\Y
+        U=hcat((vec(M*C) for M in terms)...)
+        scale=maximum(abs,U)
+        scale>0 || return false
+        J=hcat(kron(Matrix{Float64}(I,3,3),B),U./scale)
+        R=reshape(Y-B*C,:,1)
+        delta=zeros(size(J,2),1)
+        box_status(J,R/shrink,delta)==:inside || return false
+        delta .*= shrink
+        c=c+delta[end-length(c)+1:end,1]/scale
+        advances(c) || return false
+        updated=C+reshape(delta[1:length(C)],size(C))
+        test=speed_basis(base,terms,c)
+        maximum(abs,test*updated-Y)<.5-margin && return true
+    end
+    return false
+end
+
+# With a constant transverse direction both speeds can be
+# quadratics. Eliminate the common background P. The coefficients
+# of the six remaining terms must have rank one. Work in an
+# orthonormal basis so that the singular values measure coordinate
+# error and do not depend on the scaling of the monomials.
+function parallel_speed(P,d,v,w,Y)
+    Q=svd(P)
+    Q.S[end]>1.e-6*Q.S[1] || return false
+    G=hcat(d,d.*v,d.*v.^2,w,w.*v,w.*v.^2)
+    F=svd(G-Q.U*(Q.U'*G))
+    F.S[end]>1.e-6*F.S[1] || return false
+    R=svd(F.U'*Y)
+    # A 6 by 3 matrix of rank one has eight free parameters
+    # instead of eighteen. Use the same rounding penalty as below.
+    12sum(abs2,R.S[2:3])<=2*10 || return false
+    R.S[1]>0 || return false
+    c=F.V*(R.U[:,1]./F.S)
+    abs(c[1])>1.e-6*norm(c) || return false
+    function advances(h)
+        for side in (-1,1)
+            a,b,q=[1.,h[1],h[2]]+side*h[3:5]
+            # Check both ends and any interior minimum of the speed.
+            a+q>abs(b) || return false
+            if q>0 && abs(b)<2q
+                4a*q>b^2 || return false
+            end
+        end
+        return true
+    end
+    terms=[hcat(zero(P),G[:,k]) for k in 2:6]
+    return speed_boxes(Y,hcat(P,d),terms,c[2:6]/c[1],advances)
+end
+
+# Eliminate the linear coefficients at every trial. The other two
+# parameters describe a change of speed or a shear along the row.
+function speed_trial(Y,full,base,terms,advances)
+    function trial(c)
+        B=speed_basis(base,terms,c)
+        F=svd(B)
+        F.S[end]>1.e-6*F.S[1] || return nothing
+        C=F\Y
+        R=Y-B*C
+        return (;C,Q=F.U,R,loss=sum(abs2,R),c)
+    end
+    best=trial(zeros(length(terms)))
+    isnothing(best) && return false
+    for _ in 1:16
+        project(W)=vec(W-best.Q*(best.Q'*W))
+        J=hcat((project(M*best.C) for M in terms)...)
+        F=svd(J)
+        # A constant tangent can make one parameter redundant at
+        # the origin. Keep the identifiable directions.
+        F.S[1]>0 || break
+        keep=findall(>(1.e-6*F.S[1]),F.S)
+        step=F.V[:,keep]*((F.U[:,keep]'*vec(best.R))./F.S[keep])
+        updated=false
+        for k in 0:12
+            c=best.c+ldexp.(step,-k)
+            advances(c) || continue
+            state=trial(c)
+            if !isnothing(state) && state.loss<best.loss
+                best=state
+                updated=true
+                break
+            end
+        end
+        updated && norm(step)>sqrt(eps()) || break
+    end
+    # Prefer the smaller model only when the reduction in squared
+    # error does not pay for the extra coefficients. Use twice the
+    # number of additional parameters in units of the variance of
+    # uniform rounding. This is a preference for the ray guess,
+    # independent of the decision to withhold a physical label.
+    extra=3*(size(full,2)-size(base,2))-length(terms)
+    gain=best.loss-sum(abs2,Y-full*(full\Y))
+    12gain<=2extra || return false
+    return speed_boxes(Y,base,terms,best.c,advances)
+end
+
+# A quadratic surface with a constant jump needs only a linear
+# transverse derivative. If this description already fits the
+# boxes, check the speed explanation at that degree too. A cubic
+# term can otherwise absorb part of a real slope change.
+function quadratic_speed(Y,d,v,w)
+    P=hcat(ones(length(d)),v,v.^2,d.^2)
+    G=hcat(d,d.*v,w)
+    box_status(hcat(P,G),Y)==:inside || return true
+    Q=svd(P).U
+    F=svd(G-Q*(Q'*G))
+    F.S[end]>1.e-6*F.S[1] || return false
+    R=svd(F.U'*Y)
+    c=F.V*(R.U[:,1]./F.S)
+    abs(c[1])>1.e-6*norm(c) || return false
+    terms=[hcat(zero(P),G[:,k]) for k in 2:3]
+    return speed_boxes(Y,hcat(P,d),terms,c[2:3]/c[1],a->sum(abs,a)<1)
+end
+
+function speed_change(L,h,Y,full)
+    L.diagonal && return false
+    v=L.v
+    d=L.s .- L.knots[h]
+    w=abs.(d)
+    P=hcat(ones(length(v)),v,v.^2,v.^3,d.^2,d.^2 .* v,d.^3)
+
+    # A tangent linear in v with scale d*(1+b*v)+a*abs(d).
+    # Both limiting speeds must be positive along the entire row.
+    base=hcat(P,d,d.*v)
+    J=hcat(zero(P),w,w.*v)
+    K=hcat(zero(P),d.*v,d.*v.^2)
+    if parallel_speed(P,d,v,w,Y) || speed_trial(Y,full,base,(J,K),c->sum(abs,c)<1)
+        quadratic_speed(Y,d,v,w) && return true
+    end
+
+    # The samples can also shift along the row. A quadratic trace
+    # R(v+b*abs(d)) and transverse term T*(d+a*abs(d)) have the
+    # same tangent plane on both sides when |a|<1. The d^2 term
+    # absorbs the quadratic correction to R. Keeping T constant
+    # distinguishes this model from a changing transverse tangent.
+    base=hcat(P[:,[1,2,3,5,6,7]],d)
+    J=zero(base)
+    J[:,end].=w
+    K=zero(base)
+    K[:,2:3].=hcat(w,2w.*v)
+    return speed_trial(Y,full,base,(J,K),c->abs(c[1])<1)
+end
+
+# Test for a single smooth quadric when the grid coordinates do
+# not give a cubic parametrization. In units of the storage step
+# write F(X) = n'X + B(X)c. Keep the coefficient along the mean
+# normal fixed to exclude a vanishing implicit polynomial. Seek
+# opposite signs at two corners of every coordinate box. Only an
+# actual sign change counts, even when the linear solver converged.
+function smooth_quadric(Y)
+    N=size(Y,1)
+    scale=norm(Y)/sqrt(N)
+    scale>0 || return false
+    X=Y/scale
+    V=svd(X).V
+    n=V[:,3]
+    function basis(Z)
+        x,y,z=eachcol(Z)
+        return hcat(ones(size(Z,1)),Z*V[:,1:2],x.*x,x.*y,x.*z,y.*y,y.*z,z.*z)
+    end
+    function hessian(c)
+        return [2c[4] c[5] c[6]
+                c[5] 2c[7] c[8]
+                c[6] c[8] 2c[9]]
+    end
+    A=basis(X)
+    F=svd(A)
+    F.S[end]>1.e-6*F.S[1] || return false
+    c=F\(-X*n)
+    gradient=X*hessian(c) .+ (n+V[:,1:2]*c[2:3])'
+    step=sign.(gradient)./(2scale)
+    W=vcat(X+step,X-step)
+    B=basis(W)
+    heights=W*n
+    side=vcat(ones(N),-ones(N))
+    # Enforce 0 < sign*scale*F < 4 at each corner, which is
+    # equivalent to a unit-width interval after division by four.
+    C=zeros(size(B,2),1)
+    target=(2side-scale*heights)/4
+    box_status(B,reshape(target,:,1),C)==:inside || return false
+    c=4 .* vec(C)./scale
+    all(side.*(heights+B*c) .> 256eps()*max(norm(c),1.)) || return false
+    # A strictly positive directional derivative throughout the
+    # convex hull of the boxes excludes local double roots. This
+    # derivative is affine, so its minimum on a box is explicit.
+    delta=hessian(c)*n
+    return minimum(X*delta)+1>norm(delta,1)/(2scale)+TIE
+end
+
+# A large change of sampling speed can make the normal component
+# look small relative to the total jump. For a single hinge, test
+# whether its signed volume stays away from zero throughout the
+# coordinate intervals at all sampled stations. H maps coefficients
+# to points in units of the rounding step. Each row w of the map
+# from samples to a derivative has uncertainty at most
+# sqrt(3)*norm(w,1)/2 in Euclidean distance.
+function persistent_jump(L,h,H,Y)
+    L.diagonal && return false
+    F=svd(H)
+    F.S[end]>1.e-6*F.S[1] || return false
+    W=F.V*Diagonal(1 ./ F.S)*F.U'
+    u=L.knots[h]
+    direction=0
+    for m in eachindex(L.v)
+        L.d[m]==L.rows[h] || continue
+        v=L.v[m]
+        D=zeros(3,13)
+        k=0
+        for i in 0:3, j in 0:3-i
+            k+=1
+            i>0 && (D[1,k]=i*u^(i-1)*v^j)
+            j>0 && (D[2,k]=j*u^i*v^(j-1))
+        end
+        D[3,11:13].=(1.,v,v^2)
+        B=D*W
+        a,b,c=eachrow(B*Y)
+        x,y,z=(norm(w,1)*sqrt(3)/2 for w in eachrow(B))
+        det=dot(cross(a,b),c)
+        bound=x*norm(cross(b,c))+y*norm(cross(c,a))+z*norm(cross(a,b))+
+              x*y*norm(c)+y*z*norm(a)+z*x*norm(b)+x*y*z
+        abs(det)>bound+TIE*norm(a)*norm(b)*norm(c) || return false
+        direction==0 || direction==sign(det) || return false
+        direction=Int(sign(det))
+    end
+    return direction!=0
+end
+
+function cusp_type(L,indices,H,C,Y,straight)
+    # Evaluate the two one-sided tangents on the trace. The other
+    # hinges contribute to the common part of the derivatives.
+    for h in indices
+        u=L.knots[h]
+        high=0.
+        direction=0
+        for m in eachindex(L.v)
+            L.d[m]==L.rows[h] || continue
+            v=L.v[m]
+            a=b=jump=Vec3(0.,0.,0.)
+            k=0
+            for i in 0:3, j in 0:3-i
+                k+=1
+                w=Vec3(C[k,:])
+                i>0 && (a+=i*u^(i-1)*v^j*w)
+                j>0 && (b+=j*u^i*v^(j-1)*w)
+            end
+            for l in indices
+                x,y,z=Vec3(C[k+1,:]),Vec3(C[k+2,:]),Vec3(C[k+3,:])
+                k+=3
+                value=x+v*y+v^2*z
+                if l==h
+                    jump=value
+                else
+                    gap=u-L.knots[l]
+                    a+=sign(gap)*value
+                    b+=abs(gap)*(y+2v*z)
+                end
+            end
+            normal=cross(a,b)
+            norm(normal)>.5norm(a)*norm(b) || return :unknown
+            # Both transverse tangents must advance across the line.
+            dot(normal,cross(a+jump,b))>0 && dot(normal,cross(a-jump,b))>0 || return :unknown
+            norm(jump)>0 || return :unknown
+            ratio=dot(normal,jump)/(norm(normal)*norm(jump))
+            high=max(high,abs(ratio))
+            if abs(ratio)*SIMILAR>1
+                direction==0 || direction==sign(ratio) || return :unknown
+                direction=Int(sign(ratio))
+            end
+        end
+        if high<=straight
+            length(indices)==1 || return :unknown
+            # A change of sampling speed alone needs no launch.
+            if high<=TIE || straight_rulings(L.v,Y) || speed_change(L,h,Y,H)
+                return :smooth
+            end
+        elseif direction==0
+            length(indices)==1 && persistent_jump(L,h,H,Y) || return :unknown
+        end
+    end
+    return :inside
+end
+
+function cusp_model(L,B,indices,Y,straight)
+    H=hcat(B,(line_basis(L.s,L.v,L.knots[h],L.diagonal) for h in indices)...)
+    C=zeros(size(H,2),size(Y,2))
+    status=box_status(H,Y,C)
+    status==:inside || return status
+    return cusp_type(L,indices,H,C,Y,straight)
+end
+
+# Last, try a smooth turn of finite width instead of a kink. At
+# each trial width project out the common cubic and solve for the
+# three components of the bend. Minimizing a least squares residual
+# only proposes a width. The original interval test must still pass
+# on every coordinate. A failed search gives no exclusion.
+function rounded_sheet(lines,B,Y)
+    Q=svd(B).U
+    residual=Y-Q*(Q'*Y)
+    for r in 1:2
+        L=lines[r]
+        step=2/(maximum(L.d)-minimum(L.d))
+        for u in L.knots
+            function curve(logwidth)
+                h=hypot.(L.s.-u,exp(logwidth))
+                return hcat(h,h.*L.v,h.*L.v.^2)
+            end
+            function loss(w)
+                H=curve(w)
+                R=H-Q*(Q'*H)
+                F=svd(R)
+                F.S[end]>1.e-6*F.S[1] || return Inf
+                return sum(abs2,residual-F.U*(F.U'*residual))
+            end
+            # At half a sample from the center, a narrower bend
+            # already has more than 1/sqrt(2) of its limiting slope.
+            # Such narrow turns cannot safely veto the local guess.
+            lo,hi=log(step/2),log(2.)
+            phi=(sqrt(5.)-1)/2
+            a,b=hi-phi*(hi-lo),lo+phi*(hi-lo)
+            fa,fb=loss(a),loss(b)
+            for _ in 1:24
+                if fa<fb
+                    hi,b,fb=b,a,fa
+                    a=hi-phi*(hi-lo)
+                    fa=loss(a)
+                else
+                    lo,a,fa=a,b,fb
+                    b=lo+phi*(hi-lo)
+                    fb=loss(b)
+                end
+            end
+            min(fa,fb)<=length(Y)/4 || continue
+            # The least squares width need not minimize the largest
+            # coordinate error. Test the surrounding octave at
+            # progressively finer spacings in log width as well.
+            center=fa<fb ? a : b
+            for level in 0:6
+                offsets=level==0 ? (0.,) : (-1.,1.)
+                for sign in offsets
+                    width=center+sign*ldexp(log(2.),1-level)
+                    log(step/2)<=width<=log(2.) || continue
+                    box_status(hcat(B,curve(width)),Y)==:inside && return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+function stored_sheet(E,step,coarse)
+    m=E.mesh
+    index=warped_grid(m)
+    isnothing(index) && return nothing
+    p,q=size(index)
+    X=m.points[index]
+    u=sum(X[end,:]-X[1,:])/q
+    v=sum(X[:,end]-X[:,1])/p
+    n=cross(u,v)
+    norm(n)>.5norm(u)*norm(v) || return nothing
+    # Every cell must project to a convex quadrilateral. Test both
+    # diagonals, including the one omitted by the triangulation.
+    for i in 1:p-1, j in 1:q-1, k in i:i+1, l in j:j+1
+        a=X[i+1,l]-X[i,l]
+        b=X[k,j+1]-X[k,j]
+        norm(cross(a,b))>4step*(norm(a)+norm(b)) || return nothing
+        dot(cross(a,b),n)>TIE*norm(n)*norm(a)*norm(b) || return nothing
+    end
+    Y=[point[k]/step for point in vec(X), k in 1:3]
+    Y .-= sum(Y;dims=1)./length(X)
+    x,y,B=surface_family(p,q,3)
+    smooth=box_status(B,Y)
+    smooth==:unknown && return nothing
+    ids=fill((0,0),length(m.points))
+    for i in 1:p,j in 1:q
+        ids[index[i,j]]=(i,j)
+    end
+    # A smooth cubic can accommodate arbitrarily small jumps too.
+    # Keep the physical interpretation open on poorly resolved faces.
+    plain=(;ids,axis=0,rows=Int[])
+    smooth==:inside && return coarse ? plain : nothing
+    lines=[sheet_lines(index,ids,m,r) for r in 1:4]
+    axis=0
+    tangent=false
+    uncertain=false
+    rows=Int[]
+    for (r,L) in enumerate(lines)
+        isempty(L.rows) && continue
+        P=reduce(hcat,(L.s.^i.*L.v.^j for i in 0:3 for j in 0:3-i))
+        for h in eachindex(L.rows)
+            status=cusp_model(L,P,(h,),Y,E.settings.straight)
+            status==:outside && continue
+            # No orientation of the lookup grid is preferred. Check
+            # every competing line before accepting a tangent fit.
+            if status==:smooth
+                tangent=true
+            elseif status==:unknown
+                uncertain=true
+            else
+                axis==0 || return nothing
+                axis=r
+                push!(rows,L.rows[h])
+            end
+        end
+    end
+    if axis==0
+        coarse || return nothing
+        # A change of speed can occur on a single smooth quadric.
+        # Test the physical coordinates before a pair of putative
+        # hinges can intercept that explanation.
+        smooth_quadric(Y) && return plain
+        uncertain && return nothing
+        tangent && return plain
+        # A sheet can have two separate parallel folds. Search on
+        # both axes. A second admissible pair leaves the choice open.
+        for r in 1:2
+            L=lines[r]
+            P=reduce(hcat,(L.s.^i.*L.v.^j for i in 0:3 for j in 0:3-i))
+            for h in eachindex(L.rows), k in 1:h-1
+                status=cusp_model(L,P,(k,h),Y,E.settings.straight)
+                status==:outside && continue
+                status==:inside && axis==0 || return nothing
+                axis=r
+                push!(rows,L.rows[k],L.rows[h])
+            end
+        end
+        if axis==0
+            return rounded_sheet(lines,B,Y) ? plain : nothing
+        end
+    elseif uncertain || tangent
+        return nothing
+    elseif coarse
+        # A smooth quartic is a competing explanation.
+        _,_,D=surface_family(p,q,4)
+        box_status(D,Y)==:outside || return nothing
+    end
+    return (;ids,axis,rows)
+end
+
+function stored_votes!(exterior,model,E,coarse)
+    for (e,(a,b)) in enumerate(E.mesh.edges)
+        is_inner(E.mesh,e) || continue
+        axis=model.axis
+        k=sheet_index(model.ids[a],axis)
+        ontrace=axis>0 && k==sheet_index(model.ids[b],axis) && k in model.rows
+        if ontrace
+            exterior[e]=3
+        elseif coarse
+            exterior[e]=-3
+        end
+    end
+end
