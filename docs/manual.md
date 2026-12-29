@@ -284,6 +284,24 @@ junctions and a common projection with convex cells. Other inputs
 retain the local and profile checks. A crease running through the
 interiors of triangles cannot be recovered as a row of mesh sides.
 
+A sheet can also have a vertex at the center of every cell, joined
+to its four corners. On a complete grid the analysis tests whether
+two quadratic arcs swept along the same straight line account for
+the vertices. It needs at least four rows on each branch. A change
+in the third differences locates the cell where the branches might
+meet. The fit must place the intersection strictly between two rows,
+away from the center sample, with a distinct tangent on each side.
+
+The center samples test the fitted arcs independently. They must
+also rule out the plane through the four corners of the crossing
+cell. When these tests succeed, both rows bordering the cell can
+show an apparent fold even if neither carries one. The analysis
+drops tentative rays on those rows only for undecided sides with
+a weak turn, a competing faceted interpretation or a hidden fold.
+A shorter straight segment ending at the center sample can still
+explain the same data and put a physical crease on a row. The
+physical labels stay unchanged.
+
 If the coordinates share a coarse grid spacing, the fit treats each
 stored coordinate as the center of an interval one step wide. This
 spacing is a hypothesis about the export. Preserve the source file.

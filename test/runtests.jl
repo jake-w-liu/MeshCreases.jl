@@ -95,6 +95,7 @@ labels(result) = Dict(minmax(e...) => (l, p) for (e, l, p) in zip(result.edges, 
     include("ring_motion.jl")
     include("scattered_loft.jl")
     include("diagonal_support.jl")
+    include("staggered_rows.jl")
     include("measured_disks.jl")
     include("geometry_inputs.jl")
     haskey(ENV, "MESHCREASES_REFERENCE") && include("reference.jl")

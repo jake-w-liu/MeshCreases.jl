@@ -504,6 +504,7 @@ struct AnalysisGroup
     traced::BitVector
     exterior::Vector{Int8}
     unsupported::BitSet
+    staggered::BitSet
     tip_fans::Vector{Vector{NTuple{2,Int}}}
     caps::Vector{CircularCap}
     unresolved::BitVector
@@ -634,7 +635,8 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source,pan
     nonorientable_turns!(fit,angle,E)
     reaches = gap_reaches(E,sections,unit,mapping,source)
     aperture_reaches!(reaches,E,mapping)
-    return AnalysisGroup(profile,power,mapping,original,ray_vertex,panel_vertex,ray_paths,fit,angle,alternative,joint,sections,traced,exterior,unsupported,tip_fans,caps,unresolved,generators,corners,varying,bore_radius,dome,ellipsoid,reaches)
+    staggered = !any(joint) && isempty(profile.internal) ? staggered_edges(E) : BitSet()
+    return AnalysisGroup(profile,power,mapping,original,ray_vertex,panel_vertex,ray_paths,fit,angle,alternative,joint,sections,traced,exterior,unsupported,staggered,tip_fans,caps,unresolved,generators,corners,varying,bore_radius,dome,ellipsoid,reaches)
 end
 
 # At a rail running from cap to cap, both section tangents and a
@@ -1012,6 +1014,14 @@ function wall_choices(group::AnalysisGroup,wave,points)
         s.decision[i] = :undecided
         s.ray[i] = false
         s.reason[i] = :joint
+    end
+    if !isempty(group.staggered)
+        for (i,e) in E.parts
+            if e in group.staggered && !s.ruling[i] && s.decision[i]===:undecided &&
+               s.reason[i] in (:weak,:facets,:hidden)
+                s.ray[i] = false
+            end
+        end
     end
     if !isempty(group.tip_fans)
         continue_rays!(s,E,group.tip_fans,weak,group.caps,restored,local_wave,profile.quadrics.angle)
