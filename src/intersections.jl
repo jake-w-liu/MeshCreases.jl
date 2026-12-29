@@ -80,6 +80,14 @@ end
 function possible_contact(P, Q, tol)
     u = (P[2]-P[1], P[3]-P[2], P[1]-P[3])
     v = (Q[2]-Q[1], Q[3]-Q[2], Q[1]-Q[3])
+    if tol isa AbstractFloat
+        # The box search pads each panel by a fraction of its span.
+        # Use the same combined distance on separating axes. A fixed
+        # distance in a power-of-two frame changes with the input units.
+        # Keep room for rounding both projections far from the origin.
+        radius = tol * (largest_coordinate(u) + largest_coordinate(v))
+        tol = max(radius, 8eps() * max(largest_coordinate(P), largest_coordinate(Q)))
+    end
     n, m = cross(u[1],u[2]), cross(v[1],v[2])
     (separates(n,P,Q,tol) || separates(m,P,Q,tol)) && return false
     for i in 1:3

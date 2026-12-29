@@ -305,6 +305,27 @@ independent directions. It tests denominators through $2^{23}$ where
 the coordinate precision permits. Longer vectors refine the estimate
 of $h$. All products are checked again against this spacing.
 
+An irregular mesh can also reveal the spacing. Each scalar product of
+side vectors is a multiple of $h^2$. Two long sides can have almost
+the same squared length. Subtracting the two lengths squared can give
+a much smaller multiple. The search uses at most 80 sides spread
+over the range of lengths. The shortest sides of a tube, for example,
+can all be parallel to the axis. Three rounds of differencing give
+candidate multiples, with an allowance for rounding at each round.
+The search tests up to 8,192 multiples for the smallest resolved gap.
+On small meshes it can also try chords between vertices that share
+no side. A candidate must fit all vertices with one rigid motion.
+
+On a tapered panel, a thin triangle at the tip can make a real bend
+look like a rounding error. When either panel has interior samples,
+the analysis also tests the best plane through the two sets of
+vertices. Its root mean square residual cannot exceed the allowed
+displacement if rounding a single plane could give those vertices.
+A larger residual rules out this explanation. A strip with no
+interior samples can still be part of a rounded corner. The border
+then remains uncertain without extending the ambiguity to both
+panels. The other checks on the edge still apply.
+
 Three integer vectors span a parallelepiped of integer volume. Its
 squared volume is the determinant of their matrix of dot products.
 If this determinant has a prime factor to an odd power, the proposed
@@ -551,7 +572,11 @@ ray_edges = s.edges[s.ray]
 Nearby open patches can share a working coordinate system. Closed parts
 with a gap remain separate when the separating geometry is resolved.
 A spatial tree tests triangle pairs for contacts, including crossings
-away from edge midpoints. The method checks whole sides for incidence
+away from edge midpoints. The assembly test allows a distance
+proportional to the spans of the two panels, with an allowance for
+rounding their projections. A near contact can therefore leave a
+decision open even when the exact intersection test reports a gap.
+The method checks whole sides for incidence
 and uses the stitched geometry to evaluate the surrounding wall. Several
 reported sides can map to one stitched side. Count a physical ray only
 once.

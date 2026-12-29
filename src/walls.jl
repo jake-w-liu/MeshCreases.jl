@@ -129,12 +129,28 @@ function sampled_plates(E, pl)
     return sampled
 end
 
+# Two adjoining plates cannot be a single plane hidden by
+# rounding if even the least squares residual exceeds the input
+# radius. Projecting the scatter onto any unit normal gives the
+# sum of squared distances to a plane through the centroid. Count
+# points on the common border in both plates. The bound applies
+# separately to each observation, including repeated ones.
+function distinct_plates(X,A,B,radius)
+    n=length(A)+length(B)
+    ids=Iterators.flatten((A,B))
+    center=sum(i->X[i],ids)/n
+    C=sum(i->(X[i]-center)*(X[i]-center)',ids)
+    # Allow for summation and the three by three factorization.
+    margin=n*radius^2+16n*eps()*tr(C)
+    return isposdef(Symmetric(C-margin*I))
+end
+
 # The common offset of an export may have used up most of the
 # significand. The original spacing can survive subtraction as a
 # shared power of two in every difference, even after the coordinates
 # are read as doubles. A grid is an alternative explanation for a
 # small turn. Keep the original incidence and vertex joining.
-function coarse_borders!(unresolved,E,planes,exterior,sections,joint,unit)
+function coarse_borders!(unresolved,E,planes,sampled,exterior,sections,joint,unit)
     m = E.mesh
     step = Inf
     for x in m.points, v in x
@@ -194,7 +210,21 @@ function coarse_borders!(unresolved,E,planes,exterior,sections,joint,unit)
             end
         end
     end
+    if isnothing(model)
+        noise=max(unit,eps(E.size))
+        grid=try
+            unstructured_storage(m,interval,noise)
+        catch err
+            err isa LinearAlgebra.LAPACKException || rethrow()
+            nothing
+        end
+        if !isnothing(grid) && grid.step>interval+32noise
+            coarse=true
+            radius=(sqrt(3)/2)*grid.step
+        end
+    end
     coarse || return
+    separate=Dict{Tuple{Int,Int},Bool}()
     for (e,(f,g)) in enumerate(m.neighbors)
         g > 0 && !E.flat[e] || continue
         a,b = m.edges[e]
@@ -202,8 +232,26 @@ function coarse_borders!(unresolved,E,planes,exterior,sections,joint,unit)
         angle = abs(m.turns[e])
         angle < E.settings.steepest_turn || continue
         angle <= E.settings.certain*radius*sensitivity(m,e) || continue
+        p,q=planes.byface[f],planes.byface[g]
+        if p!=q && (sampled[p] || sampled[q])
+            # A tiny triangle near a tip can make the side alone
+            # inconclusive. Check the full extent of the panels.
+            resolved=get!(separate,minmax(p,q)) do
+                # The common isometry can displace a measured
+                # vertex by another 32 units of coordinate noise.
+                distinct_plates(m.points,planes.vertices[p],planes.vertices[q],
+                                radius+32max(unit,eps(E.size)))
+            end
+            if resolved
+                # A strip without interior samples can still be
+                # a fillet. Keep its border open, but a single
+                # plane cannot explain both sets of vertices.
+                sampled[p] && sampled[q] || (unresolved[e]=true)
+                continue
+            end
+        end
         unresolved[e] = true
-        affected[planes.byface[f]] = affected[planes.byface[g]] = true
+        affected[p] = affected[q] = true
     end
     for (e,(f,g)) in enumerate(m.neighbors)
         g>0 && E.flat[e] && affected[planes.byface[f]] || continue
@@ -538,7 +586,7 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source,pan
     end
     flat_islands!(unresolved,E,planes,sampled)
     cancelled_bends!(unresolved,exterior,E,sections,planes,sampled,flat_tracks)
-    coarse_borders!(unresolved,E,planes,exterior,sections,joint,unit)
+    coarse_borders!(unresolved,E,planes,sampled,exterior,sections,joint,unit)
     bore_radius = drilled_walls!(varying,E,planes,joint)
     nonorientable_turns!(fit,angle,E)
     reaches = gap_reaches(E,sections,unit,mapping,source)
@@ -676,8 +724,13 @@ function wall_choices(group::AnalysisGroup,wave,points)
             # With no independent support continue to use the profile
             # for rays. An unresolved discrepancy rules out promotion.
             if !evidence || !candidate
+                # An inconclusive extrapolation cannot locate a
+                # hidden fold. Preserve the ambiguity already found
+                # from a smooth and a faceted interpretation.
+                if evidence || reason !== :facets
+                    reason = :hidden
+                end
                 evidence = false
-                reason = :hidden
             end
         elseif fit === :continuous && !group.alternative[e] && !s.ruling[i]
             candidate = false

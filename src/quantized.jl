@@ -914,6 +914,125 @@ function scaled_storage(m,index,lower,noise)
     return cubic_axes(edges,R->fit_storage(m,R,step,noise))
 end
 
+# A mesh without a chart may have no edge nearly as short as the
+# original coordinate step. Scalar products of any two edge vectors
+# are integer multiples of the squared step, as are differences of
+# those products. Use nearby products to get a short reference.
+function product_interval(edges,lower,noise)
+    # Bound the proposal cost on large meshes. All vertices still
+    # have to pass a common fit. Sample across the length range.
+    # The shortest edges on a tube may all be parallel.
+    n=min(80,length(edges))
+    sort!(edges;by=v->dot(v,v))
+    V=length(edges)<=n ? edges : [edges[cld(i*length(edges),n)] for i in 1:n]
+    L=norm(last(V))
+    # An edge uses two stored vertices. Allow for the errors in
+    # both dot products of a difference, including their evaluation.
+    tol=8noise*L
+    least=max(max(lower,1024noise)^2,4tol)
+    L^2>least || return nothing
+    values=[0.]
+    for i in eachindex(V), j in 1:i
+        push!(values,abs(dot(V[i],V[j])))
+    end
+    # On sparse meshes even adjacent products can differ by many
+    # squared steps. Take successive differences of sorted values.
+    # Each subtraction doubles the tolerance. Keep the observations
+    # at every level to refine a short but noisy proposal.
+    observations=Tuple{Float64,Float64}[]
+    sort!(values)
+    base,err=Inf,0.
+    previous=values
+    for t in (tol,2tol,4tol)
+        gaps=sort!(filter(>(t),diff(previous)))
+        isempty(gaps) && break
+        if first(gaps)<base
+            base,err=first(gaps),t
+        end
+        append!(observations,((g,t) for g in gaps))
+        previous=gaps
+    end
+    isfinite(base) && base+err>least || return nothing
+    append!(observations,((y,tol) for y in values if y>tol))
+    # Merge the levels by magnitude. A large gap from a higher
+    # difference can span many more cells than an original product.
+    sort!(observations)
+    # If the least gap covers d squared steps, start with the
+    # interval it permits. Each longer measurement must admit
+    # an integer k. Where there are several, try the one nearest
+    # the center. This bounded search only proposes a spacing.
+    d=1
+    while d<=8192 && base+err>d*least
+        lo,hi=max(least,(base-err)/d),(base+err)/d
+        valid=true
+        for (y,t) in observations
+            k=max(1.,ceil((y-t)/hi))
+            if k*lo>y+t
+                d=max(d+1,ceil(Int,k*(base-err)/(y+t)))
+                valid=false
+                break
+            end
+            if (k+1)*lo<=y+t
+                k=clamp(round(2y/(lo+hi)),k,floor((y+t)/lo))
+            end
+            lo=max(lo,(y-t)/k)
+            hi=min(hi,(y+t)/k)
+        end
+        valid && return (lo+hi)/2
+    end
+    return nothing
+end
+
+function product_storage(m,V,lower,noise)
+    q=product_interval(V,lower,noise)
+    isnothing(q) && return nothing
+    s=maximum(v->dot(v,v),V)
+    s>=q/2 || return nothing
+    step=sqrt(s/round(s/q))
+    # The products of the sampled sides can share a factor. For
+    # example, (1,1,0), (1,-1,0) and (0,0,2) give only even products
+    # but the volume at the proposed squared step of two is not
+    # integral. Use the same volume test as for a rectangular sheet.
+    a=argmax(v->dot(v,v),V)
+    b=argmax(v->norm(cross(a,v)),V)
+    n=cross(a,b)
+    c=argmax(v->abs(dot(n,v)),V)
+    frame=hcat(a,b,c)
+    G=frame'*frame/step^2
+    if maximum(abs,G)<=2.0^40 && maximum(abs,G-round.(G))<.125
+        i,j,k=eachcol(round.(Int128,G))
+        D=dot(i,cross(j,k))
+        if D>0
+            factor=volume_factor(D,(step/max(lower,1024noise))^2)
+            factor>0 || return nothing
+            step/=sqrt(factor)
+        end
+    end
+    step>lower && noise<=step/1024 || return nothing
+    for i in eachindex(V)
+        v=V[i]/step
+        d=dot(v,v)
+        abs(d-round(d))<.125 || return nothing
+        V[i]=v
+    end
+    return cubic_axes(V,R->fit_storage(m,R,step,noise))
+end
+
+# An arbitrary triangulation gives the same metric constraints
+# on a chord as on a side. For a sparse set of sides, try the
+# remaining chords too. Bound the work even on disconnected input.
+function unstructured_storage(m,lower,noise)
+    length(m.edges)>=6 || return nothing
+    X=m.points
+    V=[X[i]-X[j] for (i,j) in m.edges]
+    result=product_storage(m,V,lower,noise)
+    if isnothing(result) && length(m.edges)<80 && length(X)<=32
+        chords=[X[i]-X[j] for i in eachindex(X) for j in 1:i-1]
+        return product_storage(m,chords,lower,noise)
+    end
+    return result
+end
+
 # The displacement of each edge vector between two rounded
 # endpoints is at most sqrt(3)*step. Expand the cross product of
 # the perturbed vectors and bound its two linear terms and the
