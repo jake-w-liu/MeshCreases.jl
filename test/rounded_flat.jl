@@ -412,3 +412,93 @@ end
         @test isnothing(MC.rotated_storage((;points=X,edges=E),1.e-6,noise))
     end
 end
+
+@testset "Grid recovery on long patches with a displaced origin" begin
+    rng=Xoshiro(610041)
+    for options in ((1,2,4,8,16,32),(3,5,9,13,15,33),(6,14,18,22,26,46))
+        for sx in options,sy in options, model=1:4, offset in (0.,100.)
+            successes=rejections=0
+            for trial=1:8
+                h=ldexp(1.,-rand(rng,5:11))
+                X=Point[]
+                edges=NTuple{2,Int}[]
+                for j=-5:5,i=-6:6
+                    z=if model==1
+                        round(.82i^2 + .37j*i + .6j^2)
+                    elseif model==2
+                        round(.25j^2 - 1.2abs(i)+.7abs(i-2))
+                    elseif model==3
+                        rand(rng,-10:10)
+                    else
+                        0.
+                    end
+                    push!(X,Point(sx*i,sy*j,z))
+                    u=length(X)
+                    i>-6 && push!(edges,(u-1,u))
+                    j>-5 && push!(edges,(u-13,u))
+                    i>-6 && j>-5 && push!(edges,(u-14,u))
+                end
+                Q=Matrix(qr(randn(rng,3,3)).Q)
+                M=[Point(Q*(h*p)).+offset for p in X]
+                shuffle!(rng,edges)
+                T,k=MC.local_frame(M)
+                m=(;points=T,edges)
+                noise=max(ldexp(eps(maximum(p->maximum(abs,p),M)),k),eps(2.))
+                u=ldexp(h,k)
+                # A constant height leaves both in-plane steps
+                # divisible by their common power of two.
+                model==4 && (u*=2^min(trailing_zeros(sx),trailing_zeros(sy)))
+                g=MC.rotated_storage(m,1.e-6,noise)
+                if !isnothing(g) && g.step==u
+                    successes+=all(norm(T[r]-T[s])≈u*norm(g.records[r]-g.records[s]) for (r,s) in edges)
+                end
+                T[3]+=Point(.135u,-.017u,.021u)
+                rejections+=isnothing(MC.rotated_storage(m,1.e-6,noise))
+            end
+            @test successes==8
+            @test rejections==8
+        end
+    end
+end
+
+@testset "Rotating a coarse grid with unequal sampling steps" begin
+    # In units of the original grid the along-row and across-row
+    # steps can contain different odd factors. Halving a difference
+    # can never generate a vector of length one along such an axis.
+    function patch(sx,sy,role)
+        X=Point[]
+        F=NTuple{3,Int}[]
+        for j=-6:6,i=-8:8
+            z=1.2*(i^2-.99abs(i)) + .82j^2 + .201j*i + .076i^2*j
+            role==2 && (z-=2.45abs(i-3))
+            role==3 && (z=.58i^2+1.12j^2+.32i*j)
+            push!(X,Point(sx*i,sy*j,round(z))/256)
+            (i==-8 || j==-6) && continue
+            v=length(X)
+            append!(F,((v-18,v-17,v),(v-18,v,v-1)))
+        end
+        return X,F
+    end
+    rng=Xoshiro(94421)
+    for (x,y) in ((32,32),(24,40),(37,47),(48,32),(32,44),(30,30),(33,42)),role=1:3
+        X,F=patch(x,y,role)
+        R=Matrix(qr(randn(rng,3,3)).Q)
+        # The two absolute values above have their knots on columns
+        # nine and twelve. The quadratic control has neither knot.
+        columns=role==1 ? (9,) : role==2 ? (9,12) : ()
+        target=Set((i+17j,i+17j+17) for j in 0:11 for i in columns)
+        a=MeshAnalysis(X,F)
+        b=MeshAnalysis([Point(R*p).+2. for p in X],F)
+        for w in (.06,2.2)
+            s,t=decide(a,w),decide(b,w)
+            @test s.edges==t.edges
+            @test s.ray==t.ray
+            @test s.decision==t.decision
+            @test s.reason==t.reason
+            interior=findall(!=(:boundary),s.kind)
+            @test Set(minmax(s.edges[i]...) for i in interior if s.ray[i])==target
+            @test all(i->s.kind[i]!=:boundary || s.ray[i],eachindex(s.edges))
+            @test all(i->s.decision[i]===:undecided,interior)
+        end
+    end
+end

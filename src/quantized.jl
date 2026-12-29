@@ -590,6 +590,30 @@ function rounded_sheet(lines,B,Y)
     return false
 end
 
+# With a stride of three, halving differences need never give
+# a unit vector. Try the remaining directions in increasing order
+# of length. Check integer coordinates in this frame before the
+# full fit to all the vertices.
+function strided_axes(refs)
+    for i in sortperm(refs;by=v->dot(v,v))
+        u=refs[i]
+        iszero(u) && continue
+        a=normalize(u)
+        for j in eachindex(refs)
+            i==j && continue
+            c=cross(a,refs[j])
+            norm(c)>.5 || continue
+            c=normalize(c)
+            R=hcat(a,cross(c,a),c)
+            if all(v->norm(R'*v-round.(R'*v))<.125,refs)
+                return R
+            end
+        end
+    end
+    return nothing
+end
+
+
 # A rigid motion hides a coordinate grid but preserves the squared
 # length of each side. Test the coarsest dyadic spacing consistent
 # with all these lengths. This is only a proposal for a cubic grid.
@@ -656,7 +680,7 @@ function cubic_axes(V)
                 V[kept]=v
             end
         end
-        progress || return nothing
+        progress || return strided_axes(refs)
         resize!(V,kept)
         for i in 2:length(refs)
             push!(V,refs[i])
@@ -674,13 +698,17 @@ function rotated_storage(m,lower,noise)
     isnothing(axes) && return nothing
     x=first(m.points)
     records=[round.(axes'*(p-x)/step) for p in m.points]
-    C=zero(SMatrix{3,3,Float64,9})
-    for (p,z) in zip(m.points,records)
-        C+=(p-x)*z'
-    end
+    # Fit the translation as well. Anchoring the least squares fit
+    # at a single corner magnifies rounding errors on long patches.
+    y=sum(m.points)/length(records)
+    center=sum(records)/length(records)
+    C=sum((m.points[i]-y)*(records[i]-center)' for i in eachindex(records))
     decomp=svd(Matrix(C))
     R=SMatrix{3,3}(decomp.U*decomp.Vt)
-    all(i->norm((m.points[i]-x)-R*(step*records[i]))<=32noise,eachindex(records)) || return nothing
+    for i in eachindex(records)
+        fitted=R*(step*(records[i]-center))
+        norm((m.points[i]-y)-fitted)<=32noise || return nothing
+    end
     return (;step,records)
 end
 

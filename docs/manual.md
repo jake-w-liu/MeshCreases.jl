@@ -293,7 +293,14 @@ To recover the axes, the method uses a property of three integer
 coordinates. Their squares sum to a multiple of four only when all
 three coordinates are even. The method groups vectors whose differences
 pass this test, halves the differences and repeats the search for two
-perpendicular unit vectors. It accepts the proposed coordinates only
+perpendicular unit vectors. This search can stall if the input samples
+skip grid positions. For instance, repeatedly halving even multiples
+of three still leaves multiples of three along that axis. In that case
+the method also tests frames aligned with the remaining directions.
+It fits the orientation and translation about the sample centroid to
+avoid amplifying small errors near a corner of a long patch.
+
+It accepts the proposed coordinates only
 if one orthogonal transformation and translation carry **all** the
 integer triples back to the observed vertices within numerical precision.
 It then fits the intervals along the recovered axes. The original
