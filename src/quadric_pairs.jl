@@ -315,6 +315,8 @@ function exact_planes(X, F, panels, ids, index)
             decision, exclusive=exclusive[panels.vertex])
 end
 
+include("sample_groups.jl")
+
 function solve(points, triangles, position_error, planar_patches)
     X,F = check_mesh(points,triangles)
     tol = exact_limit(position_error,"position_error")
@@ -342,6 +344,7 @@ function solve(points, triangles, position_error, planar_patches)
         exclusive[ids] = resolved
         faces = [map(v->index[p.vertex[v]],t) for t in F]
         classify!(decision, faces, p, x, r, resolved, basis(planes==2 ? 1 : 2))
+        SampleGroups.solve!(decision,faces,p,x,r,planes)
     end
     return (; p.edges, p.kind, p.turn, p.sides, p.vertex, decision, exclusive=exclusive[p.vertex])
 end

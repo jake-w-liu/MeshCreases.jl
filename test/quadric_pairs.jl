@@ -223,4 +223,87 @@ end
     @test_throws ArgumentError confirmed_mask(MeshAnalysis(X,F),Dict(b.edges .=> b.decision))
 end
 
+const SG = Q.SampleGroups
+
+@testset "One plane through four position balls" begin
+    # A regular tetrahedron requires a slab of width two.
+    V = [SVector{3,BigInt}(p) for p in
+        ((1,1,1), (1,-1,-1), (-1,1,-1), (-1,-1,1))]
+    for k in (big(3),big(1)<<200)
+        P = [k*v + SVector(k,-k,2k) for v in V]
+        for order in ((1,2,3,4),(2,3,4,1),(3,1,2,4),(4,3,2,1))
+            t = map(i->P[i],order)
+            @test SG.separate(t...,k-1)
+            @test !SG.separate(t...,k)
+            @test !SG.separate(t...,k+1)
+        end
+        @test !SG.separate(P[1],P[2],P[3],P[2],big(0))
+    end
+end
+
+@testset "Weighted contraction and displacement" begin
+    @test SG.contraction(BigInt[0 12; 3 0],big(10))
+    @test !SG.contraction(BigInt[0 20; 5 0],big(10))
+    @test !SG.contraction(BigInt[9 2; 3 9],big(10))
+    @test !SG.contraction(BigInt[10 0; 0 0],big(10))
+    @test SG.QUADRATIC==Q.basis(2)
+    G = big(2)^64
+    X = [SVector(G÷i, (-1)^i*(G÷(11-i)), G÷(2i)) for i in 1:10]
+    B = [big((-1)^(i+j)*(17i-3i*j+7j)) * (G÷7) for i in 1:10,j in 1:10]
+    for r in (big(5),5*(G÷31))
+        E,denom = SG.error_matrix(X,collect(1:10),B,r)
+        @test denom==G^3
+        for i in 1:10
+            for m in ((0,0,0),(3,-4,0),(-3,0,4),(0,5,0),(-4,0,3),(1,-2,3))
+                t = (X[i]+SVector(m)*(r÷5)) .// G
+                v = G^2 * reference_row(t,SG.QUADRATIC,0)
+                actual = transpose(B)*v
+                actual[i] -= denom
+                @test all(abs.(actual) .<= E[i,:])
+            end
+        end
+    end
+end
+
+@testset "Assignments on displaced surfaces" begin
+    for planes in 0:2
+        X,F = planes==0 ? strip(1/16) : walls(planes==2)
+        ridge = planes==0 ? (105:117) : (79:91)
+        tol = 2.0^-10
+        Y = [p+Point(0.,0.,(-1)^i*tol) for (i,p) in enumerate(X)]
+        classify(y,f) = quadric_edges(y,f;position_error=tol,planar_patches=planes)
+        a = classify(Y,F)
+        @test count(==(:crease),a.decision)==(planes==0 ? 68 : 60)
+        @test !any(==(:undecided),a.decision)
+        @test !any(a.exclusive[ridge])
+        for (k,(u,v)) in enumerate(a.edges)
+            mark = a.kind[k]===:boundary || (u in ridge && v in ridge) ? :crease : :seam
+            @test a.decision[k]===mark
+        end
+
+        n = length(X)
+        other = [map(i -> n+1-i,reverse(f)) for f in reverse(F)]
+        b = classify(reverse(Y),other)
+        flip((i,j)) = (n+1-j,n+1-i)
+        @test Dict(flip.(b.edges) .=> b.decision) == Dict(a.edges .=> a.decision)
+        loose = quadric_edges(Y,F;position_error=1.,planar_patches=planes)
+        @test all(==(:undecided),loose.decision[loose.kind .!= :boundary])
+    end
+end
+
+@testset "Every surviving assignment counts" begin
+    X = [SVector{3,BigInt}(a,b,0) for a in 0:4 for b in 0:1]
+    F = [(1,2,3),(2,3,4),(3,4,5),(4,5,6),(5,6,7),(6,7,8),(7,8,9),(8,9,10)]
+    radius = big(1)
+    for planes in 0:2
+        pair = SG.partitions(X,radius,F,planes,[1])
+        expected = planes==1 ? [1,2] : [1]
+        @test [only(tags) for (_,_,tags) in pair]==expected
+        rest = SG.prune(X,radius,F,planes,collect(1:8),pair)
+        @test [tags for (_,_,tags) in rest]==[[k;zeros(Int,7)] for k in expected]
+        @test isnothing(SG.partitions(X,radius,F,planes,collect(1:8)))
+        @test length(SG.partitions(X,radius,F,planes,collect(1:6)))==(planes==1 ? 64 : 32)
+    end
+end
+
 end

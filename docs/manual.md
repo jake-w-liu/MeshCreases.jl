@@ -2718,6 +2718,59 @@ inverse `B`. Along a chain of proven differences the surface alternates.
 An odd number of differences implies a crease and an even number
 implies a seam. Groups with no proven relation stay undecided.
 
+**When the product leaves a side open.** A second test considers
+assignments of whole triangles to the two surfaces. It can determine
+that two faces share a surface even when `exclusive` is false at every
+vertex. It uses the same position bound.
+
+For four observed corners `a,b,c,p`, put `u=b-a`, `v=c-a`, `w=p-a`,
+`i=v×w`, `j=w×u`, `n=u×v` and `D=n⋅w`. On a possible plane with unit
+normal `m`, let `z` be the signed distances of the observed corners
+to that plane. Each absolute distance is at most the radius `r`.
+Then
+
+```text
+D m = (z_b-z_a)i + (z_c-z_a)j + (z_p-z_a)n.
+```
+
+The maximum norm of the right side over this box occurs at a corner.
+Up to a change of sign its values there are twice the radius times a
+subset sum of `i,j,n`. If the largest norm is strictly less than
+`abs(D)`, no plane meets all four position balls. Equality permits
+contact. Two faces that cannot share a plane might still share a
+curved surface.
+
+For a possible quadratic patch, ten corners can rule out a common
+equation. Let `H` contain the unknown true monomial rows and `B` be a
+candidate inverse. The test bounds every entry of `abs.(I-H*B)` by a
+nonnegative matrix `E`. The columns of `B` give quadratic polynomials.
+Within one ball the change in a polynomial is bounded by `r` times
+its gradient norm at the center plus `r²` times the sum of the absolute
+quadratic coefficients. This gives the entries of `E` using integer
+arithmetic and an upper bound on the square root. If a positive vector
+`w` satisfies `E*w < w` in every entry, scaling by the diagonal matrix
+of `w` gives an absolute row sum below one. This proves full rank.
+Floating point can skip an unpromising test. It cannot exclude a
+surface.
+
+The search tries both assignments of each of up to 14 widely spaced
+triangles, allowing for a common exchange of equally constrained
+surfaces. An exclusion removes every assignment that requires
+that common patch. If more than 96 assignments survive a step, this
+second test stops without changing the labels. The next 34 triangles,
+if available, test the remaining possibilities. A triangle may belong
+to either surface until one is excluded. If neither is possible, the
+assignment is inconsistent.
+
+With at most four surviving assignments the search checks the other
+triangles in two passes. On large groups it can use a subset of known
+corners to witness a contradiction. A rank proof on any such subset suffices to
+exclude that surface for the entire group. A new mark requires both triangles to have determined
+assignments in every surviving case and the same relation in all
+cases. If the search stops early, a remaining possibility need not
+represent a realizable surface. Thus `:undecided` can reflect either
+geometric ambiguity or a missing proof.
+
 A contradiction can raise `ArgumentError`. A successful call cannot
 validate the model. On one smooth quadric, its squared equation vanishes
 with zero gradient at every point. Even many precise samples can then
