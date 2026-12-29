@@ -860,7 +860,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
             paths = junction_paths(X,b,panel_vertex,ray_vertex,frame)
         end
         group = AnalysisGroup(profile,power,mapping,original,ldexp(ulp,power),
-                              ray_vertex,source,panel_vertex,paths)
+                              ray_vertex,source,faces,panel_vertex,paths)
         for ((u,v),distance) in aperture
             i = index(u,v)
             reason[i] = :joint

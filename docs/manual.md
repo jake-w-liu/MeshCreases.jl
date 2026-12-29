@@ -1129,13 +1129,34 @@ not establish that a hidden physical crease is absent.
 A fold can be measurable in the stored coordinates but small enough
 to disappear in an earlier single-precision export. On an interior
 panel pair which the export tolerance would treat as flat, the assembly
-method checks the minimum slab again for a measured turn above
-`2^-42` radians. Use the larger of the binary64 spacings at the source
-coordinate magnitude and the component size, expressed in the same
-local units. If the slab is wider than 32 such spacings, a single
-plane fails this check. The physical seam decision becomes undecided.
-This test leaves ray selection unchanged. A crease that falls below
-the wavelength allowance can still be absent from the list of rays.
+method makes two more checks before marking a seam. Both use the
+stored positions, even for a turn too small to affect a ray.
+
+1. For the four corners in the working mesh, take the larger of
+   the binary64 spacings at the source coordinate magnitude and the
+   component size, expressed in the same units. A plane must fit
+   within 16 such spacings of every corner.
+2. Follow the two sides back to the input triangles. For each
+   coordinate, take the binary64 spacing at the largest absolute
+   value of that coordinate among their corners. Give each corner
+   a box whose half-width along each axis is 16 of the corresponding
+   spacings. A plane must intersect every box. An accurately stored
+   height can resolve a fold even when it is tiny compared with the
+   width of the mesh.
+
+Joining two triangles can leave five or six different positions
+in the input. The box test includes all of them. A side introduced
+inside a triangle by subdivision has no corresponding input hinge.
+For a normal `n` and box half-widths `r`, each projection can change
+by `dot(abs.(n),r)`. The boxes admit a common plane when the range
+of the center projections in some nonzero direction is at most twice
+that value. The comparisons use integer coordinates and count equality
+as contact.
+
+If either check excludes the plane, a proposed seam becomes
+undecided. This leaves ray selection unchanged. Rounding can
+still hide a fold, and a crease below the wavelength allowance
+can still be absent from the list of rays.
 
 Rounding can make several adjacent triangles lie in one plane
 even across a crease. A flat patch surrounded by gentle bends

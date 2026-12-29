@@ -111,3 +111,64 @@ end
         end
     end
 end
+
+@testset "Can the original triangles lie in one plane?" begin
+    # Translate an axis tetrahedron by (s,s,s). The minimum range of
+    # a projection with sum(abs,n)==1 is N*eps(s)/3. Two rounding
+    # radii span 32 spacings, so N==96 is an exact point of contact.
+    for k in (-1074,-800,-16,0,47,1023), N in (31,32,33,95,96,97,128)
+        s = ldexp(1.,k)
+        t = s+N*eps(s)
+        a,b,c,d = Point(s,s,s),Point(t,s,s),Point(s,t,s),Point(s,s,t)
+        @test MC.outside_flat_boxes(a,b,c,d)==(N>96)
+        @test MC.outside_flat_boxes(c,d,b,a)==(N>96)
+        @test MC.separate_copies(a,b,c,b,a,d)==(N>96)
+        # Two extra points inside the same tetrahedron preserve its
+        # projection range. Integer steps avoid overflow in b+c.
+        mid = s+(N÷2)*eps(s)
+        u,v = Point(mid,s,s),Point(s,mid,s)
+        @test MC.separate_copies(a,b,c,u,v,d)==(N>96)
+        @test MC.separate_copies(v,u,d,a,b,c)==(N>96)
+    end
+    for h in (0.,0x1p-1074,0x1p-1069,0x1p-1068,0x1p-60,0x1p-44,0x1p-42)
+        a,b,c,d = Point(0,0,0),Point(0,1,0),Point(1,0,h),Point(-1,0,h)
+        @test MC.outside_flat_boxes(a,b,c,d)==(h>32nextfloat(0.))
+    end
+
+    # A fold with a small measured height can have a turn smaller
+    # than roundoff in the test for crossings. Check both signs and
+    # two windings. The hinge has no ray at these wavelengths.
+    for h in (0.,0x1p-60,0x1p-46,0x1p-44,0x1p-43,0x1p-42), sign in (-1,1)
+        X = Point[(x,y,sign*h*abs(x)) for y in (0.,.83) for x in (-.83,0.,1.12)]
+        F = [(1,2,5),(1,5,4),(2,3,5),(3,6,5)]
+        for G in (F,reverse.(reverse(F)))
+            A = MeshAnalysis(X,G)
+            i = only(findall(==((2,5)),A.panels.edges))
+            @test A.panels.kind[i]==(h==0 ? :seam : :crease)
+            for w in (.001,.1,1.,100.)
+                s = decide(A,w)
+                @test !s.ray[i]
+                @test s.decision[i]==(h==0 ? :seam : :undecided)
+            end
+        end
+    end
+
+    # A vertex in another face nearly coincides with corner 1.
+    # Reflecting the fold can change the chosen representative to
+    # vertex 7. The input face at the hinge still uses vertex 1.
+    for h in (0.,0x1p-43,0x1p-42,0x1p-41), sign in (-1,1)
+        X = Point[(-1,0,sign*h),(0,0,0),(1/64,0,0),(-1,1,0),
+                  (0,1,0),(1/64,1,0),(-1,0,0)]
+        for opposite in (1,7)
+            F = [(1,2,5),(opposite,5,4),(2,3,5),(3,6,5)]
+            A = MeshAnalysis(X,F)
+            i = only(findall(==((2,5)),A.panels.edges))
+            @test A.panels.kind[i]==(h==0 ? :seam : :crease)
+            for w in (.001,.1,1.,100.)
+                s = decide(A,w)
+                @test !s.ray[i]
+                @test s.decision[i]==(h==0 ? :seam : :undecided)
+            end
+        end
+    end
+end

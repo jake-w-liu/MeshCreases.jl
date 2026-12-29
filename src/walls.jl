@@ -518,7 +518,7 @@ struct AnalysisGroup
     reaches::Vector{Tuple{Int,Float64}}
 end
 
-function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source,panel_vertex=ray_vertex,ray_paths=nothing)
+function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source,faces,panel_vertex=ray_vertex,ray_paths=nothing)
     E, q, a = profile.base, profile.quadrics, profile.axes
     m = E.mesh
     n = length(m.edges)
@@ -548,12 +548,17 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source,pan
             continue
         end
         t = abs(m.turns[e])
-        if E.flat[e] && t>ARM_ROUNDOFF
+        if E.flat[e]
             i,j = m.edges[e]
             k = m.facets[f][next_side(next_side(side_of(m,f,e)))]
             l = m.facets[g][next_side(next_side(side_of(m,g,e)))]
             X = m.points
-            outside_flat_slab(X[i],X[j],X[k],X[l],slab) && push!(bends,e)
+            # Turn alone cannot screen out a measured fold. A small
+            # height can still be precise in its own coordinate.
+            if outside_flat_slab(X[i],X[j],X[k],X[l],slab) ||
+               input_bend(E,source,faces,e,f,g)
+                push!(bends,e)
+            end
         end
         # Two planes sampled only at their outer rails could be a
         # segment of a round wall. Seek transverse samples on either side.
@@ -663,6 +668,47 @@ function supported_section(a,e,angle,straight)
            abs(t-angle)<=straight*t
 end
 
+# A welded vertex is a representative, which need not have belonged to
+# either input face. Follow both incident sides to their original faces.
+# A side introduced by subdivision has no corresponding input hinge.
+function input_bend(E,source,faces,e,f,g)
+    link = E.connection
+    iszero(link.side[f][side_of(E.mesh,f,e)]) && return false
+    iszero(link.side[g][side_of(E.mesh,g,e)]) && return false
+    front, back = link.facet[f], link.facet[g]
+    front == back && return false
+    P = map(i -> source[i], faces[front])
+    Q = map(i -> source[i], faces[back])
+    q = findfirst(x -> x ∉ P, Q)
+    isnothing(q) && return false
+    if all(x -> x in P || x == Q[q], Q)
+        return outside_flat_boxes(P...,Q[q])
+    end
+    return separate_copies(P...,Q...)
+end
+
+# A joined side may still have five or six distinct source positions.
+# A common plane must meet the boxes of both triangles. At a vertex
+# of the unit-width polytope two independent differences between
+# points on the supporting planes are perpendicular to the normal.
+function separate_copies(points::Vararg{Vec3,6})
+    any(i -> all(p -> p[i]==points[1][i],points), 1:3) && return false
+    radius = Vec3(ntuple(i -> 16eps(maximum(p->abs(p[i]),points)),3))
+    lifted = integer_frame(points...,radius)
+    X = ntuple(i->lifted[i],6)
+    T = lifted[7]
+    differences = [X[b]-X[a] for a in 1:5 for b in a+1:6 if X[b]!=X[a]]
+    found = false
+    for j in eachindex(differences), i in 1:j-1
+        n = cross(differences[j],differences[i])
+        iszero(n) && continue
+        found = true
+        lo,hi = extrema(p -> dot(n,p),X)
+        hi-lo <= 2dot(abs.(n),T) && return false
+    end
+    return found
+end
+
 # Two facets in isolation provide no separate samples of bending.
 # Prefer a single plane if the four corners fit in a slab of full
 # width 2tol. Otherwise use the measured fold as a ray hypothesis.
@@ -672,15 +718,33 @@ end
 # seven denominators in integer coordinates of the local mesh.
 function outside_flat_slab(a,b,c,d,tol)
     isfinite(tol) || return false
-    A,B,C,D,T = integer_frame(a,b,c,d,Vec3(tol,0.,0.))
+    return excludes_plane(a,b,c,d,Vec3(tol,0.,0.),Val(:ball))
+end
+
+# Can one plane intersect all four rounding boxes? Each axis has
+# its own spacing, shared by the four vertices. For a plane with
+# normal n the half-width of the box is dot(abs.(n), radius).
+# This support function is convex. Maximizing it over normals
+# with projected range <= 1 therefore needs only the vertices
+# of that polytope. The same seven directions apply as above.
+function outside_flat_boxes(a,b,c,d)
+    step = eps.(max.(abs.(a),abs.(b),abs.(c),abs.(d)))
+    return excludes_plane(a,b,c,d,16step,Val(:box))
+end
+
+function excludes_plane(a,b,c,d,radius,metric)
+    any(i -> a[i]==b[i]==c[i]==d[i], 1:3) && return false
+    A,B,C,D,T = integer_frame(a,b,c,d,radius)
     u,v,w = B-A,C-A,D-A
-    square(x) = dot(x,x)
-    volume = dot(cross(u,v),w)
+    normal = cross(u,v)
+    volume = dot(normal,w)
     iszero(volume) && return false
-    limit = maximum(square, (cross(u,v),cross(v,w),cross(w,u),
-                             cross(v-u,w-u),cross(u,w-v),
-                             cross(v,w-u),cross(w,v-u)))
-    return volume^2 > (2T[1])^2 * limit
+    directions = (normal,cross(v,w),cross(w,u),cross(v-u,w-u),
+                  cross(u,w-v),cross(v,w-u),cross(w,v-u))
+    if metric === Val(:box)
+        return abs(volume) > 2maximum(n -> dot(abs.(n),T),directions)
+    end
+    return volume^2 > (2T[1])^2 * maximum(n -> dot(n,n),directions)
 end
 
 # Preserve an existing seam estimate along the diagonal of an exact
