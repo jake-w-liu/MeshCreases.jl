@@ -1272,19 +1272,33 @@ a straight section side, let `h` be the depth below the tip and
 has radius `(h²+r²)/(2h)`. The selector allows for rounding
 and intersects the radius intervals from every sample in the
 three rows. All rows must be on the near side of the equator.
-To reconsider a ray omitted for wavelength alone, the full
-interval in every panel must lie above 1.1 wavelengths. The
-continuation of that ray must carry a crease mark.
+To reconsider a ray omitted for wavelength alone, the entire
+interval in every panel must lie above 1.1 wavelengths. If only
+the next interval supports the spoke, that interval must carry a
+crease mark.
+
+Two consecutive intervals can disappear near the tip. The selector
+can recover both when the third interval of every ridge already
+has a ray. The turns must increase away from the tip, and
+the path toward the tip must be straighter at each step than any
+other nonflat continuation. A ray added by line growth cannot
+support this test. If the local facet test misses a third interval,
+quadrics fitted on either side must show a jump at both endpoints.
+The jump and the signed excess turn after allowing for fit error
+must each clear the wavelength threshold and the rounding allowance.
+The selector leaves a definite seam, a ruling and a disputed
+junction alone.
 
 A short spoke can appear weaker than a crosswise seam. A line
-extended from the corner can then turn onto the first section
-and stop partway along it. With the circular fit and the spoke
-supported, the selector can remove that spur. It checks that
-the line grew from the same marked ridge, that each side is
-weak and undecided and that the line ends inside the section
-without meeting a branch. It preserves complete chords and rays
-that did not come from line growth. These tests change ray choices only. A
-faceted surface can have the same samples as the circular one.
+extended from the corner can then turn onto a section and stop
+partway along it. With the circular fit and the ridge supported,
+the selector can remove that spur on the first section or, with
+three intervals of support, on the second. It checks that the
+line grew from the same corner, that each side is weak and
+undecided and that the line ends inside the section without
+meeting a branch. It preserves complete chords and rays that did
+not come from line growth. These tests change ray choices only.
+A faceted surface can have the same samples as the circular one.
 
 **Samples near a tip.** A single edge on the far rim can bound a
 triangular face of a fan. The selector can use that face to check

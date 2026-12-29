@@ -125,7 +125,7 @@ end
         mode==:seam && (s.decision[1]=:seam;s.reason[1]=:none)
         mode==:faint && (mesh.turns[1]=.033)
         mode==:long && (wave=1.)
-        caps = mode==:unsupported ? MC.CircularCap[] : [(;fan,rims,fit...)]
+        caps = mode==:unsupported ? MC.CircularCap[] : [(;fan,rims,fit...,tracks=NTuple{2,Int}[],second=Vector{Int}[])]
         before=deepcopy(s)
         MC.continue_rays!(s,E,[fan],.05,caps,restored,wave)
         @test s.reason==before.reason && s.decision==before.decision
@@ -173,6 +173,147 @@ end
             @test all(abs(hypot(r,fit.radius-h)-fit.radius)<=1e-6 for (r,h) in rows)
         else
             @test isnothing(fit)
+        end
+    end
+end
+
+@testset "Independent support beyond the second ring" begin
+    function vote(mode)
+        # At 5 the continuation 4 was missed and the line grew along
+        # 10. The complete ridge should follow 7, 4, 1 toward the tip.
+        edges = [(1,2),(1,3),(1,4),(2,5),(3,6),(4,7),(5,8),(6,9),(7,10),
+                 (5,11),(11,6),(6,7),(7,5),(2,3),(3,4),(4,2)]
+        fan = [(1,4),(2,5),(3,6)]
+        tracks = [(4,7),(5,8),(6,9)]
+        n = length(edges)
+        mesh = (;edges,points=1:11,turns=repeat([.11,.11,.11,.34,.34,.34,.56,.56],2))
+        E = (;mesh,parts=[(i,i) for i in 1:n],roundoff=fill(1e-5,n),creases=trues(n))
+        s = (;edges,ray=falses(n),decision=fill(:undecided,n),reason=fill(:weak,n),ruling=falses(n))
+        s.ray[[2,3,5,6,7,8,9,10]] .= true
+        s.reason[4] = :facets
+        s.reason[5:9] .= :hidden
+        E.creases[4] = false
+        restored = zeros(Int,n)
+        restored[10] = 5
+        mode==:restored && (restored[7]=8)
+        mode==:missing && (s.ray[8]=false)
+        mode==:local && (E.creases[8]=false)
+        jumps = nothing
+        if mode in (:quadric,:smooth,:cutoff,:negative,:fit,:absent,:infinite,:patched,:lost)
+            E = merge(E,(excess=copy(mesh.turns),errors=fill(.02,n)))
+            E.creases[8] = false
+            jumps = fill(NaN,n)
+            jumps[8] = .40
+            mode==:smooth && (jumps[8]=0.)
+            mode==:cutoff && (jumps[8]=.055005)
+            mode==:negative && (E.excess[8]*=-1)
+            mode==:fit && (E.errors[8]=E.excess[8]-.055005)
+            mode==:absent && (jumps[8]=NaN)
+            mode==:infinite && (jumps[8]=Inf)
+            mode==:patched && (restored[8]=9)
+            mode==:lost && (s.ray[8]=false)
+        end
+        mode==:edge && (s.ruling[4]=true)
+        mode==:ruling && (s.ruling[8]=true)
+        mode==:seam && (s.decision[1]=:seam;s.reason[1]=:none)
+        mode==:error && (s.reason[4]=:errors)
+        mode==:joint && (s.reason[1]=:joint)
+        mode==:faint && (mesh.turns[1]=.055)
+        mode==:disputed && (s.reason[7]=:errors)
+        mode==:direction && empty!(tracks)
+        mode==:radius && (s.ray[4]=true;s.ray[10]=false;s.reason[1]=:wave)
+        mode==:original && (restored[10]=0)
+        cap = (;fan,radius=1.,lower=.999,tracks,rims=[[14],[15],[16]],second=[[10,11],[12],[13]])
+        before = deepcopy(s)
+        MC.continue_rays!(s,E,[fan],.05,[cap],restored,mode==:long ? 1. : .4,jumps)
+        @test s.reason==before.reason && s.decision==before.decision
+        return s.ray,before.ray
+    end
+    for mode in (:simple,:radius,:quadric)
+        @test findall(first(vote(mode)))==collect(1:9)
+    end
+    @test findall(first(vote(:original)))==collect(1:10)
+    for mode in (:restored,:missing,:local,:edge,:ruling,:seam,:error,:joint,
+                 :faint,:disputed,:direction,:long,:smooth,:cutoff,:negative,:fit,
+                 :absent,:infinite,:patched,:lost)
+        after,before=vote(mode)
+        @test after==before
+    end
+
+    # A nearby competitor need not pass the local crease test.
+    # Only a flat subdivision can be ignored in the alignment check.
+    X = [Point(0,0,0),Point(1,0,0),Point(2,.01,0),Point(2,0,0)]
+    mesh = (;points=X,edges=[(1,2),(2,3),(2,4)])
+    E = (;mesh,settings=Settings(),flat=falses(3))
+    for order in ([1,2,3],[3,2,1])
+        incident = [Int[],order,[2],[3]]
+        E.flat[3]=false
+        @test !MC.cap_direction(E,incident,2,1,2)
+        E.flat[3]=true
+        @test MC.cap_direction(E,incident,2,1,2)
+        E.flat[3]=false
+        p = X[4]
+        X[4]=X[3]
+        @test !MC.cap_direction(E,incident,2,1,2)
+        X[4]=p
+    end
+end
+
+@testset "Creases of intersecting unit cylinders" begin
+    # On each sector, the distance to its cylinder axis is one.
+    # Adjacent sectors meet along a ridge. The intermediate chords
+    # are parallel to the generators, so none carries a crease.
+    function cylinders(n,m,layout,seed)
+        rng = Xoshiro(10000n+100m+layout+seed)
+        widths = [rand(rng,3:7) for _ in 1:n]
+        count = sum(widths)
+        pole = (m-1)*count+2
+        vertex(l,j) = l==0 ? 1 : l==m ? pole : 1+(l-1)*count+mod1(j,count)
+        X = [Point(0,0,1)]
+        F = NTuple{3,Int}[]
+        for l in 1:m-1
+            t = (l+(layout==3 ? .14sinpi(4l/m) : 0.))/m
+            r,z = sinpi(t)/cospi(1/n),cospi(t)
+            site(k) = Point(r*cospi(2k/n),r*sinpi(2k/n),z)
+            for (i,w) in enumerate(widths), j in 0:w-1
+                s = j/w
+                layout==3 && (s += .16sinpi(s)*randn(rng)/w)
+                push!(X,(1-s)*site(i-1)+s*site(i))
+            end
+        end
+        push!(X,Point(0,0,-1))
+        for l in 1:m, j in 1:count
+            a,b = vertex(l-1,j),vertex(l-1,j+1)
+            c,d = vertex(l,j),vertex(l,j+1)
+            if l==1
+                push!(F,(a,c,d))
+            elseif l==m
+                push!(F,(a,c,b))
+            elseif rand(rng,Bool)
+                push!(F,(a,c,d),(a,d,b))
+            else
+                push!(F,(a,c,b),(b,c,d))
+            end
+        end
+        starts = cumsum([1;widths[1:end-1]])
+        ridges = Set(minmax(vertex(l-1,j),vertex(l,j)) for l in 1:m for j in starts)
+        return X,F,ridges
+    end
+
+    # In the first mesh both inward intervals were missing at one
+    # corner. In the second only the spoke was missing at the longest
+    # wavelength and the nearest supporting edge was undecided.
+    # In the third, a separate ridge with a clear jump between fitted
+    # surfaces lacked the local vote and blocked the entire fan.
+    for (n,m,layout,seed) in ((3,24,2,0),(8,18,3,0),(4,22,3,62569))
+        X,F,ridges = cylinders(n,m,layout,seed)
+        analysis = MeshAnalysis(X,F)
+        @test length(ridges)==n*m
+        for wave in (.06,.25,sqrt(3)/4)
+            s = decide(analysis,wave)
+            @test Set(minmax(s.edges[i]...) for i in findall(s.ray))==ridges
+            @test all(i -> s.decision[i]===:undecided ||
+                 (s.decision[i]===:crease)==(minmax(s.edges[i]...) in ridges),eachindex(s.ray))
         end
     end
 end

@@ -1014,7 +1014,7 @@ function wall_choices(group::AnalysisGroup,wave,points)
         s.reason[i] = :joint
     end
     if !isempty(group.tip_fans)
-        continue_rays!(s,E,group.tip_fans,weak,group.caps,restored,local_wave)
+        continue_rays!(s,E,group.tip_fans,weak,group.caps,restored,local_wave,profile.quadrics.angle)
     end
     return s
 end

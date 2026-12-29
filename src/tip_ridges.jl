@@ -207,9 +207,9 @@ function tip_fan(E,planes,incident,tip,tol,caps)
         tip_chord(m,planes,incident,first(strips[i]),corners[i],corners[j],outer[i],outer[j],tol) || return nothing
     end
     if !isnothing(caps)
-        fit = tip_cap(E,planes,incident,tip,link,ids,corners,axis,strips,outer,tol)
+        fit = tip_cap(E,planes,incident,tip,link,ids,corners,axis,strips,outer,fan,tol)
         if !isnothing(fit)
-            push!(caps,(; fan, radius=fit.radius, lower=fit.lower, rims=fit.rims))
+            push!(caps,(; fan, fit...))
         end
     end
     return fan
@@ -237,7 +237,7 @@ end
 # Mesh edge indices and original edge indices need not agree. Require
 # a bijection, and read every vote before changing any ray. One fan
 # cannot supply the missing support for another on this pass.
-function continue_rays!(s,E,fans,weak,caps=(),restored=nothing,wave=Inf)
+function continue_rays!(s,E,fans,weak,caps=(),restored=nothing,wave=Inf,jumps=nothing)
     n = length(E.mesh.edges)
     length(E.parts)==n==length(s.edges) || return
     index = zeros(Int,n)
@@ -254,12 +254,23 @@ function continue_rays!(s,E,fans,weak,caps=(),restored=nothing,wave=Inf)
         for fan in fans, (t,a) in fan
             push!(guards,t,a)
         end
+        for cap in caps, (_,rail) in cap.tracks
+            push!(guards,rail)
+        end
     end
     for fan in fans
         # All normal sections must clear the cutoff, even at the
         # smallest radius allowed by the coordinates. Allow for
         # rounding in the interval endpoints and the scaled wavelength.
         k = findfirst(c->c.fan===fan && c.lower>ALLOWANCE*wave+8eps(c.lower),caps)
+        if !isnothing(k) && !isnothing(restored) &&
+           supported_tracks(s,E,index,caps[k],restored,weak,jumps)
+            for (target,anchor) in fan
+                push!(pending,index[target],index[anchor])
+            end
+            cap_ends!(dropped,s,E.mesh,index,caps[k],restored,guards,true)
+            continue
+        end
         supported = true
         for (target,anchor) in fan
             i = index[target]

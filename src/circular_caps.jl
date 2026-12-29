@@ -125,7 +125,37 @@ function cap_circle(X,pole,axis,inward,rows,tol)
     return (; radius=lower+(upper-lower)/2, lower)
 end
 
-function tip_cap(E,planes,incident,tip,link,ids,corners,axis,strips,outer,tol)
+# At each corner the inward ridge must be the unique straightest
+# continuation. The line repair considers only local crease candidates.
+# Here a proposed ridge competes with every nonflat side at the corner.
+function cap_direction(E,incident,v,source,target)
+    m = E.mesh
+    direction(e) = normalize(m.points[sum(m.edges[e])-v]-m.points[v])
+    inward = -direction(source)
+    best = E.settings.alignment
+    for e in incident[v]
+        (e==source || e==target || E.flat[e]) && continue
+        best = max(best,dot(inward,direction(e)))
+    end
+    return dot(inward,direction(target))>best+TIE
+end
+
+function cap_tracks(E,incident,corners,outer,fan,third)
+    m = E.mesh
+    tracks = NTuple{2,Int}[]
+    for (i,(spoke,anchor)) in enumerate(fan)
+        rail = third[i]
+        if !(m.turns[rail]-E.roundoff[rail]>m.turns[anchor]+E.roundoff[anchor] &&
+             cap_direction(E,incident,outer[i],rail,anchor) &&
+             cap_direction(E,incident,corners[i],anchor,spoke))
+            return empty!(tracks)
+        end
+        push!(tracks,(anchor,rail))
+    end
+    return tracks
+end
+
+function tip_cap(E,planes,incident,tip,link,ids,corners,axis,strips,outer,fan,tol)
     X = E.mesh.points
     pole = X[tip]
     n = length(corners)
@@ -175,11 +205,13 @@ function tip_cap(E,planes,incident,tip,link,ids,corners,axis,strips,outer,tol)
         radius = min(radius,r.radius)
         lower = min(lower,r.lower)
     end
-    return (; radius,lower,rims)
+    tracks = cap_tracks(E,incident,corners,outer,fan,rails)
+    return (; radius,lower,rims,tracks,second)
 end
 
-const CircularCap = NamedTuple{(:fan,:radius,:lower,:rims),
-    Tuple{Vector{NTuple{2,Int}},Float64,Float64,Vector{Vector{Int}}}}
+const CircularCap = NamedTuple{(:fan,:radius,:lower,:rims,:tracks,:second),
+    Tuple{Vector{NTuple{2,Int}},Float64,Float64,Vector{Vector{Int}},
+          Vector{NTuple{2,Int}},Vector{Vector{Int}}}}
 
 function circular_caps(E,planes)
     caps = CircularCap[]
@@ -187,11 +219,45 @@ function circular_caps(E,planes)
     return caps
 end
 
-# A line can initially be extended along the first ring if the short
-# spoke continuing it is missing. Only reconsider an open branch grown
+# A spoke and the next side may both have been lost. Recover the
+# two intervals together only if all the third intervals have their
+# own local support. Restored rays cannot supply that evidence.
+# A quadric on each flank can establish the jump independently of
+# the facet vote. The angle is the smaller of the two endpoint
+# jumps. Require the signed excess to agree even after fit error.
+function supported_tracks(s,E,index,cap,restored,weak,jumps=nothing)
+    isempty(cap.tracks) && return false
+    for (k,(anchor,rail)) in enumerate(cap.tracks)
+        i = index[rail]
+        if !E.creases[rail]
+            cutoff = ALLOWANCE*weak+E.roundoff[rail]
+            if isnothing(jumps) || !isfinite(jumps[rail]) || !(jumps[rail]>cutoff) ||
+               !(E.excess[rail]-E.errors[rail]>cutoff)
+                return false
+            end
+        end
+        if !iszero(restored[rail]) || !s.ray[i] || s.ruling[i] ||
+           !(s.reason[i] in (:none,:facets,:hidden,:weak))
+            return false
+        end
+        for e in (first(cap.fan[k]),anchor)
+            j = index[e]
+            if s.ruling[j] || !(E.mesh.turns[e]-E.roundoff[e]>ALLOWANCE*weak)
+                return false
+            end
+            if !s.ray[j] && !(s.decision[j]===:undecided && s.reason[j] in (:weak,:hidden,:facets,:wave))
+                return false
+            end
+        end
+    end
+    return true
+end
+
+# A line can initially be extended along a ring when the inward
+# ridge is missing. Only reconsider an open branch grown
 # from the same corner. Leave the whole path alone at a junction or
 # where it meets another ridge, a marked edge or a second corner.
-function cap_ends!(dropped,s,m,index,cap,restored,guards)
+function cap_ends!(dropped,s,m,index,cap,restored,guards,extended=false)
     degree = zeros(Int,length(m.points))
     for (e,(a,b)) in enumerate(m.edges)
         if s.ray[index[e]]
@@ -200,9 +266,10 @@ function cap_ends!(dropped,s,m,index,cap,restored,guards)
         end
     end
     path = Int[]
-    function branch(k,rim)
-        spoke,anchor = cap.fan[k]
-        s.decision[index[anchor]]===:crease || return
+    function branch(pair,rim)
+        spoke,anchor = pair
+        s.ray[index[anchor]] || return
+        extended || s.decision[index[anchor]]===:crease || return
         a,b = m.edges[spoke]
         v = a in m.edges[anchor] ? a : b
         degree[v]==2+s.ray[index[spoke]] || return
@@ -221,9 +288,13 @@ function cap_ends!(dropped,s,m,index,cap,restored,guards)
             push!(path,i)
         end
     end
-    for (k,rim) in enumerate(cap.rims)
-        branch(k,rim)
-        branch(mod1(k+1,length(cap.rims)),Iterators.reverse(rim))
+    function check(fan,rims)
+        for (k,rim) in enumerate(rims)
+            branch(fan[k],rim)
+            branch(fan[mod1(k+1,length(rims))],Iterators.reverse(rim))
+        end
     end
+    check(cap.fan,cap.rims)
+    extended && check(cap.tracks,cap.second)
     return
 end
