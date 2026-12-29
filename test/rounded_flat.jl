@@ -222,7 +222,9 @@ end
         Y=[Point(Float32.(R*x .+ 40000.)) for x in X]
         Z=[Point(v[3],-v[1],v[2])-Point(40000.,-40000.,40000.) for v in Y]
         ref=Dict{Tuple{Int,Int},Symbol}()
-        for (pose,P,T) in ((1,Y,F),(2,Z,[(b,a,c) for (a,b,c) in reverse(F)]),(3,X,F))
+        rot=(@SMatrix [1. 2. 2.; 2. -2. 1.; 2. 1. -2.])/3
+        M=[rot*v .+ 7 for v in Y]
+        for (pose,P,T) in ((1,Y,F),(4,M,F),(2,Z,[(b,a,c) for (a,b,c) in reverse(F)]),(3,X,F))
             A=MeshAnalysis(P,T)
             for w in (.06,2.2)
                 s=decide(A,w)
@@ -233,7 +235,7 @@ end
                 @test all(tag===:undecided || (tag===:crease)==(e in target) for (e,tag) in labels)
                 if w==.06
                     pose==1 && (ref=labels)
-                    pose==2 && @test labels==ref
+                    pose in (2,4) && @test labels==ref
                 end
             end
         end
@@ -373,5 +375,40 @@ end
         S=svdvals(hcat(proj(J*C),proj(K*C)))
         @test S[1]>1 && S[2]<1.e-6*S[1]
         @test MC.speed_trial(Y,full,B,(J,K),a->sum(abs,a)<1)==iszero(jump)
+    end
+end
+
+@testset "A cubic grid after a change of frame" begin
+    # Four equidistant points pass every squared length test at
+    # spacing one. No three distinct unit basis vectors can form
+    # angles of 60 degrees to one another on a cubic grid.
+    tetra=[Point(0.,0.,0.),Point(0.,1.,1.),Point(1.,0.,1.),Point(1.,1.,0.)]./sqrt(2.)
+    sides=[(i,j) for i in 1:4 for j in i+1:4]
+    m=(;points=tetra,edges=sides)
+    @test MC.metric_spacing(m,1.e-6,eps())==1.
+    @test isnothing(MC.rotated_storage(m,1.e-6,eps()))
+
+    # No common axis with the input coordinates. Every projected
+    # squared distance must match the original integer value.
+    rng=Xoshiro(75563)
+    for r in (5,11,17), shift in (0., 49.), k in 1:32
+        V=[Point(rand(rng,-2^r:2^r,3)) for _ in 1:48]
+        E=[(i,j) for i in 1:length(V) for j in i+1:min(length(V),i+3)]
+        shuffle!(rng,E)
+        h=ldexp(1.,-r)
+        Q=Matrix(qr(randn(rng,3,3)).Q)
+        X=[Point(Q*(h*p)).+shift for p in V]
+        noise=eps(shift+2)
+        a=MC.rotated_storage((;points=X,edges=E),1.e-6,noise)
+        @test !isnothing(a)
+        isnothing(a) && continue
+        @test a.step==h
+        @test all(E) do (i,j)
+            x=a.records[i]-a.records[j]
+            y=V[i]-V[j]
+            dot(x,x)==dot(y,y)
+        end
+        X[5]+=Point(h/3,0.,0.)
+        @test isnothing(MC.rotated_storage((;points=X,edges=E),1.e-6,noise))
     end
 end

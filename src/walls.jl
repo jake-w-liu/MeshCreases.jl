@@ -143,6 +143,19 @@ function coarse_borders!(unresolved,E,planes,exterior,sections,joint,unit)
         step = min(step,ldexp(eps(v),bits))
         step > E.resolution || break
     end
+    records = nothing
+    if (sqrt(3)/2)*step <= E.resolution
+        storage = try
+            rotated_storage(m,2E.resolution/sqrt(3),max(unit,eps(E.size)))
+        catch err
+            err isa LinearAlgebra.LAPACKException || rethrow()
+            nothing
+        end
+        if !isnothing(storage)
+            step = storage.step
+            records = storage.records
+        end
+    end
     radius = (sqrt(3)/2)*step
     coarse = radius > E.resolution
     interval = max(step,unit,2E.resolution/sqrt(3))
@@ -154,7 +167,7 @@ function coarse_borders!(unresolved,E,planes,exterior,sections,joint,unit)
     if !any(joint) && all(isnan,sections) &&
        all(e->!is_inner(m,e) || abs(m.turns[e])<E.settings.steepest_turn,eachindex(m.edges))
         model = try
-            stored_sheet(E,interval,coarse)
+            stored_sheet(E,interval,coarse,records)
         catch err
             err isa LinearAlgebra.LAPACKException || rethrow()
             nothing

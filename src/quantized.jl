@@ -590,7 +590,101 @@ function rounded_sheet(lines,B,Y)
     return false
 end
 
-function stored_sheet(E,step,coarse)
+# A rigid motion hides a coordinate grid but preserves the squared
+# length of each side. Test the coarsest dyadic spacing consistent
+# with all these lengths. This is only a proposal for a cubic grid.
+function metric_spacing(m,lower,noise)
+    length(m.edges)>=6 || return 0.
+    step=Inf
+    for (i,j) in m.edges
+        d=m.points[i]-m.points[j]
+        s=dot(d,d)
+        s>0 || return 0.
+        r=sqrt(s)
+        tol=16noise*r
+        step=min(step,ldexp(1.,exponent(r+16noise)))
+        while step>lower
+            square=step^2
+            n=round(s/square)
+            n>=1 && abs(s-square*n)<=tol && break
+            step*=.5
+        end
+        step>lower || return 0.
+    end
+    return step
+end
+
+# In three dimensions an integer vector has all components even
+# exactly when its squared length is divisible by four. Repeatedly
+# halve differences within each of the eight parity classes. Two
+# perpendicular unit vectors determine the axes up to permutation
+# and sign. Roundoff in this search can only spoil the proposal.
+function cubic_axes(V)
+    refs=Vec3[]
+    n2(v)=dot(v,v)
+    a=zero(Vec3)
+    while !isempty(V)
+        empty!(refs)
+        push!(refs,zero(Vec3))
+        kept=0
+        progress=false
+        for v in V
+            s=n2(v)
+            s<.5 && continue
+            if abs(s-1)<.25
+                if iszero(a)
+                    a=normalize(v)
+                elseif abs(dot(v,a))<.25
+                    c=normalize(cross(a,v))
+                    return hcat(a,cross(c,a),c)
+                end
+            end
+            k=findfirst(u->mod(round(n2(v-u)),4)==0,refs)
+            if isnothing(k)
+                length(refs)<8 || return nothing
+                push!(refs,v)
+            else
+                u=refs[k]
+                if n2(u)>s
+                    refs[k]=v
+                    u,v=v,u
+                end
+                v=dot(v,u)<0 ? (v+u)/2 : (v-u)/2
+                progress=true
+                n2(v)>.5 || continue
+                kept+=1
+                V[kept]=v
+            end
+        end
+        progress || return nothing
+        resize!(V,kept)
+        for i in 2:length(refs)
+            push!(V,refs[i])
+        end
+    end
+    return nothing
+end
+
+# A length match alone is insufficient. Verify a common isometry
+# from integer triples to every vertex before using any intervals.
+function rotated_storage(m,lower,noise)
+    step=metric_spacing(m,lower,noise)
+    step>lower && noise<=step/1024 || return nothing
+    axes=cubic_axes([(m.points[i]-m.points[j])/step for (i,j) in m.edges])
+    isnothing(axes) && return nothing
+    x=first(m.points)
+    records=[round.(axes'*(p-x)/step) for p in m.points]
+    C=zero(SMatrix{3,3,Float64,9})
+    for (p,z) in zip(m.points,records)
+        C+=(p-x)*z'
+    end
+    decomp=svd(Matrix(C))
+    R=SMatrix{3,3}(decomp.U*decomp.Vt)
+    all(i->norm((m.points[i]-x)-R*(step*records[i]))<=32noise,eachindex(records)) || return nothing
+    return (;step,records)
+end
+
+function stored_sheet(E,step,coarse,records=nothing)
     m=E.mesh
     index=warped_grid(m)
     isnothing(index) && return nothing
@@ -608,7 +702,13 @@ function stored_sheet(E,step,coarse)
         norm(cross(a,b))>4step*(norm(a)+norm(b)) || return nothing
         dot(cross(a,b),n)>TIE*norm(n)*norm(a)*norm(b) || return nothing
     end
-    Y=[point[k]/step for point in vec(X), k in 1:3]
+    # The rounding intervals refer to the original axes. Only a
+    # signed permutation and a common translation can be ignored.
+    Y = if isnothing(records)
+        [point[k]/step for point in vec(X), k in 1:3]
+    else
+        [records[i][k] for i in vec(index), k in 1:3]
+    end
     Y .-= sum(Y;dims=1)./length(X)
     x,y,B=surface_family(p,q,3)
     smooth=box_status(B,Y)

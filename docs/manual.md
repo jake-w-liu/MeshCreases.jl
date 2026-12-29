@@ -282,7 +282,27 @@ interiors of triangles cannot be recovered as a row of mesh sides.
 If the coordinates share a coarse binary spacing, the fit treats each
 stored coordinate as the center of an interval one step wide. That
 spacing is a hypothesis about the export. Preserve the source file.
-An arbitrary rotation after export can obscure the spacing.
+A rotation can hide the spacing on each coordinate axis. A side of a
+rotated cubic grid still has squared length equal to an integer times
+the square of the step. The analysis uses these lengths to propose a
+power of two as the step. Lengths alone can mislead. A regular tetrahedron
+of side one passes that test for a unit grid, yet two integer unit vectors
+cannot enclose a 60 degree angle.
+
+To recover the axes, the method uses a property of three integer
+coordinates. Their squares sum to a multiple of four only when all
+three coordinates are even. The method groups vectors whose differences
+pass this test, halves the differences and repeats the search for two
+perpendicular unit vectors. It accepts the proposed coordinates only
+if one orthogonal transformation and translation carry **all** the
+integer triples back to the observed vertices within numerical precision.
+It then fits the intervals along the recovered axes. The original
+triangle test still uses the stored coordinates and can detect tiny
+departures from coplanarity introduced by rotation.
+
+Sparse samples, a change of units or further rounding can prevent this
+reconstruction. Even an exact fit cannot establish which coordinate
+grid the author used.
 
 The fit compares a smooth cubic background with surfaces that change
 slope along a row, column or complete diagonal. It also checks for
