@@ -226,3 +226,65 @@
         end
     end
 end
+
+@testset "Roundoff copies preserve contact without spreading crossed flags" begin
+    for power in (-740,0,885), k in 0:2, flip in (false,true)
+        at(x,y,z)=ldexp.(circshift(Point(x,y,z),k),power)
+        for (height,delta,repeat) in ((1.,0x1p-48,true),(1.,0x1p-44,true),(1.,0x1p-40,false),
+                                      (0x1p-16,0x1p-56,false),(1.,.125,false))
+            X=Point[at(0.,0.,0.),at(1.,0.,0.),at(0.,height,0.),at(delta,height,0.)]
+            a,b=flip ? ((3,2,1),(1,4,2)) : ((1,2,3),(1,2,4))
+            @test MC.repeated_panel(X,a,b)==repeat
+            @test MC.repeated_panel(X,b,a)==repeat
+            @test MC.crosses_cores(X,a,b,true)
+            @test all(==(!repeat),MC.crossed_vertices(X,[a,b],trues(2)))
+            @test mesh_issues(X,[a,b]).interior_intersections==[(1,2)]
+        end
+        X=Point[at(0.,0.,0.),at(1.,0.,0.),at(0.,1.,0.),at(0.,1.,0x1p-49),
+                at(.25,.25,-1.),at(.25,.25,1.),at(.35,.25,1.)]
+        F=NTuple{3,Int}[(1,2,3),(1,2,4),(5,6,7)]
+        @test MC.crosses_cores(X,F[1],F[2],true)
+        @test MC.repeated_panel(X,F[1],F[2])
+        @test !any(MC.crossed_vertices(X,F,BitVector([true,true,false])))
+        @test all(MC.crossed_vertices(X,F,trues(3)))
+    end
+end
+
+@testset "Roundoff copies at an open wall" begin
+    # A parabolic cylinder is smooth. Two panels at its foot need
+    # not switch on a ray there if their overlap comes from a copy.
+    for shared in 0:2, pattern in (:along,:normal,:cross), delta in (0x1p-48,0x1p-22)
+        pattern==:cross && shared>0 && continue
+        X = [Point(x,y,x*x/16) for x in -4:4 for y in 0:1]
+        F = NTuple{3,Int}[]
+        for j in 1:2:16
+            push!(F,(j,j+2,j+1),(j+1,j+2,j+3))
+        end
+        F = repeat(F,2)
+        append!(X,(Point(0,-1,0),Point(1,-1,0)))
+        face = (9,19,20)
+        near = ntuple(3) do k
+            k<=shared && return face[k]
+            dz = pattern==:cross && k==1 ? -delta : delta
+            v = pattern==:along ? Point(delta,0,0) : Point(0,0,dz)
+            push!(X,X[face[k]]+v)
+            length(X)
+        end
+        push!(F,face,near)
+        a = MeshAnalysis(X,F)
+        e = only(findall(==((9,10)),a.panels.edges))
+        @test MC.repeated_panel(X,face,near) == (delta==0x1p-48)
+        # A resolved coplanar overlap or a resolved crossing still
+        # activates the local fallback. A parallel offset does not.
+        crossed = delta==0x1p-22 && pattern!=:normal
+        @test a.crossed[e] == crossed
+        for wave in (.5,1.,3.,10.)
+            s = decide(a,wave)
+            @test s.decision[e] == :undecided
+            @test s.ray[e] == crossed
+            # Stitched coordinates may use a different source vertex.
+            segments = ray_segments(a,wave)
+            @test Set(Iterators.flatten(segments.sources)) == Set(findall(s.ray))
+        end
+    end
+end

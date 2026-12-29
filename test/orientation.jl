@@ -201,4 +201,50 @@
             @test s.ray==decide(a,wave).ray
         end
     end
+
+    # Holes away from a fold expose real edges. They do not remove
+    # the transverse sections that witness the fold at the other end.
+    # Count the boundary from face incidences, independently of sewing.
+    for (n,m) in ((16,5),(32,8),(57,5)), shape in (:plain,:smooth,:height,:twist,:weak)
+        X,F,expected = band(n,m,shape)
+        for holes in ((1,), (2,), (4,), (1,2))
+            G = copy(F)
+            cuts = Int[]
+            for (i,h) in enumerate(holes)
+                first = (i*n÷3)*2m+3
+                append!(cuts,first:first+h-1)
+            end
+            deleteat!(G,cuts)
+            counts = Dict{Tuple{Int,Int},Int}()
+            for face in G, j in 1:3
+                side = minmax(face[j],face[mod1(j+1,3)])
+                counts[side] = get(counts,side,0)+1
+            end
+            boundary = Set(e for (e,k) in counts if k==1)
+            target = union(boundary,expected)
+            @test length(boundary)==2n+sum(2+h for h in holes)
+            @test length(target)-length(boundary)==(shape in (:plain,:smooth) ? 0 : m)
+            for power in (0,-670,670)
+                if power==0
+                    Y,H = X,G
+                else
+                    M = Matrix(qr(randn(rng,3,3)).Q)
+                    b = 2randn(rng,3)
+                    Y = [Point(ldexp.(M*p+b,power)) for p in X]
+                    H = [Tuple(shuffle(rng,collect(f))) for f in shuffle(rng,G)]
+                end
+                a = MeshAnalysis(Y,H)
+                w = ldexp(.06,power)
+                s = decide(a,w)
+                g = only(a.groups)
+                @test any(==(:lifted),g.fit)
+                @test !any(==(:strip),g.fit)
+                @test all(==(:undecided),s.decision[s.kind .!= :boundary])
+                @test Set(s.edges[s.kind .== :boundary])==boundary
+                @test Set(s.edges[s.ray])==target
+                @test Set(ray_segments(a,w).edges)==target
+                @test !any(decide(a,ldexp(1e5,power)).ray[s.kind .!= :boundary])
+            end
+        end
+    end
 end

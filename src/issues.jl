@@ -170,6 +170,24 @@ function open_panels(b, count)
     return open
 end
 
+# A repeated panel can differ at any of its corners through roundoff.
+# A near copy alone must not switch the neighboring open fan to the
+# crossed-wall rule. Retain exact contact reports and check every other
+# crossing. The squared displacement limit is 2^-84 times the smaller
+# squared minimum altitude. Each matching corner is then unique.
+function repeated_panel(X,a,b)
+    p,q,r,s,t,u = integer_frame(X[a[1]],X[a[2]],X[a[3]],X[b[1]],X[b[2]],X[b[3]])
+    function limit(i,j,k)
+        x,y,z = j-i,k-i,k-j
+        n = cross(x,y)
+        width = max(dot(x,x),dot(y,y),dot(z,z))
+        return div(dot(n,n),width) >> 84
+    end
+    bound = min(limit(p,q,r),limit(s,t,u))
+    near(v,w) = dot(v-w,v-w) <= bound
+    return all(v -> any(w -> near(v,w),(s,t,u)),(p,q,r))
+end
+
 # Only inspect panels already implicated by the contact search.
 function crossed_vertices(X,F,contact)
     crossed = falses(length(X))
@@ -178,6 +196,7 @@ function crossed_vertices(X,F,contact)
         a,b = F[ids[i]],F[ids[j]]
         all(v -> crossed[v],a) && all(v -> crossed[v],b) && return
         crosses_cores(X,a,b,true) || return
+        repeated_panel(X,a,b) && return
         for v in (a...,b...)
             crossed[v] = true
         end

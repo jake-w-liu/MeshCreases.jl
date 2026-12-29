@@ -243,37 +243,57 @@ function pitch_turn!(jumps,P,tol)
     end
 end
 
-# On a ruled Möbius strip assume that the two ends of a cross section are half
-# a circuit apart on the single boundary. Require a monotone chain of
-# panel sides between every such pair. Each triangle must span exactly
-# two consecutive chains. No global surface normal enters this test.
+# Identify a single outer circuit only if it has more sides than
+# all other circuits together. An opening that touches the rim or
+# branches at a vertex cannot supply an independent section.
+function strip_outline(rim)
+    all(v -> length(v)==2,values(rim)) || return
+    seen = Set{Int}()
+    for start in keys(rim)
+        start in seen && continue
+        cycle = Int[]
+        u,v = 0,start
+        while !(v in seen)
+            push!(cycle,v)
+            push!(seen,v)
+            a,b = rim[v]
+            u,v = v,a==u ? b : a
+        end
+        v==start || return
+        2length(cycle)>length(rim) && return cycle
+    end
+    return nothing
+end
+
+# Ends of a section on a ruled Möbius strip are half a circuit apart.
+# Require an unbroken chain of observed sides between every pair.
+# A hole can expose a side of this chain, but no chain may cross it.
+# Every observed triangle must span exactly two consecutive chains.
 function strip_stations(m, faces, edges, tol, straight)
     X = m.points
     rim = Dict{Int,Vector{Int}}()
+    for e in edges
+        m.neighbors[e][2] in (BORDER,GAP) || continue
+        a,b = m.edges[e]
+        push!(get!(Vector{Int},rim,a),b)
+        push!(get!(Vector{Int},rim,b),a)
+    end
+    cycle = strip_outline(rim)
+    isnothing(cycle) && return
+    # Four neighbors on either side, with no sample used twice.
+    n,r = divrem(length(cycle),2)
+    n >= 9 && r == 0 || return
+    outer = Set(cycle)
     links = Dict{Int,Vector{Tuple{Int,Int}}}()
     for e in edges
         a,b = m.edges[e]
-        if m.neighbors[e][2] == BORDER
-            push!(get!(Vector{Int},rim,a),b)
-            push!(get!(Vector{Int},rim,b),a)
-        else
-            push!(get!(Vector{Tuple{Int,Int}},links,a),(b,e))
-            push!(get!(Vector{Tuple{Int,Int}},links,b),(a,e))
+        if a in outer && m.neighbors[e][2] in (BORDER,GAP)
+            m.neighbors[e][2]==GAP && return
+            continue
         end
+        push!(get!(Vector{Tuple{Int,Int}},links,a),(b,e))
+        push!(get!(Vector{Tuple{Int,Int}},links,b),(a,e))
     end
-    # Four neighbors on either side, with no sample used twice.
-    n,r = divrem(length(rim),2)
-    n >= 9 && r == 0 && all(v -> length(v)==2,values(rim)) || return
-    cycle = Int[]
-    start = first(keys(rim))
-    u,v = 0,start
-    for k in 1:2n
-        push!(cycle,v)
-        a,b = rim[v]
-        u,v = v,a == u ? b : a
-        v == start && k < 2n && return
-    end
-    v == start || return
     station = Dict{Int,Int}()
     rails = Dict{Int,Int}()
     offsets = zeros(Vec3,n)
@@ -349,7 +369,7 @@ function strip_stations(m, faces, edges, tol, straight)
         i > 0 && (j-i == 1 || (i==1 && j==n)) || return
         count(e -> haskey(rails,e),m.facet_edges[f]) == 1 || return
     end
-    return X[cycle],rails,offsets
+    return X[cycle],rails,offsets,length(cycle)<length(rim)
 end
 
 # Fit each one-sided tangent with polynomials of degrees one through
@@ -502,19 +522,24 @@ function nonorientable_turns!(fit,angle,E)
         # A gap or a hole limits the neighborhood like an open side.
         # Preserve its ray choice and examine the regular interior
         # without extending a strip through the missing data.
-        interrupted = any(e -> m.neighbors[e][2] in (GAP,HOLE),edges)
+        interrupted = any(e -> m.neighbors[e][2]==HOLE,edges)
         ribbon = interrupted ? nothing : strip_stations(m,faces,edges,tol,E.settings.straight)
+        observed = nothing
         if !isnothing(ribbon)
-            P,rails,offsets = ribbon
+            P,rails,offsets,perforated = ribbon
             jumps = [strip_jump(P,offsets,k,tol) for k in 1:(length(P)÷2)]
             if !any(isnothing,jumps)
                 pitch_turn!(jumps,P,tol)
-                for e in edges
-                    m.neighbors[e][2] == BORDER && continue
-                    fit[e] = :strip
-                    angle[e] = haskey(rails,e) ? jumps[rails[e]] : 0.0
+                if perforated
+                    observed = (rails,jumps)
+                else
+                    for e in edges
+                        m.neighbors[e][2] == BORDER && continue
+                        fit[e] = :strip
+                        angle[e] = haskey(rails,e) ? jumps[rails[e]] : 0.0
+                    end
+                    continue
                 end
-                continue
             end
         end
         # On an unstructured sheet follow the first rows across the
@@ -528,6 +553,16 @@ function nonorientable_turns!(fit,angle,E)
             turn = walls.stops[i] ? abs(u.turns[i]) : 0.0
             angle[e] = fit[e] === :lifted ? min(angle[e],turn) : turn
             fit[e] = :lifted
+        end
+        # Keep the local two-sided tests around every opening. A
+        # sampled section may reveal a weaker fold missed by either
+        # first row. Only raise its estimate on existing inner sides.
+        if !isnothing(observed)
+            rails,jumps = observed
+            for (e,k) in rails
+                fit[e] === :lifted || continue
+                angle[e] = max(angle[e],jumps[k])
+            end
         end
     end
 end
