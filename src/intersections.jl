@@ -163,9 +163,23 @@ function contact_beyond_border(P,Q,a,b,tol)
     return possible_contact((p,v,w),Q,tol) || possible_contact((p,w,q),Q,tol)
 end
 
+# A common point of the two projected triangles can be followed
+# away from the apex to an opposite side. The separation normal to
+# that side's plane is at most sin(angle) times the other triangle's
+# diameter. Projection along the dominant coordinate of the normals
+# costs at most another sqrt(3) up to roundoff. The diameter is at
+# most sqrt(3) times the largest coordinate span. Round the factor
+# up to four and allow for the local frame and both dot products.
+function near_opposite(P,Q)
+    u,v = panel_vectors(P),panel_vectors(Q)
+    extent = max(largest_coordinate(P),largest_coordinate(Q))
+    guard = 4ARM_ROUNDOFF*largest_coordinate(v) + 32eps()*extent
+    return contact_axes(P,Q,u,v,guard)
+end
+
 function contact_faces(X, F, tol,
                        same_side=(a,b,c,d) -> panel_kind(X[a],X[b],X[c],X[d]) === :overlap;
-                       matched=nothing)
+                       matched=nothing, source=X)
     contact = falses(length(F))
     function opposite(t, v)
         k = next_side(findfirst(==(v), t))
@@ -186,20 +200,29 @@ function contact_faces(X, F, tol,
         else
             P,Q = map(v -> X[v],a),map(v -> X[v],b)
             if iszero(shared)
-                possible_contact(P,Q,tol) || return
+                direct = possible_contact(P,Q,tol)
             else
-                # When the apex is shared, any additional intersection must
-                # reach the opposite side of at least one triangle.
+                # Any intersection beyond the common apex must reach
+                # the opposite side of at least one triangle.
                 v = a[findfirst(k -> k in b, a)]
-                (possible_contact(opposite(a,v),Q,tol) ||
-                 possible_contact(P,opposite(b,v),tol)) || return
+                direct = possible_contact(opposite(a,v),Q,tol) ||
+                         possible_contact(P,opposite(b,v),tol)
             end
-            if !isnothing(matched)
+            if direct && !isnothing(matched)
                 x,y = matched[i],matched[j]
                 if count(v -> v in y,x) > shared
-                    (contact_beyond_border(P,Q,x,y,tol) ||
-                     contact_beyond_border(Q,P,y,x,tol)) || return
+                    direct = contact_beyond_border(P,Q,x,y,tol) ||
+                             contact_beyond_border(Q,P,y,x,tol)
                 end
+            end
+            if !direct
+                shared == 1 || return
+                # Projection of the reduced triangles can overlap even
+                # when both opposite sides miss the 3D contact band.
+                # Test that case against the original vertex positions.
+                # The wider filter alone must never create a contact.
+                (near_opposite(opposite(a,v),Q) || near_opposite(opposite(b,v),P)) || return
+                crosses_cores(source,a,b,true) && !repeated_panel(source,a,b) || return
             end
         end
         contact[i] = contact[j] = true

@@ -165,3 +165,50 @@ end
         end
     end
 end
+
+@testset "A common corner and a rounded crossing" begin
+    # The second triangle lies in z = h*(x+y)/(9/64). At (1/32,1/32)
+    # both projected triangles are strictly inside their 0.001 rims.
+    # The opposite edges miss the other face in 3D for nonzero h.
+    F = [(1,2,3),(1,4,5),(1,6,7)]
+    heights = (0.,0x1p-48,0x1p-46,0x1p-45,-0x1p-46,-0x1p-45)
+    for h in heights, scale in (1.,0x1p-24,0x1p24), reverse_order in (false,true)
+        X = Point[(0,0,0),(1/8,0,0),(0,1/8,0),(1/8,1/64,h),
+                  (1/64,1/8,h),(-1,0,0),(0,-1,0)]
+        if reverse_order
+            X = [Point(1-z,1+x,y-1) for (x,y,z) in X]
+        end
+        X .*= scale
+        G = reverse_order ? reverse.(reverse(F)) : F
+        # The sine is sqrt(2)*abs(h)/hypot(9/64,sqrt(2)*h).
+        hit = abs(h) <= 0x1p-46
+        @test MC.crosses_cores(X,F[1],F[2],true) == hit
+        @test MC.crosses_cores(X,F[1],F[2]) == iszero(h)
+        @test isempty(mesh_issues(X,G).interior_intersections) == !iszero(h)
+        Y,_ = MC.local_frame(X)
+        for source in (X,Y)
+            contact = MC.contact_faces(Y,G,128eps();source)
+            @test contact == [hit && 6 ∉ f for f in G]
+            @test MC.crossed_vertices(X,G,contact) == [hit,hit,hit,hit,hit,false,false]
+        end
+        A = MeshAnalysis(X,G)
+        s = decide(A,scale/8)
+        patch = findall(e -> maximum(e) <= 5,s.edges)
+        @test length(patch)==6
+        @test A.crossed[patch] == fill(hit,6)
+        @test (A.reason[patch] .=== :joint) == fill(hit,6)
+        if hit
+            @test all(==(:undecided),s.decision[patch])
+            @test all(s.ray[patch])
+        end
+    end
+
+    # A common apex by itself and an almost flat change in direction
+    # do not imply overlap. The second triangle lies across y=0.
+    for h in heights
+        X = Point[(0,0,0),(1/8,0,0),(0,1/8,0),(1/8,-1/64,h),(1/64,-1/8,h)]
+        @test !MC.crosses_cores(X,F[1],F[2],true)
+        @test !any(MC.contact_faces(X,F[1:2],128eps()))
+        @test !any(MeshAnalysis(X,F[1:2]).crossed)
+    end
+end

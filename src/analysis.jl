@@ -793,7 +793,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
             # Keep both checks on the complete wall and on the original
             # triangles away from each corresponding corner or border.
             matched = stitched_shell(b,Y,faces; local_contact=true)
-            contact = contact_faces(Y,faces,128eps(),same_side; matched)
+            contact = contact_faces(Y,faces,128eps(),same_side; matched, source)
             if !isnothing(matched)
                 contact .|= contact_faces(b.mesh.points,matched,128eps())
                 border_junctions!(reason,incidence,faces,index,length(Y))
