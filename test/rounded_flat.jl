@@ -502,3 +502,128 @@ end
         end
     end
 end
+
+@testset "Projected corner margins on a skew sheet" begin
+    # A long side can have a large three-dimensional cross product
+    # and still reverse its projection under a half-step displacement.
+    a=Point(16,0,0)
+    b=Point(0,.5,16)
+    n=Point(0,0,1)
+    @test !MC.resolved_corner(a,b,n,1.)
+    @test MC.resolved_corner(a,b,n,.01)
+    @test !MC.resolved_corner(b,a,n,.01)
+    @test !MC.resolved_corner(a,b,zero(n),1.)
+
+    # Every corner on this patch retains its orientation, including
+    # those near the low point. The fold runs through column eight.
+    u=Point(9,3,-3)
+    v=Point(6,12,0)
+    X=[(u*i+v*j+Point(0,0,round(.6i^2+.31i*j-.7j^2-2.8abs(i-1))))/64
+       for j=-5:5 for i=-6:6]
+    F=NTuple{3,Int}[]
+    for j=1:10,i=2:13
+        k=13j+i
+        append!(F,((k-14,k-13,k),(k-14,k,k-1)))
+    end
+    target=Set((8+j*13,21+j*13) for j=0:9)
+    Q=(@SMatrix [1. 2. 2.;2. -2. 1.;2. 1. -2.])/3
+    for points in (X,[Q*p .+ 7. for p in X])
+        analysis=MeshAnalysis(points,F)
+        for λ in (.06,2.2)
+            s=decide(analysis,λ)
+            interior=findall(!=(:boundary),s.kind)
+            @test Set(minmax(s.edges[i]...) for i in interior if s.ray[i])==target
+            @test all(i->s.decision[i]===:undecided,interior)
+            @test all(i->s.kind[i]!=:boundary || s.ray[i],eachindex(s.edges))
+        end
+    end
+end
+
+@testset "Oblique steps in a rotated cubic grid" begin
+    # The two steps in the first six layouts need not be parallel
+    # to a coordinate axis. Some lengths admit several orientations.
+    function patch(a,b,c,d,role)
+        X=Point[]
+        F=NTuple{3,Int}[]
+        for j=-6:6,i=-8:8
+            z=1.2*(i^2-.99abs(i)) + .82j^2 + .201j*i + .076i^2*j
+            role==2 && (z-=2.45abs(i-3))
+            role==3 && (z=.58i^2+1.12j^2+.32i*j)
+            push!(X,Point(a*i+c*j,b*i+d*j,round(z))/256)
+            (i==-8 || j==-6) && continue
+            v=length(X)
+            append!(F,((v-18,v-17,v),(v-18,v,v-1)))
+        end
+        return X,F
+    end
+    rng=Xoshiro(318265)
+    steps=((31,7,4,33),(32,3,5,32),(37,0,1,29),(33,2,-6,32),
+           (24,1,7,40),(51,5,-11,39),(21,0,0,33),(37,3,-3,37))
+    for abcd in steps,role=1:3
+        X,F=patch(abcd...,role)
+        Q=Matrix(qr(randn(rng,3,3)).Q)
+        Y=[Point(Q*p).+2. for p in X]
+        a,b=MeshAnalysis(X,F),MeshAnalysis(Y,F)
+        columns=role==1 ? (9,) : role==2 ? (9,12) : ()
+        expected=Set((i+17j,i+17j+17) for j=0:11 for i in columns)
+        for λ in (.06,2.2)
+            s,t=decide(a,λ),decide(b,λ)
+            @test s.edges==t.edges
+            @test s.ray==t.ray
+            @test s.decision==t.decision
+            @test s.reason==t.reason
+            inside=findall(!=(:boundary),t.kind)
+            @test Set(minmax(t.edges[i]...) for i in inside if t.ray[i])==expected
+            @test all(i->t.decision[i]===:undecided,inside)
+            @test all(i->t.kind[i]!=:boundary || t.ray[i],eachindex(t.edges))
+        end
+    end
+end
+
+@testset "Recover a grid when no side follows its axes" begin
+    rng=Xoshiro(903165)
+    E=Tuple{Int,Int}[]
+    for j=0:10,i=1:13
+        k=13j+i
+        i>1 && push!(E,(k-1,k))
+        j>0 && push!(E,(k-13,k))
+        i>1 && j>0 && push!(E,(k-14,k))
+    end
+    # The same step can have nonzero integer components in all
+    # three coordinates. Its squared length can exceed the side count.
+    for c in (Point(0,0,1),Point(1,0,1),Point(1,1,1),Point(1,0,2),
+              Point(2,1,3),Point(-3,2,5),Point(13,7,21),Point(12,-7,15))
+        for k in 1:48
+            h=ldexp(1.,-rand(rng,6:11))
+            scale=norm(c)>10 ? 8 : 1
+            a=Point(scale*rand(rng,24:60),rand(rng,-12:12),rand(rng,-3:3))
+            b=Point(rand(rng,-12:12),scale*rand(rng,24:60),rand(rng,-3:3))
+            W=[a*i+b*j+c*round(.6i^2+.31i*j-.7j^2-2.8abs(i-1)) for j=-5:5 for i=-6:6]
+            Q=Matrix(qr(randn(rng,3,3)).Q)
+            origin=iseven(k) ? 64. : 0.
+            Y=[Point(Q*(h*v)).+origin for v in W]
+            X,q=MC.local_frame(Y)
+            step=ldexp(h,q)
+            noise=max(ldexp(eps(maximum(p->maximum(abs,p),Y)),q),eps(2.))
+            shuffle!(rng,E)
+            m=(;points=X,edges=E)
+            g=MC.rotated_storage(m,1.e-6,noise)
+            @test !isnothing(g)
+            isnothing(g) && continue
+            @test g.step==step
+            @test all(E) do (i,j)
+                u=g.records[i]-g.records[j]
+                v=W[i]-W[j]
+                dot(u,u)==dot(v,v)
+            end
+            X[4]+=step*Point(.03,-.04,.05)
+            @test isnothing(MC.rotated_storage(m,1.e-6,noise))
+        end
+    end
+    # A pair may match even though no trial frame fits all the
+    # points. A rejected fit cannot be used to assign coordinates.
+    pair=[Point(1,0,0),Point(2,3,4)]
+    @test isnothing(MC.oblique_axes(pair,R->nothing))
+    @test isnothing(MC.oblique_axes([pair[1],2pair[1]],identity))
+    @test isnothing(MC.oblique_axes([pair[1],Point(1,2.0^25,1)],identity))
+end

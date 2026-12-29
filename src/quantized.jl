@@ -594,7 +594,7 @@ end
 # a unit vector. Try the remaining directions in increasing order
 # of length. Check integer coordinates in this frame before the
 # full fit to all the vertices.
-function strided_axes(refs)
+function strided_axes(refs,fit)
     for i in sortperm(refs;by=v->dot(v,v))
         u=refs[i]
         iszero(u) && continue
@@ -606,13 +606,79 @@ function strided_axes(refs)
             c=normalize(c)
             R=hcat(a,cross(c,a),c)
             if all(v->norm(R'*v-round.(R'*v))<.125,refs)
-                return R
+                proposal=fit(R)
+                isnothing(proposal) || return proposal
             end
         end
     end
     return nothing
 end
 
+# Match two observed directions with an integer pair of the same
+# lengths and scalar product. The orthogonal frame takes a proposed
+# integer pair to the two observations. Both signs of the normal are
+# possible. Only a successful fit to the full mesh ends the search.
+function match_pair(refs,fit,u,v,U,V)
+    a=normalize(u)
+    c=normalize(cross(u,v))
+    b=cross(c,a)
+    x=normalize(U)
+    z=normalize(cross(U,V))
+    y=cross(z,x)
+    for normal in (z,-z)
+        R=hcat(a,b,c)*hcat(x,y,normal)'
+        all(w->norm(R'*w-round.(R'*w))<.125,refs) || continue
+        proposal=fit(R)
+        isnothing(proposal) || return proposal
+    end
+    return nothing
+end
+
+# Signed permutations let us write the first integer triple as
+# x >= y >= z >= 0. For the second triple (i,j,k), choosing k fixes
+# xi+yj and (xj-yi)^2. Test the two possible signs by exact division.
+function oblique_axes(refs,fit)
+    u=zero(Vec3)
+    v=zero(Vec3)
+    for w in refs
+        iszero(w) && continue
+        (iszero(u) || dot(w,w)<dot(u,u)) && (u=w)
+    end
+    iszero(u) && return nothing
+    for w in refs
+        norm(cross(u,w))>.5 || continue
+        (iszero(v) || dot(w,w)<dot(v,v)) && (v=w)
+    end
+    iszero(v) && return nothing
+    s,t,f=dot(u,u),dot(v,v),dot(u,v)
+    # Round only when the products in the Gram determinant retain
+    # fractional bits. This bounds both searches even on ill-conditioned data.
+    s*t<=2.0^46 || return nothing
+    n,m,d=round(Int64,s),round(Int64,t),round(Int64,f)
+    maximum(abs,(n-s,m-t,d-f))<.125 && n*m>d*d || return nothing
+    for z in 0:isqrt(n÷3), y in z:isqrt((n-z*z)÷2)
+        x=isqrt(n-z*z-y*y)
+        x*x+y*y+z*z==n || continue
+        p=x*x+y*y
+        U=Vec3(x,y,z)
+        for k in -isqrt(m):isqrt(m)
+            h=d-z*k
+            D=p*(m-k*k)-h*h
+            D>=0 || continue
+            r=isqrt(D)
+            r*r==D || continue
+            for det in (r,-r)
+                i,l=divrem(x*h-y*det,p)
+                j,q=divrem(y*h+x*det,p)
+                l==q==0 || continue
+                result=match_pair(refs,fit,u,v,U,Vec3(i,j,k))
+                isnothing(result) || return result
+                r==0 && break
+            end
+        end
+    end
+    return nothing
+end
 
 # A rigid motion hides a coordinate grid but preserves the squared
 # length of each side. Test the coarsest dyadic spacing consistent
@@ -643,7 +709,7 @@ end
 # halve differences within each of the eight parity classes. Two
 # perpendicular unit vectors determine the axes up to permutation
 # and sign. Roundoff in this search can only spoil the proposal.
-function cubic_axes(V)
+function cubic_axes(V,fit=identity)
     refs=Vec3[]
     n2(v)=dot(v,v)
     a=zero(Vec3)
@@ -660,7 +726,7 @@ function cubic_axes(V)
                     a=normalize(v)
                 elseif abs(dot(v,a))<.25
                     c=normalize(cross(a,v))
-                    return hcat(a,cross(c,a),c)
+                    return fit(hcat(a,cross(c,a),c))
                 end
             end
             k=findfirst(u->mod(round(n2(v-u)),4)==0,refs)
@@ -680,7 +746,10 @@ function cubic_axes(V)
                 V[kept]=v
             end
         end
-        progress || return strided_axes(refs)
+        if !progress
+            result=strided_axes(refs,fit)
+            return isnothing(result) ? oblique_axes(refs,fit) : result
+        end
         resize!(V,kept)
         for i in 2:length(refs)
             push!(V,refs[i])
@@ -694,9 +763,16 @@ end
 function rotated_storage(m,lower,noise)
     step=metric_spacing(m,lower,noise)
     step>lower && noise<=step/1024 || return nothing
-    axes=cubic_axes([(m.points[i]-m.points[j])/step for (i,j) in m.edges])
-    isnothing(axes) && return nothing
+    V=[(m.points[i]-m.points[j])/step for (i,j) in m.edges]
+    return cubic_axes(V,R->fit_storage(m,R,step,noise))
+end
+
+function fit_storage(m,axes,step,noise)
     x=first(m.points)
+    for p in m.points
+        w=axes'*(p-x)/step
+        norm(w-round.(w))<.25 || return nothing
+    end
     records=[round.(axes'*(p-x)/step) for p in m.points]
     # Fit the translation as well. Anchoring the least squares fit
     # at a single corner magnifies rounding errors on long patches.
@@ -712,12 +788,26 @@ function rotated_storage(m,lower,noise)
     return (;step,records)
 end
 
+# The displacement of each edge vector between two rounded
+# endpoints is at most sqrt(3)*step. Expand the cross product of
+# the perturbed vectors and bound its two linear terms and the
+# product of the displacements. A positive margin keeps the sign
+# of the projected area throughout both coordinate intervals.
+function resolved_corner(a,b,n,step)
+    p,q=norm(a),norm(b)
+    r=sqrt(3.)*step
+    return dot(cross(a,b),n)>norm(n)*(r*(p+q+r)+TIE*p*q)
+end
+
 function stored_sheet(E,step,coarse,records=nothing)
     m=E.mesh
     index=warped_grid(m)
     isnothing(index) && return nothing
     p,q=size(index)
-    X=m.points[index]
+    # Use the same cell centers and units for the projection
+    # and the subsequent surface fits.
+    X=isnothing(records) ? m.points[index] : records[index]
+    width=isnothing(records) ? step : 1.
     u=sum(X[end,:]-X[1,:])/q
     v=sum(X[:,end]-X[:,1])/p
     n=cross(u,v)
@@ -727,16 +817,11 @@ function stored_sheet(E,step,coarse,records=nothing)
     for i in 1:p-1, j in 1:q-1, k in i:i+1, l in j:j+1
         a=X[i+1,l]-X[i,l]
         b=X[k,j+1]-X[k,j]
-        norm(cross(a,b))>4step*(norm(a)+norm(b)) || return nothing
-        dot(cross(a,b),n)>TIE*norm(n)*norm(a)*norm(b) || return nothing
+        resolved_corner(a,b,n,width) || return nothing
     end
     # The rounding intervals refer to the original axes. Only a
     # signed permutation and a common translation can be ignored.
-    Y = if isnothing(records)
-        [point[k]/step for point in vec(X), k in 1:3]
-    else
-        [records[i][k] for i in vec(index), k in 1:3]
-    end
+    Y=[point[k]/width for point in vec(X), k in 1:3]
     Y .-= sum(Y;dims=1)./length(X)
     x,y,B=surface_family(p,q,3)
     smooth=box_status(B,Y)

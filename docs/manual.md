@@ -297,19 +297,37 @@ perpendicular unit vectors. This search can stall if the input samples
 skip grid positions. For instance, repeatedly halving even multiples
 of three still leaves multiples of three along that axis. In that case
 the method also tests frames aligned with the remaining directions.
-It fits the orientation and translation about the sample centroid to
-avoid amplifying small errors near a corner of a long patch.
 
-It accepts the proposed coordinates only
-if one orthogonal transformation and translation carry **all** the
-integer triples back to the observed vertices within numerical precision.
-It then fits the intervals along the recovered axes. The original
+A row and a column can both run obliquely across the coordinate grid.
+In that case the search takes two independent directions and looks
+for integer triples with the same squared lengths and dot product.
+The first triple can be sorted in decreasing order with nonnegative
+entries. For each possible last component of the second triple,
+the dot product and the area of the projected parallelogram determine
+the other two components up to a reflection. The search considers
+both signs of the normal. It skips this calculation if the product
+of the two squared lengths exceeds `2^46` in grid units, where
+roundoff can obscure integer differences.
+
+Every proposed frame must fit **all** the vertices. The fit uses
+the centroid so that errors near a corner of a long patch do not
+set the translation. If a proposal fails, the search can try the next
+pair of triples. The intervals follow the axes of the fitted frame. The original
 triangle test still uses the stored coordinates and can detect tiny
 departures from coplanarity introduced by rotation.
 
 Sparse samples, a change of units or further rounding can prevent this
 reconstruction. Even an exact fit cannot establish which coordinate
 grid the author used.
+
+Before fitting a surface, the method checks that rounding preserves
+the orientation of each cell in a common projection. Let $h$ be the
+grid step. Rounding the two endpoints changes their edge vector by a
+vector of length at most $r=\sqrt{3}h$. For two edge vectors
+$a$ and $b$ meeting at a corner, the projected signed area of their
+parallelogram can therefore change by at most
+$r(\lVert a\rVert+\lVert b\rVert+r)$. Each corner must keep a positive
+margin above that bound. This check covers both possible triangulations.
 
 The fit compares a smooth cubic background with surfaces that change
 slope along a row, column or complete diagonal. It also checks for
