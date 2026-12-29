@@ -946,7 +946,10 @@ function product_interval(edges,lower,noise)
     for t in (tol,2tol,4tol)
         gaps=sort!(filter(>(t),diff(previous)))
         isempty(gaps) && break
-        if first(gaps)<base
+        # The same gap can recur with a larger error after another
+        # difference. Minimize its upper bound so rounding the less
+        # precise observation downward cannot displace a better one.
+        if first(gaps)+t<base+err
             base,err=first(gaps),t
         end
         append!(observations,((g,t) for g in gaps))
@@ -957,12 +960,35 @@ function product_interval(edges,lower,noise)
     # Merge the levels by magnitude. A large gap from a higher
     # difference can span many more cells than an original product.
     sort!(observations)
+    # A gap can span more cells than the search allows. Subtract
+    # the nearest whole multiple of it from another observation.
+    # The remainder is also an integer multiple of the squared step.
+    # A squared step larger than (r+e)/budget needs no more than
+    # budget multiples for a remainder r with error e. A step above
+    # 2e also admits at most one integer in the interval. Choose
+    # the reference that minimizes the larger of these two bounds.
+    budget=8192
+    if base+err>budget*least
+        ref,uncertainty=base,err
+        best=max((base+err)/budget,2err)
+        for (y,t) in observations
+            k=round(y/ref)
+            1<=k<=2.0^52 || continue
+            r=abs(fma(-k,ref,y))
+            e=t+k*uncertainty+eps(r)
+            r-e>least || continue
+            limit=max((r+e)/budget,2e)
+            if limit<best
+                base,err,best=r,e,limit
+            end
+        end
+    end
     # If the least gap covers d squared steps, start with the
     # interval it permits. Each longer measurement must admit
     # an integer k. Where there are several, try the one nearest
     # the center. This bounded search only proposes a spacing.
     d=1
-    while d<=8192 && base+err>d*least
+    while d<=budget && base+err>d*least
         lo,hi=max(least,(base-err)/d),(base+err)/d
         valid=true
         for (y,t) in observations

@@ -269,7 +269,12 @@ to resolve ambiguous edges before treating a ray mask as physical.
 
 The analysis also withholds seam decisions on small flat patches surrounded by
 gentle turns when neither an interior sample nor two independently
-subdivided straight borders support the plane.
+subdivided straight borders support the plane. A coordinate grid
+can also make a small turn at the border uncertain. This alone
+does not disqualify the interior of a strip if the two borders
+are straight, have no common vertex and together contain every
+vertex of the strip. Two parts of a single line do not suffice.
+The test leaves any earlier uncertainty about the interior intact.
 
 For a connected rectangular grid, the analysis can compare whole
 surfaces. It counts mesh steps from opposite sides to find each grid
@@ -312,9 +317,21 @@ a much smaller multiple. The search uses at most 80 sides spread
 over the range of lengths. The shortest sides of a tube, for example,
 can all be parallel to the axis. Three rounds of differencing give
 candidate multiples, with an allowance for rounding at each round.
-The search tests up to 8,192 multiples for the smallest resolved gap.
-On small meshes it can also try chords between vertices that share
-no side. A candidate must fit all vertices with one rigid motion.
+Even the smallest gap may span more than 8,192 squared steps.
+Subtracting a whole multiple of this gap from another measurement
+can give a much smaller remainder. The calculation also multiplies
+the uncertainty in the gap by that same integer. For a remainder
+$r$ with error bound $e$, a squared step above $(r+e)/8192$ needs
+at most 8,192 multiples. If it also exceeds $2e$, at most one
+multiple lies in the interval. The search chooses the reference
+that minimizes the larger of these two bounds. On small meshes
+it can also try chords between vertices that share no side.
+
+A candidate spacing must fit all vertices with one rigid motion.
+A flat grid has no three independent directions, so its scalar
+products may supply the only evidence of the spacing after a
+change of units. The sheet fit uses the recovered coordinates
+in the same way as for a grid detected directly.
 
 On a tapered panel, a thin triangle at the tip can make a real bend
 look like a rounding error. When either panel has interior samples,
@@ -574,12 +591,36 @@ with a gap remain separate when the separating geometry is resolved.
 A spatial tree tests triangle pairs for contacts, including crossings
 away from edge midpoints. The assembly test allows a distance
 proportional to the spans of the two panels, with an allowance for
-rounding their projections. A near contact can therefore leave a
+rounding their projections. When the floating-point test cannot
+establish a gap beyond this allowance, the test forms the axes
+again from integer coordinates and compares squared distances
+exactly. This recovers separating directions lost when two edges
+are nearly parallel. A near contact can therefore leave a
 decision open even when the exact intersection test reports a gap.
-The method checks whole sides for incidence
-and uses the stitched geometry to evaluate the surrounding wall. Several
-reported sides can map to one stitched side. Count a physical ray only
-once.
+The method checks whole sides for incidence and uses the stitched
+geometry to evaluate the surrounding wall. Several reported sides
+can map to one stitched side. Count a physical ray only once.
+
+Separately exported patches can form a closed surface while their
+edges disagree slightly. A change of units can then cause two
+corners to coincide or make two triangles intersect very close
+to a border. For coordinates with a large common offset, subtract
+a nearby origin before changing units. Keep the original coordinates
+for exact incidence checks.
+
+To distinguish a border discrepancy from a crossing into the wall,
+the selector checks for a complete closed surface after joining
+the patches. Each original triangle must correspond to one face,
+each side must have two incident faces and every join must be
+unambiguous. Each corner may move by at most the square root of
+machine epsilon times its triangle’s smallest altitude. The check
+retains contacts on the joined surface and tests the original
+triangles outside a narrow strip along each matching side or
+corner. The strip spans the same fraction of the distance to the
+opposite vertices. A possible opening can still leave the edges
+along it undecided. If more than two open sides end at the same
+stored vertex, the selector also withholds marks touching that
+junction.
 
 A triangle repeated with the same three stored positions counts once
 when grouping parts, finding open borders and counting the walls at a

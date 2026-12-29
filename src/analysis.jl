@@ -109,7 +109,7 @@ end
 # every edge of the input remains a boundary. Treat the join as a model
 # of the wall only with complete, one-to-one facet correspondence,
 # unique double incidence, no loose ends and negligible motion.
-function stitched_shell(b, Y, faces)
+function stitched_shell(b, Y, faces; local_contact=false)
     c = b.connection
     c.joined > 0 && iszero(c.refused) || return nothing
     m = b.mesh
@@ -122,10 +122,20 @@ function stitched_shell(b, Y, faces)
     all(p -> p[1] != p[2],m.edges) || return nothing
     welded = [map(i -> c.vertex[i],t) for t in faces]
     for t in faces
+        # A second use of a complete correspondence is to test how
+        # far a contact extends into the panels beside an opening.
+        # Limit motion at each corner by the smallest altitude of
+        # that triangle. This test does not certify the opening.
+        limit = radii
+        if local_contact
+            a,b0,d = map(i -> Y[i],t)
+            h = norm(cross(b0-a,d-a))/max(norm(b0-a),norm(d-a),norm(d-b0))
+            limit = sqrt(eps()) * h
+        end
         for k in 1:3
             i,j = t[k],t[next_side(k)]
             displacement = norm(Y[i]-m.points[c.vertex[i]])
-            displacement <= min(radii,norm(Y[i]-Y[j])/128) || return nothing
+            displacement <= min(limit,norm(Y[i]-Y[j])/128) || return nothing
         end
     end
     return welded
@@ -155,6 +165,27 @@ function uncertain_borders!(reason,incidence,Y,faces,index,tolerance)
         end
     end
     return
+end
+
+# On a patch with one fan, at most two boundary sides end at a
+# vertex. Separately sampled patches can agree on one vertex yet
+# disagree on both neighboring endpoints. A rounded coincidence
+# must not settle the physical marks touching such a junction.
+function border_junctions!(reason,incidence,faces,index,n)
+    degree = zeros(Int,n)
+    for t in faces, k in 1:3
+        a,b = t[k],t[next_side(k)]
+        incidence[index(a,b)] == 1 || continue
+        degree[a] += 1
+        degree[b] += 1
+    end
+    any(>(2),degree) || return
+    for t in faces, k in 1:3
+        a,b = t[k],t[next_side(k)]
+        if degree[a]>2 || degree[b]>2
+            reason[index(a,b)] = :joint
+        end
+    end
 end
 
 # A hanging-vertex split can turn two distinct input borders into one
@@ -758,8 +789,18 @@ function MeshAnalysis(points, triangles; settings=Settings())
             end
             return kind === :overlap || turn >= pi-ARM_ROUNDOFF
         end
-        contact = isnothing(shell) ? contact_faces(Y,faces,128eps(),same_side) :
-                                     contact_faces(b.mesh.points,shell,128eps())
+        if isnothing(shell)
+            # Keep both checks on the complete wall and on the original
+            # triangles away from each corresponding corner or border.
+            matched = stitched_shell(b,Y,faces; local_contact=true)
+            contact = contact_faces(Y,faces,128eps(),same_side; matched)
+            if !isnothing(matched)
+                contact .|= contact_faces(b.mesh.points,matched,128eps())
+                border_junctions!(reason,incidence,faces,index,length(Y))
+            end
+        else
+            contact = contact_faces(b.mesh.points,shell,128eps())
+        end
         if isnothing(shell)
             # Retain the actual openings. A near match can be either a gap
             # or separate exports of the same wall border.

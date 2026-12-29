@@ -72,22 +72,59 @@ end
 
 # Use the separating axes of the two triangles. Edge-normal axes cover
 # the coplanar case. A zero axis supplies no separating information.
-@inline function separates(u, P, Q, tol)
+@inline function projection_gap(u, P, Q)
     a, b, c = dot(u,P[1]), dot(u,P[2]), dot(u,P[3])
     d, e, f = dot(u,Q[1]), dot(u,Q[2]), dot(u,Q[3])
-    return max(min(a,b,c)-max(d,e,f), min(d,e,f)-max(a,b,c)) > tol*norm(u)
+    return max(min(a,b,c)-max(d,e,f), min(d,e,f)-max(a,b,c))
 end
+
+@inline function separates(u, P, Q, tol::AbstractFloat)
+    r = norm(u)
+    isfinite(r) && r >= floatmin(Float64) || return false
+    threshold = tol*r
+    return threshold >= floatmin(Float64) && projection_gap(u,P,Q) > threshold
+end
+
+# The two projections and the squared axis length are integers in
+# the same coordinate frame. Compare distances without a square root.
+function separates(u, P, Q, radius2::Rational{BigInt})
+    gap = projection_gap(u,P,Q)
+    return gap > 0 && gap^2 * denominator(radius2) > dot(u,u) * numerator(radius2)
+end
+
+panel_vectors(P) = (P[2]-P[1], P[3]-P[2], P[1]-P[3])
+
 function possible_contact(P, Q, tol)
-    u = (P[2]-P[1], P[3]-P[2], P[1]-P[3])
-    v = (Q[2]-Q[1], Q[3]-Q[2], Q[1]-Q[3])
-    if tol isa AbstractFloat
-        # The box search pads each panel by a fraction of its span.
-        # Use the same combined distance on separating axes. A fixed
-        # distance in a power-of-two frame changes with the input units.
-        # Keep room for rounding both projections far from the origin.
-        radius = tol * (largest_coordinate(u) + largest_coordinate(v))
-        tol = max(radius, 8eps() * max(largest_coordinate(P), largest_coordinate(Q)))
-    end
+    return contact_axes(P,Q,panel_vectors(P),panel_vectors(Q),tol)
+end
+
+function possible_contact(P, Q, tol::AbstractFloat)
+    u, v = panel_vectors(P), panel_vectors(Q)
+    extent = max(largest_coordinate(P),largest_coordinate(Q))
+    iszero(extent) && return true
+    # The box search pads both panels, each by a fraction of its span.
+    # Keep the allowance for rounding projections away from the origin.
+    radius = max(tol*(largest_coordinate(u)+largest_coordinate(v)),8eps()*extent)
+    # A wide gap on any computed axis proves separation. Allow for the
+    # two three-term dot products (each below 4 eps * extent * norm)
+    # and rounding the threshold. A cross product of nearly parallel
+    # edges can lose its direction and conceal a gap on the true axis.
+    guard = 16eps()*extent + 8eps()*radius
+    contact_axes(P,Q,u,v,radius+guard) || return false
+    return exact_panel_contact(P,Q,tol)
+end
+
+function exact_panel_contact(P, Q, tol)
+    a,b,c,d,e,f = integer_frame(P...,Q...)
+    A,B = (a,b,c),(d,e,f)
+    u,v = panel_vectors(A),panel_vectors(B)
+    span = largest_coordinate(u)+largest_coordinate(v)
+    extent = max(largest_coordinate(A),largest_coordinate(B))
+    radius = max(Rational{BigInt}(tol)*span,Rational{BigInt}(8eps())*extent)
+    return contact_axes(A,B,u,v,radius^2)
+end
+
+function contact_axes(P,Q,u,v,tol)
     n, m = cross(u[1],u[2]), cross(v[1],v[2])
     (separates(n,P,Q,tol) || separates(m,P,Q,tol)) && return false
     for i in 1:3
@@ -104,8 +141,31 @@ function possible_contact(P, Q, tol)
     return true
 end
 
+# When two independently sampled patches meet, a rounding error at
+# the border can make their panels cross in either direction. Check
+# the original panels outside a narrow band of the matching feature.
+# In barycentric coordinates the cut is at a fraction sqrt(eps())
+# of the way from the matching vertices to the opposite vertices.
+# A cut parallel to the matching edge leaves a triangle. A cut at
+# a matching vertex leaves a quadrilateral, tested in two pieces.
+function contact_beyond_border(P,Q,a,b,tol)
+    shared = map(v -> v in b,a)
+    n = count(shared)
+    n in (1,2) || return true
+    i = findfirst(==(n==1),shared)
+    j = next_side(i)
+    u,v,w = P[i],P[j],P[next_side(j)]
+    cut(x,y) = x + sqrt(eps())*(y-x)
+    if n == 2
+        return possible_contact((u,cut(v,u),cut(w,u)),Q,tol)
+    end
+    p,q = cut(u,v),cut(u,w)
+    return possible_contact((p,v,w),Q,tol) || possible_contact((p,w,q),Q,tol)
+end
+
 function contact_faces(X, F, tol,
-                       same_side=(a,b,c,d) -> panel_kind(X[a],X[b],X[c],X[d]) === :overlap)
+                       same_side=(a,b,c,d) -> panel_kind(X[a],X[b],X[c],X[d]) === :overlap;
+                       matched=nothing)
     contact = falses(length(F))
     function opposite(t, v)
         k = next_side(findfirst(==(v), t))
@@ -133,6 +193,13 @@ function contact_faces(X, F, tol,
                 v = a[findfirst(k -> k in b, a)]
                 (possible_contact(opposite(a,v),Q,tol) ||
                  possible_contact(P,opposite(b,v),tol)) || return
+            end
+            if !isnothing(matched)
+                x,y = matched[i],matched[j]
+                if count(v -> v in y,x) > shared
+                    (contact_beyond_border(P,Q,x,y,tol) ||
+                     contact_beyond_border(Q,P,y,x,tol)) || return
+                end
             end
         end
         contact[i] = contact[j] = true

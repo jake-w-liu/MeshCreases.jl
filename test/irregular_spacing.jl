@@ -131,3 +131,35 @@ end
         @test all(e->MC.is_inner(E.mesh,e) && !E.flat[e],findall(blocked))
     end
 end
+
+@testset "Sheet fits use the spacing recovered from side products" begin
+    # The first two grids are planar. The second stays exactly
+    # representable when multiplied by 1,000. The remaining sheets
+    # have one change in tangent on the center column. In the third,
+    # even after differencing the shortest gap between distinct
+    # scalar products spans 25,001 squared coordinate steps.
+    R=SMatrix{3,3}(Matrix(qr(randn(MersenneTwister(77),3,3)).Q))
+    I3=SMatrix{3,3}(1.0I)
+    for (a,b,k,c) in ((15,16,1,0),(2401,2401,0,0),(25001,30001,0,3000),
+                     (25001,30001,0,3001),(30001,35001,0,3000))
+        P=[Point(a*i+j,k*i+b*j,c*max(0,i)+((c+1)÷2)*j^2) for j=-5:5 for i=-5:5]
+        for back in (false,true)
+            F=NTuple{3,Int}[]
+            for j=0:9,i=0:9
+                v=1+i+11j
+                append!(F,back ? ((v,v+1,v+11),(v+1,v+12,v+11)) :
+                                 ((v,v+1,v+12),(v,v+12,v+11)))
+            end
+            target=Set((i,i+11) for i=6:11:105 if c!=0)
+            for (Q,u) in ((I3,1.),(I3,1000.),(I3,.001),(R,.001),(R,1/.0254))
+                A=MeshAnalysis([Q*(p*u) for p in P],F)
+                s=decide(A,iszero(c) ? 10u : 10u*a)
+                core=findall(!=(:boundary),s.kind)
+                @test length(core)==280
+                @test count(s.ray)==40+length(target)
+                @test Set(minmax(s.edges[i]...) for i in core if s.ray[i])==target
+                @test all(i->s.decision[i]===:undecided,core)
+            end
+        end
+    end
+end

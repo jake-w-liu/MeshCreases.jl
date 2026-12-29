@@ -77,6 +77,8 @@ end
     # The flat region is a trapezoid. Its two opposite sides can
     # carry independent samples, or just one of them can. The outer
     # annulus bends down along the entire perimeter.
+    Q = @SMatrix [-1. 2. 2.; 2. -1. 2.; 2. 2. -1.]
+    R = Q/3
     for (nl,nr) in ((2,1),(6,1),(1,4),(2,2),(6,2),(3,7)), slope in (0.,.21)
         rail(x,y)=Point(x*(1+slope*y),y,0.)
         X=vcat([rail(-1.,2i/nl-1) for i in 0:nl],
@@ -102,8 +104,9 @@ end
             a,b=rim[k],rim[mod1(k+1,n)]
             append!(F,((a,a+n,b+n),(a,b+n,b)))
         end
-        for (Y,T) in ((X,F),([Point(p[3],-p[1],p[2]) for p in X],
-                             [(a,c,b) for (a,b,c) in reverse(F)]))
+        rev=[(a,c,b) for (a,b,c) in reverse(F)]
+        for (Y,T,w) in ((X,F,.1),([Point(p[3],-p[1],p[2]) for p in X],rev,.1),
+                        ([R*p*1000 for p in X],F,100.),([R*p*.001 for p in X],rev,.0001))
             A=MeshAnalysis(Y,T)
             g=only(A.groups)
             E=g.profile.base
@@ -116,7 +119,7 @@ end
                 @test g.unresolved[e]==(min(nl,nr)==1)
             end
             @test seen==length(inner)
-            s=decide(A,.1)
+            s=decide(A,w)
             interior=findall(e->minmax(e...) in inner,s.edges)
             @test length(interior)==length(inner)
             if min(nl,nr)==1
@@ -126,6 +129,22 @@ end
             end
         end
     end
+end
+
+@testset "Separate and complete straight borders" begin
+    X=[Point(i,j,0.) for j in (0,1) for i in 0:3]
+    rails=Dict(1=>Set(1:4),2=>Set(5:8))
+    tol=1e-9
+    @test MC.separate_rails(X,rails,8,tol)
+    @test !MC.separate_rails(X,rails,9,tol)
+    # Two adjacent segments share a corner. A straight line
+    # split across two neighbours still supplies only one rail.
+    @test !MC.separate_rails(X,Dict(1=>Set(1:4),2=>Set(4:8)),9,tol)
+    line=[Point(i,0.,0.) for i in 1:8]
+    @test !MC.separate_rails(line,rails,8,tol)
+    # Local chords can miss a turn over a longer distance.
+    arc=[Point(i,2tol*j*(i-4)^2/4,0.)+Point(0.,j,0.) for j in (0,1) for i in 0:8]
+    @test !MC.separate_rails(arc,Dict(1=>Set(1:9),2=>Set(10:18)),18,tol)
 end
 
 @testset "Coordinate intervals and changes of tangent" begin

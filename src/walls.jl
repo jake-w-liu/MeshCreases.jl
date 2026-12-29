@@ -150,7 +150,7 @@ end
 # shared power of two in every difference, even after the coordinates
 # are read as doubles. A grid is an alternative explanation for a
 # small turn. Keep the original incidence and vertex joining.
-function coarse_borders!(unresolved,E,planes,sampled,exterior,sections,joint,unit)
+function coarse_borders!(unresolved,E,planes,sampled,exterior,sections,joint,unit,strips=nothing)
     m = E.mesh
     step = Inf
     for x in m.points, v in x
@@ -178,20 +178,38 @@ function coarse_borders!(unresolved,E,planes,sampled,exterior,sections,joint,uni
     # A short exact integer description alone gives no evidence of
     # rounding. The two endpoints must be well separated even under
     # the proposed rounding radius.
-    affected = falses(length(planes.vertices))
-    model = nothing
+    index = nothing
     if !any(joint) && all(isnan,sections) &&
        all(e->!is_inner(m,e) || abs(m.turns[e])<E.settings.steepest_turn,eachindex(m.edges))
+        index = warped_grid(m)
+    end
+    noise = max(unit,eps(E.size))
+    grid = try
+        isnothing(index) ? nothing : scaled_storage(m,index,interval,noise)
+    catch err
+        err isa LinearAlgebra.LAPACKException || rethrow()
+        nothing
+    end
+    # A flat sheet has no volume from which to infer its spacing.
+    # Scalar products can still supply a frame. Determine the grid
+    # before fitting a surface, even if the coordinates also admit
+    # a much finer binary grid in the current units.
+    if isnothing(grid)
+        grid = try
+            unstructured_storage(m,interval,noise)
+        catch err
+            err isa LinearAlgebra.LAPACKException || rethrow()
+            nothing
+        end
+    end
+    if !isnothing(grid) && grid.step>interval+32noise
+        coarse = true
+        radius = (sqrt(3)/2)*grid.step
+        interval = grid.step
+        records = grid.records
+    end
+    if !isnothing(index)
         model = try
-            index = warped_grid(m)
-            noise = max(unit,eps(E.size))
-            grid = isnothing(index) ? nothing : scaled_storage(m,index,interval,noise)
-            if !isnothing(grid) && grid.step>interval+32noise
-                coarse = true
-                radius = (sqrt(3)/2)*grid.step
-                interval = grid.step
-                records = grid.records
-            end
             grid_sheet(E,interval,coarse,records,index)
         catch err
             err isa LinearAlgebra.LAPACKException || rethrow()
@@ -210,20 +228,8 @@ function coarse_borders!(unresolved,E,planes,sampled,exterior,sections,joint,uni
             end
         end
     end
-    if isnothing(model)
-        noise=max(unit,eps(E.size))
-        grid=try
-            unstructured_storage(m,interval,noise)
-        catch err
-            err isa LinearAlgebra.LAPACKException || rethrow()
-            nothing
-        end
-        if !isnothing(grid) && grid.step>interval+32noise
-            coarse=true
-            radius=(sqrt(3)/2)*grid.step
-        end
-    end
     coarse || return
+    affected = falses(length(planes.vertices))
     separate=Dict{Tuple{Int,Int},Bool}()
     for (e,(f,g)) in enumerate(m.neighbors)
         g > 0 && !E.flat[e] || continue
@@ -255,6 +261,10 @@ function coarse_borders!(unresolved,E,planes,sampled,exterior,sections,joint,uni
     end
     for (e,(f,g)) in enumerate(m.neighbors)
         g>0 && E.flat[e] && affected[planes.byface[f]] || continue
+        # A small turn at a border need not invalidate a diagonal
+        # between two independently sampled straight rails. Keep
+        # the border uncertain and preserve any earlier objection.
+        !isnothing(strips) && strips[planes.byface[f]] && continue
         unresolved[e] = true
     end
 end
@@ -308,6 +318,26 @@ function cancelled_bends!(unresolved,exterior,E,sections,planes,sampled,flat_tra
     end
 end
 
+# A pair of adjacent straight borders can meet at a corner. To
+# support the whole strip the rails must be separate, and together
+# they must account for all vertices. Test the full lines as well
+# as the local chords so a gradually turning border cannot qualify.
+function separate_rails(X, borders, n, tol)
+    length(borders)==2 || return false
+    a,b=values(borders)
+    length(a)+length(b)==n && isdisjoint(a,b) || return false
+    for (rail,other) in ((a,b),(b,a))
+        x=X[first(rail)]
+        y=X[argmax(i->norm(X[i]-x),rail)]
+        z=X[argmax(i->norm(X[i]-y),rail)]
+        d=z-y
+        limit=tol*norm(d)
+        all(i->norm(cross(X[i]-y,d))<=limit,rail) || return false
+        all(i->norm(cross(X[i]-y,d))>4limit,other) || return false
+    end
+    return true
+end
+
 # Rounding can flatten several adjacent triangles of a curved wall.
 # Two independently subdivided borders support a strip even when
 # there is no sample between them. Count only straight continuations
@@ -326,7 +356,7 @@ function flat_islands!(unresolved,E,planes,sampled)
         end
     end
     any(eligible) || return
-    first_border = zeros(Int,length(eligible))
+    borders = Dict{Int,Dict{Int,Set{Int}}}()
     ends = Dict{NTuple{3,Int},Tuple{Int,Int}}()
     tol = max(128eps(E.size),8planes.rounding)
     X = m.points
@@ -351,16 +381,21 @@ function flat_islands!(unresolved,E,planes,sampled)
         min(norm(x-y),norm(z-y)) > 4tol || continue
         norm(cross(x-y,z-y)) <= tol*norm(z-x) || continue
         for (p,q) in ((i,j),(j,i))
-            if iszero(first_border[p])
-                first_border[p] = q
-            elseif first_border[p] != q
-                eligible[p] = false
-            end
+            eligible[p] || continue
+            rails = get!(Dict{Int,Set{Int}},borders,p)
+            push!(get!(Set{Int},rails,q),a,v,b)
         end
+    end
+    strips = falses(length(eligible))
+    for (p,rails) in borders
+        length(rails)>=2 || continue
+        eligible[p] = false
+        strips[p] = separate_rails(X,rails,length(planes.vertices[p]),tol)
     end
     for (e,(f,g)) in enumerate(m.neighbors)
         g > 0 && E.flat[e] && eligible[plate[f]] && (unresolved[e] = true)
     end
+    return strips
 end
 
 # A steep turn beside a plate may come from an unsampled crease
@@ -584,9 +619,9 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source,pan
        !any(corners) && !any(generators) && !any(varying)
         plate_ridges!(exterior,unsupported,E,planes,fit,alternative,unresolved)
     end
-    flat_islands!(unresolved,E,planes,sampled)
+    strips = flat_islands!(unresolved,E,planes,sampled)
     cancelled_bends!(unresolved,exterior,E,sections,planes,sampled,flat_tracks)
-    coarse_borders!(unresolved,E,planes,sampled,exterior,sections,joint,unit)
+    coarse_borders!(unresolved,E,planes,sampled,exterior,sections,joint,unit,strips)
     bore_radius = drilled_walls!(varying,E,planes,joint)
     nonorientable_turns!(fit,angle,E)
     reaches = gap_reaches(E,sections,unit,mapping,source)
