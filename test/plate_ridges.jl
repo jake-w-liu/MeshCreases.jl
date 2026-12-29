@@ -239,3 +239,228 @@ end
         @test all(i->s.ray[i]==haskey(labels,minmax(s.edges[i]...)),eachindex(s.edges))
     end
 end
+
+@testset "Unequal sampling on a convex shell" begin
+    function cube_shell(missing)
+        X = [Point(x,y,z) for z in (-1,1) for y in (-1,1) for x in (-1,1)]
+        F = NTuple{3,Int}[]
+        mid = Dict{NTuple{2,Int},Int}()
+        for face in ((1,3,4,2),(5,6,8,7),(1,2,6,5),(3,7,8,4),(1,5,7,3),(2,4,8,6))
+            push!(X,sum(i->X[i],face)/4)
+            center = length(X)
+            for i in eachindex(face)
+                p,q = face[i],face[mod1(i+1,4)]
+                pair = minmax(p,q)
+                if pair in missing
+                    push!(F,(center,p,q))
+                else
+                    k = get!(mid,pair) do
+                        push!(X,(X[p]+X[q])/2)
+                        length(X)
+                    end
+                    push!(F,(center,p,k),(center,k,q))
+                end
+            end
+        end
+        return X,F
+    end
+
+    for missing in ((), ((1,2),), ((1,3),(5,7),(3,7),(2,6))), moved in (false,true)
+        X,F = cube_shell(missing)
+        if moved
+            X = [Point(2x+2y-z+4,-2x+y-2z,-x+2y+2z-3)/3000 for (x,y,z) in X]
+            F = [(c,b,a) for (a,b,c) in reverse(F)]
+        end
+        E = Evidence(X,F)
+        planes = MC.SurfaceModels.plates(E)
+        @test length(planes.vertices)==6
+        n = length(E.mesh.edges)
+        result = zeros(Int8,n)
+        MC.plate_ridges!(result,BitSet(),E,planes,fill(:unresolved,n),falses(n),falses(n))
+        @test count(>(0),result)==2*(12-length(missing))
+        for (e,(u,v)) in enumerate(E.mesh.edges)
+            if E.flat[e]
+                @test result[e]==(isempty(missing) ? -MC.PLATE_RIDGE : 0)
+            elseif minmax(u,v) in missing
+                @test iszero(result[e])
+            else
+                @test result[e]==MC.PLATE_RIDGE
+            end
+        end
+    end
+end
+
+@testset "Continuation of polygonal vault ridges" begin
+    # A smooth profile in each sector. Adjacent sectors meet along
+    # ridges, whereas the chords between their stations are seams.
+    function vault_mesh(n,mode)
+        tip = Point(0,0,1)
+        X = [tip]
+        F = NTuple{3,Int}[]
+        function add!(p)
+            push!(X,p)
+            return length(X)
+        end
+        function ring(level)
+            r = sinpi(level/16)
+            z = mode==:cone ? 1-r : cospi(level/16)
+            point(t) = Point(r*cospi(2t/n),r*sinpi(2t/n),z)
+            function corner(i)
+                p = point(mod(i,n))
+                mode==:shift && level==2 && mod(i,n)==0 ? p+Point(.013,.021,0) : p
+            end
+            strips = Vector{Int}[]
+            for i in 1:n
+                # Unequal subdivisions both around and between stations.
+                m = 2+mod(i+level,3)
+                mode==:rails && (m=1)
+                mode==:short && level==2 && i==1 && (m=1)
+                line = Int[]
+                for j in 0:m-1
+                    t = (j/m)^1.1
+                    v = if mode==:round
+                        point(i-1+t)
+                    else
+                        (1-t)*corner(i-1)+t*corner(i)
+                    end
+                    push!(line,add!(v))
+                end
+                push!(strips,line)
+            end
+            for i in 1:n
+                push!(strips[i],first(strips[mod1(i+1,n)]))
+            end
+            return strips
+        end
+        rows = [ring(k) for k in 1:8]
+        for side in first(rows), j in 2:length(side)
+            push!(F,(1,side[j-1],side[j]))
+        end
+        for k in 2:length(rows), i in 1:n
+            a,b = rows[k-1][i],rows[k][i]
+            p = q = 1
+            while p<length(a) || q<length(b)
+                if q==length(b) || (p<length(a) && p*(length(b)-1)<q*(length(a)-1))
+                    push!(F,(a[p],b[q],a[p+1]))
+                    p += 1
+                else
+                    push!(F,(a[p],b[q],b[q+1]))
+                    q += 1
+                end
+            end
+        end
+        center = add!(Point(0,0,0))
+        for side in last(rows), j in 2:length(side)
+            push!(F,(center,side[j],side[j-1]))
+        end
+        mode==:gap && popfirst!(F)
+        mode==:flat && (X[1]=Point(0,0,X[2][3]))
+        pairs = [(first(rows[1][i]),first(rows[2][i])) for i in 1:n]
+        return X,F,pairs
+    end
+
+    for (n,scale,moved) in ((5,1.,false),(7,.001,true),(6,1000.,true))
+        X,F,ridges = vault_mesh(n,:vault)
+        ids = collect(eachindex(X))
+        if moved
+            # Change units, rotate, translate, permute vertices, and
+            # reverse both triangle order and winding.
+            move((x,y,z)) = Point(2x+2y-z+4,-2x+y-2z,-x+2y+2z-3)/3
+            order = vcat(length(X):-2:1,length(X)-1:-2:1)
+            ids = invperm(order)
+            X = [scale*move(X[i]) for i in order]
+            F = [(ids[c],ids[b],ids[a]) for (a,b,c) in reverse(F)]
+        end
+        expected = Set((minmax(ids[1],ids[u]),minmax(ids[u],ids[v])) for (u,v) in ridges)
+        A = MeshAnalysis(X,F)
+        g = only(A.groups)
+        E = g.profile.base
+        proposals = MC.tip_continuations(E,MC.SurfaceModels.plates(E))
+        source(e) = minmax(map(i->g.original[i],E.mesh.edges[e])...)
+        @test length(proposals)==1
+        @test Set((source(i),source(j)) for fan in proposals for (i,j) in fan)==expected
+
+        # Changing a hypothesis must leave the ray and the mark as
+        # separate outputs. A cone through a single section is ambiguous.
+        s = decide(A,.08scale)
+        index = Dict(minmax(edge...)=>i for (i,edge) in enumerate(s.edges))
+        @test all(pair->s.ray[index[last(pair)]],expected)
+        @test all(pair->s.ray[index[first(pair)]],expected)
+        @test all(pair->s.decision[index[first(pair)]]!==:seam,expected)
+    end
+
+    # No straight samples, no transverse samples, an unsupported second
+    # chord, a displaced corner, a constant slope, a hole, or no tip.
+    for mode in (:round,:rails,:short,:shift,:cone,:gap,:flat)
+        X,F,_ = vault_mesh(6,mode)
+        E = Evidence(X,F)
+        @test isempty(MC.tip_continuations(E,MC.SurfaceModels.plates(E)))
+    end
+end
+
+@testset "A fan needs independent support at the requested wavelength" begin
+    # The second fan could borrow an anchor from the first if applied
+    # sequentially. The internal mesh uses the reverse of the input order.
+    function example()
+        edges = [(i,i+1) for i in 1:10]
+        reverse_edge(i) = 11-i
+        mesh = (; edges, turns=fill(.25,10))
+        E = (; mesh, parts=[(i,reverse_edge(i)) for i in eachindex(edges)])
+        s = (; edges, ray=BitVector(i in (4,5,6,10) for i in eachindex(edges)),
+             decision=fill(:undecided,10), ruling=falses(10), reason=fill(:facets,10))
+        fan = [(reverse_edge(i),reverse_edge(i+3)) for i in 1:3]
+        next = [(reverse_edge(7),reverse_edge(1)), (reverse_edge(8),reverse_edge(4)),
+                (reverse_edge(9),reverse_edge(10))]
+        return s,E,[fan,next]
+    end
+    for order in ((1,2),(2,1))
+        s,E,fans = example()
+        MC.continue_rays!(s,E,[fans[i] for i in order],.05)
+        @test findall(s.ray)==[1,2,3,4,5,6,10]
+        @test all(==(:undecided),s.decision)
+        @test all(==(:facets),s.reason)
+    end
+    for obstruction in (:anchor,:seam,:ruling,:weak,:wave,:partial,:repeat,:split)
+        s,E,fans = example()
+        obstruction==:anchor && (s.ray[5]=false)
+        obstruction==:seam && (s.decision[2]=:seam)
+        obstruction==:ruling && (s.ruling[2]=true)
+        obstruction==:weak && (E.mesh.turns[9]=.05)
+        obstruction==:wave && (s.reason[2]=:wave)
+        obstruction==:partial && pop!(E.parts)
+        obstruction==:repeat && (E.parts[2]=(2,1))
+        obstruction==:split && (E.parts[2]=(1,9))
+        before = deepcopy(s)
+        MC.continue_rays!(s,E,fans,.05)
+        @test s==before
+    end
+end
+
+@testset "Changing the first corner cannot move the section plane" begin
+    tol = 1.0e-6
+    for (d,ok) in ((0.,true),(.25,true),(.75,false))
+        Z = tol*d*[0,1,-1,0,1,-1]
+        X = [Point(cospi(i/3),sinpi(i/3),Z[i]) for i in 1:6]
+        push!(X,Point(0,0,1))
+        for shift in 0:5
+            ids = circshift(collect(1:6),shift)
+            for corners in (ids,reverse(ids))
+                @test !isnothing(MC.tip_section(X,7,corners,tol))==ok
+            end
+        end
+    end
+end
+
+@testset "A chord with two incoming sides" begin
+    X = [Point(x,y,0) for (x,y) in ((0,0),(1,0),(0,1),(.6,1),(1,1),(.58,1+9.5e-9))]
+    for branch in (false,true)
+        edges = [(3,4),(4,5)]
+        branch && push!(edges,(4,6))
+        m = (; points=X,edges,neighbors=fill((1,2),length(edges)))
+        incident = [findall(t->v in t,edges) for v in eachindex(X)]
+        planes = (; byface=[1,2])
+        for (a,b,p,q) in ((1,2,3,5),(2,1,5,3))
+            @test MC.tip_chord(m,planes,incident,1,a,b,p,q,1e-8)==!branch
+        end
+    end
+end

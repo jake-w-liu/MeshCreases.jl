@@ -178,21 +178,31 @@ function plate_ridges!(exterior,unsupported,E,planes,fit,other,unresolved)
     for (a,runs) in fans
         unsupported_tip!(unsupported,E,planes,normals,a,runs,tol)
     end
-    # A single unbroken side on the far rim can still bound the
-    # tip fan. Require repeated line samples for the ray vote only.
+    # A sample in the interior of a plane can be far below a tip.
+    # If the shell has incomplete line sampling, withhold votes on
+    # the ridges of each such plane. Other planes can still supply
+    # independent support for their common, subdivided line.
+    blocked = falses(n)
+    if !repeated
+        for e in unsupported
+            f,g = m.neighbors[e]
+            blocked[byface[f]] = blocked[byface[g]] = true
+        end
+    end
+    for ((p,q),run) in sides
+        length(run)>=2 && !blocked[p] && !blocked[q] || continue
+        for e in run
+            if eligible(e) && fit[e] in (:panel,:unresolved,:possible,:quadric)
+                exterior[e] = PLATE_RIDGE
+            end
+        end
+    end
+    # Suppressing a ray inside a plate needs the complete shell. A
+    # sparse boundary can leave an alternative continuation unresolved.
     repeated || return
     for e in eachindex(exterior)
-        eligible(e) || continue
-        if E.flat[e]
-            # A fit spanning several *other* faces can extrapolate a
-            # jump across the interior of a single supported plate.
-            if !E.creases[e] && fit[e] in (:flat,:unresolved)
-                exterior[e] = -PLATE_RIDGE
-            end
-        elseif fit[e] in (:panel,:unresolved,:possible,:quadric)
-            # A local cone fit near the apex may use just the outer
-            # rails, missing the interior samples farther down the face.
-            exterior[e] = PLATE_RIDGE
+        if eligible(e) && E.flat[e] && !E.creases[e] && fit[e] in (:flat,:unresolved)
+            exterior[e] = -PLATE_RIDGE
         end
     end
     return

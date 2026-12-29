@@ -504,6 +504,7 @@ struct AnalysisGroup
     traced::BitVector
     exterior::Vector{Int8}
     unsupported::BitSet
+    tip_fans::Vector{Vector{NTuple{2,Int}}}
     unresolved::BitVector
     generators::BitVector
     corners::BitVector
@@ -619,6 +620,11 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source,pan
        !any(corners) && !any(generators) && !any(varying)
         plate_ridges!(exterior,unsupported,E,planes,fit,alternative,unresolved)
     end
+    tip_fans = Vector{NTuple{2,Int}}[]
+    if !ellipsoid && isnothing(dome) && all(isnan,sections) && !any(joint) &&
+       !any(corners) && !any(generators) && !any(varying) && isempty(profile.internal)
+        tip_fans = tip_continuations(E,planes)
+    end
     strips = flat_islands!(unresolved,E,planes,sampled)
     cancelled_bends!(unresolved,exterior,E,sections,planes,sampled,flat_tracks)
     coarse_borders!(unresolved,E,planes,sampled,exterior,sections,joint,unit,strips)
@@ -626,7 +632,7 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source,pan
     nonorientable_turns!(fit,angle,E)
     reaches = gap_reaches(E,sections,unit,mapping,source)
     aperture_reaches!(reaches,E,mapping)
-    return AnalysisGroup(profile,power,mapping,original,ray_vertex,panel_vertex,ray_paths,fit,angle,alternative,joint,sections,traced,exterior,unsupported,unresolved,generators,corners,varying,bore_radius,dome,ellipsoid,reaches)
+    return AnalysisGroup(profile,power,mapping,original,ray_vertex,panel_vertex,ray_paths,fit,angle,alternative,joint,sections,traced,exterior,unsupported,tip_fans,unresolved,generators,corners,varying,bore_radius,dome,ellipsoid,reaches)
 end
 
 # At a rail running from cap to cap, both section tangents and a
@@ -1004,5 +1010,6 @@ function wall_choices(group::AnalysisGroup,wave,points)
         s.ray[i] = false
         s.reason[i] = :joint
     end
+    isempty(group.tip_fans) || continue_rays!(s,E,group.tip_fans,weak)
     return s
 end

@@ -1243,11 +1243,26 @@ uncertain. The selector can use the other samples when the whole
 shell fits a set of supporting planes. Each plane needs a sample
 surrounded by triangles of that plane, with no point outside it
 beyond the fit tolerance. Each pair of adjacent planes must meet
-along a connected line with at least two mesh sides. The selector
-checks the turns along that line. It can then retain a ray on the
-ridge or drop one inside a face. These choices apply to undecided
-sides and assume the body continues to follow the planes. A tip
+along a single connected line. The selector can retain a ray
+on a ridge with two or more mesh sides, even if another ridge
+has only one. In that case it excludes planes touching an
+unsupported tip interval. It can drop a ray inside a face only
+when every ridge has two or more sides. Both choices apply to undecided
+sides and assume that the body follows the planes. A tip
 rounded between the sampled lines can give the same observations.
+
+**A polygonal vault.** Some ridges turn less sharply near a tip
+than the seams between successive rows of triangles. The selector
+looks for two parallel polygonal sections around the tip. Every
+straight side in each section must have an interior sample. Two
+adjacent panels must meet along a unique continuation of the
+ridge beyond the first section, with a larger turn there than
+at the tip. The selector considers the ridges together. Each
+continuation must already have a ray at the requested wavelength.
+Every ridge in the fan must also exceed the turn threshold and
+admit a ray. One fan cannot supply a missing vote for another.
+The proposal preserves all physical labels. A smooth cap can
+pass through the same tip and first section.
 
 **Samples near a tip.** A single edge on the far rim can bound a
 triangular face of a fan. The selector can use that face to check
