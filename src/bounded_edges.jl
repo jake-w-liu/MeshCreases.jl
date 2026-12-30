@@ -7,21 +7,6 @@ function normal_limit(v, r, s, error)
     return s * (dot(v,v) + 4error*(r-error))
 end
 
-# A candidate tangent plane common to both faces must have a unit
-# normal in three symmetric slabs. If the directions span space,
-# this parallelepiped attains its farthest distance at a vertex.
-# Opposite vertices give the same norm. Strict inequality matters.
-function excludes_normal(u, v, w, uv, wu, a, b, c, L)
-    det = dot(uv,w)
-    iszero(det) && return false
-    x, y, z = a*cross(v,w), b*wu, c*uv
-    threshold = (L*det)^2
-    for t in (x+y, x-y), g in (t+z, t-z)
-        dot(g,g) >= threshold && return false
-    end
-    return true
-end
-
 # Chord distance on the unit sphere. All reported endpoints are
 # multiples of 2^-52. Work at twice that precision for the cosine.
 # A bound arbitrarily close to zero is rounded out, never down.
@@ -40,7 +25,7 @@ function projection_limits(u,v,a,b,r,s,error)
     # The in-panel component perpendicular to the common side has
     # numerator |uu*Y - uv*X| on this same feasible polygon.
     ybound = uu*b + abs(uv)*a
-    (error == 0 || 2error >= r) && return (e,0,ybound)
+    (error == 0 || 2error >= r) && return (e,0,ybound,nothing)
     # Round ||u+v||/r up on a fixed relative grid. Using an absolute
     # integer unit here would make the result depend on translation.
     scale = Int64(1)<<52
@@ -48,7 +33,7 @@ function projection_limits(u,v,a,b,r,s,error)
     h = iszero(z) ? BigInt(0) : 1+isqrt((z-1) ÷ r^2)
     c = s*((uu+vv+4error*r)*scale + 2error*r*h)
     x,y = a*scale,b*scale
-    c >= x+y && return (e,0,ybound)
+    c >= x+y && return (e,0,ybound,c)
     # Intersect the rectangle with |X-Y| ≤ c. Opposite vertices
     # give the same quadratic. Retain the common power of two.
     best = ybound = BigInt(0)
@@ -58,7 +43,7 @@ function projection_limits(u,v,a,b,r,s,error)
             ybound = max(ybound,abs(uu*Y-uv*X))
         end
     end
-    return best,104,ybound
+    return best,104,ybound,c
 end
 
 function clipped_projection(u,v,a,b,r,s,error)
@@ -70,11 +55,11 @@ end
 root_ceiling(n,d) = iszero(n) ? BigInt(0) : 1+isqrt((n-1) ÷ d)
 
 function corner_components(u,v,a,b,area2,L,r,s,error)
-    e,shift,y = projection_limits(u,v,a,b,r,s,error)
+    e,shift,y,pair = projection_limits(u,v,a,b,r,s,error)
     d = (area2*L^2)<<shift
     coslo = isqrt((max(d-e,0)<<208) ÷ d)
     yhi = root_ceiling(y^2<<104,d*dot(u,u))
-    return chord_ceiling(coslo),coslo>>52,yhi
+    return chord_ceiling(coslo),coslo>>52,yhi,pair
 end
 
 chord_allowance(u,v,a,b,area2,L,r,s,error) =
@@ -98,6 +83,86 @@ function shared_upper(uu,r,s,L,error,K2)
     return cld((2error*a)<<52,L) + root_ceiling(term,rest*L^2)
 end
 
+# All three chords start at the same uncertain corner. For chord v
+# the true chord is v + q - p, where |p|, |q| <= e. A unit normal n
+# of a patch of radius r must satisfy |v + q - p - r*n| >= r.
+# Removing q and squaring gives
+#   n⋅(v - p) <= e + (|v|² - 2v⋅p)/(2r).
+# Add the opposite inequality for w on a patch of radius s. The
+# unknown n⋅p cancels. The same argument for -n bounds
+#   2rs |n⋅(v - w)| <= 4ers + s|v|² + r|w|² + 2e |sv + rw|.
+# Use this only for e below both radii. Round the last length up.
+function paired_limit(v,w,r,s,e)
+    d = s*v + r*w
+    # Round |v/r + w/s| on a dimensionless grid so that changing
+    # the common integer unit cannot change a comparison.
+    step = root_ceiling(dot(d,d)<<104,(r*s)^2)
+    return ((4*e*r*s + s*dot(v,v) + r*dot(w,w)) << 52) + 2*e*r*s*step
+end
+
+# X,Y,Z are scaled dot products with the three independent chords.
+# At X=a the remaining constraints cut a rectangle by |Y-Z|<=d.
+# Every vertex of this cut lies on at least one rectangle side.
+# A convex squared norm takes its maximum at one of these vertices.
+function blocked_face(i,j,k,a,b,c,p,q,d,limit)
+    y0,y1 = max(-b,a-p),min(b,a+p)
+    z0,z1 = max(-c,a-q),min(c,a+q)
+    (y0>y1 || z0>z1) && return true
+    x = a*i
+    function inside(y,z)
+        t = x + y*j + z*k
+        return dot(t,t)<limit
+    end
+    for y in (y0,y1)
+        lo,hi = max(z0,y-d),min(z1,y+d)
+        lo<=hi && !(inside(y,lo) && inside(y,hi)) && return false
+    end
+    for z in (z0,z1)
+        lo,hi = max(y0,z-d),min(y1,z+d)
+        lo<=hi && !(inside(lo,z) && inside(hi,z)) && return false
+    end
+    return true
+end
+
+# X,Y,Z are the dot products with u,v,w, multiplied by L=2rs.
+# If the chords span space, the inverse map uses the three cross
+# products below, divided by L times the determinant.
+function excludes_normal(u,v,w,left,right,r,s,a,b,c,L,p,q,error)
+    det = dot(left,w)
+    iszero(det) && return false
+    limit = (L*det)^2
+    # Along X=0, Y=Z the differences also fit: the u-v bound
+    # is at least b, the u-w bound at least c, even for mixed radii.
+    # A point on or beyond the unit sphere precludes exclusion.
+    t = left+right
+    min(b,c)^2*dot(t,t) >= limit && return false
+
+    i,j,k = cross(v,w),right,left
+    x,y,z = a*i,b*j,c*k
+    # The box already excludes the sphere if all vertices are inside.
+    if all(h -> dot(h,h)<limit, (x+y+z,x+y-z,x-y+z,x-y-z))
+        return true
+    end
+    (isnothing(p) || isnothing(q)) && return false
+
+    # The common edge u belongs to both patches. Both choices of
+    # radius for u constrain its difference with each outer chord.
+    if r != s
+        p = min(p,paired_limit(u,v,s,r,error))
+        q = min(q,paired_limit(u,w,r,s,error))
+    end
+    d = paired_limit(v,w,r,s,error)
+    X,Y,Z = a<<52,b<<52,c<<52
+    p>=X+Y && q>=X+Z && d>=Y+Z && return false
+    # Difference constraints are invariant under a common translation
+    # of X,Y,Z. Each vertex thus lies on a box face. Central symmetry
+    # lets us test just the positive face of each pair.
+    bound = limit<<104
+    return blocked_face(i,j,k,X,Y,Z,p,q,d,bound) &&
+           blocked_face(j,i,k,Y,X,Z,p,d,q,bound) &&
+           blocked_face(k,i,j,Z,X,Y,q,d,p,bound)
+end
+
 function normal_bounds(u, v, w, r, s, error)
     L = 2r*s
     a = normal_limit(u, r, s, error)
@@ -105,10 +170,10 @@ function normal_bounds(u, v, w, r, s, error)
     c = normal_limit(v, r, s, error)
     d = normal_limit(w, s, r, error)
     left, right = cross(u,v), cross(w,u)
-    blocked = excludes_normal(u,v,w,left,right,min(a,b),c,d,L)
     f, g = dot(left,left), dot(right,right)
-    c1,z1,y1 = corner_components(u,v,a,c,f,L,r,s,error)
-    c2,z2,y2 = corner_components(u,w,b,d,g,L,s,r,error)
+    c1,z1,y1,p = corner_components(u,v,a,c,f,L,r,s,error)
+    c2,z2,y2,q = corner_components(u,w,b,d,g,L,s,r,error)
+    blocked = excludes_normal(u,v,w,left,right,r,s,min(a,b),c,d,L,p,q,error)
     cost = c1+c2
     # Round the signed panel cosine down, also for reflex folds.
     h = dot(left,right)

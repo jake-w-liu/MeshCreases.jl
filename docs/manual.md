@@ -2343,13 +2343,37 @@ $$
 2r|n\cdot u| \leq \|u\|^2 + 4d(r-d).
 $$
 
-A common normal must satisfy three such restrictions from two
-triangles. The maximum norm in a bounded intersection of the three
-slabs occurs at a vertex. The code checks these vertices with exact
-integer arithmetic. For each face separately it also adds the two
-squared distance inequalities with opposite signs of the normal.
-The unknown shift of the shared corner cancels in the linear normal
-term, which gives
+A common normal must satisfy the single-chord inequalities for
+both faces. Let $u$ be their common side and $v,w$ the other two
+chords from the same corner. A single displacement $p$ of that
+corner affects all three chords. For example, the measured end of
+$v$ stays at least $r-d$ from $p+rn$. Squaring and using
+$\|p\|\le d$ gives
+
+$$
+n\cdot(v-p)\le d+\frac{\|v\|^2-2v\cdot p}{2r}.
+$$
+
+Use the opposite sign on $w$ with radius $s$ and add. The unknown
+$n\cdot p$ cancels. Reversing both signs gives the other bound,
+
+$$
+2rs|n\cdot(v-w)|\le s\|v\|^2+r\|w\|^2+4rsd+2d\|sv+rw\|.
+$$
+
+When $2d<\min(r,s)$, the code also applies this inequality to $u,v$
+and $u,w$. For $u$ both radii apply. In the coordinates
+$(n\cdot u,n\cdot v,n\cdot w)$ the single-chord bounds form a box.
+The difference bounds clip its faces. A simultaneous shift of all
+three coordinates leaves every difference unchanged, so every
+vertex lies on a box face. For independent chords, the maximum
+norm of the candidate normal occurs at a vertex. The code can
+exclude a common unit normal only if that maximum is strictly
+below one. It uses integer arithmetic and rounds the length
+$\|v/r+w/s\|$ upward in steps of $2^{-52}$. Coplanar chords
+always admit a perpendicular direction in this test.
+
+For an individual triangle the same argument gives
 
 $$
 2r|n\cdot(u-v)| \leq \|u\|^2+\|v\|^2+4rd+2d\|u+v\|.
@@ -2406,8 +2430,9 @@ vertices until these deductions stop changing the bounds.
 
 A shared corner also links the displacement constraints. Faces joined
 through regular seam sides at that vertex have one physical normal.
-The test collects the slabs above for every triangle in that group,
-including the opposite-sign constraint when positions are uncertain.
+The group test collects the single-chord and within-face bounds
+for each triangle. The two-face test above handles differences
+between chords on distinct faces.
 It tests the same restrictions on the two groups joined by a proposed
 seam. Excluding all unit normals rules out that seam. A contradiction
 within a required group raises an error. These deductions work on open

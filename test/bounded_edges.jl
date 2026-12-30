@@ -193,3 +193,47 @@ end
         end
     end
 end
+
+@testset "One corner displacement shared by two faces" begin
+    F = [(1,2,3),(2,1,4)]
+    # Two planes meet along the x axis. In order these examples need
+    # the within-face, across-face and mixed-radius difference bounds.
+    for (v,w,r,s,d) in (((-72,144,10),(168,-104,34),512,8192,4),
+                        ((-48,32,22),(192,-48,38),512,1024,5),
+                        ((0,8,9),(176,-128,9),256,512,2))
+        P = Point[(0,0,0),(64,0,0),v,w]
+        a = bounded_edges(P,F; radius=[r,s], position_error=d)
+        i = only(findall(==((1,2)),a.edges))
+        @test a.lower[i] == (0.,0.)
+        @test a.excluded[i] == (true,false)
+        @test a.decision[i] === :crease
+        b = bounded_edges(P,F; radius=[r,s], position_error=d+1)
+        @test b.excluded[i] == (false,false)
+        @test b.decision[i] === :undecided
+        # Swap the common endpoints and the order of the faces.
+        for k in (2.0^-1060,1.,2.0^1000)
+            Q = [k*Point(p[3],p[1],-p[2]) for p in P[[2,1,3,4]]]
+            c = bounded_edges(Q,[(1,2,4),(2,1,3)]; radius=k.*[s,r], position_error=k*d)
+            j = only(findall(==((1,2)),c.edges))
+            @test c.decision[j] === :crease
+            @test c.excluded[j] == reverse(a.excluded[i])
+            @test c.upper[j] == reverse(a.upper[i])
+        end
+    end
+    # The unit normal (0,0,1) touches both outer slabs at the origin.
+    # Equality cannot exclude a common normal.
+    P = [(0,0,0),(8,0,0),(0,8,4),(0,-8,4)]
+    a = bounded_edges(P,F; radius=19, position_error=1)
+    i = only(findall(==((1,2)),a.edges))
+    @test !a.excluded[i][1]
+
+    # All four true vertices can lie at z=1. The two shared vertices
+    # and the two outer vertices reach opposite extremes of the error.
+    Q = [(0,0,0),(8,0,0),(0,8,2),(0,-8,2)]
+    for r in ((128,256),(256,128),(2,128),(1,1))
+        b = bounded_edges(Q,F; radius=collect(r), position_error=1)
+        @test b.decision[i] === :undecided
+        @test b.excluded[i] == (false,false)
+        @test b.lower[i] == (0.,0.)
+    end
+end
