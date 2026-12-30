@@ -516,6 +516,7 @@ struct AnalysisGroup
     dome::Union{Nothing,OvalShell}
     ellipsoid::Bool
     reaches::Vector{Tuple{Int,Float64}}
+    sheet::Union{Nothing,SheetModels.Chart}
 end
 
 function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source,faces,panel_vertex=ray_vertex,ray_paths=nothing)
@@ -655,7 +656,11 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source,fac
     reaches = gap_reaches(E,sections,unit,mapping,source)
     aperture_reaches!(reaches,E,mapping)
     staggered = !any(joint) && isempty(profile.internal) ? staggered_edges(E) : BitSet()
-    return AnalysisGroup(profile,power,mapping,original,ray_vertex,panel_vertex,ray_paths,fit,angle,alternative,joint,sections,traced,exterior,unsupported,bends,staggered,tip_fans,caps,unresolved,generators,corners,varying,bore_radius,dome,ellipsoid,reaches)
+    sheet = if isnothing(ray_paths) && isempty(profile.internal) && !any(joint) &&
+               isempty(tip_fans) && isempty(caps) && !ellipsoid && isnothing(dome)
+        SheetModels.prepare(E,mapping)
+    end
+    return AnalysisGroup(profile,power,mapping,original,ray_vertex,panel_vertex,ray_paths,fit,angle,alternative,joint,sections,traced,exterior,unsupported,bends,staggered,tip_fans,caps,unresolved,generators,corners,varying,bore_radius,dome,ellipsoid,reaches,sheet)
 end
 
 # At a rail running from cap to cap, both section tangents and a

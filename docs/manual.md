@@ -1281,6 +1281,92 @@ This check affects ray guesses on undecided sides. A rounded feature
 narrower than the sample spacing can still look like a crease, and a
 real corner between sampled lines can move the apparent ridge.
 
+### A shallow sheet with two possible interpretations
+
+A narrow smooth bend can give exactly the same stored vertices as a
+fold. For example, sample the height `0.005abs(x)` at integer positions.
+Replace the corner by a quartic over `|x| < 1/64`. Match height, slope
+and curvature at the joins. The new height at zero is 0.000029296875.
+Rounding to four decimal places gives the original samples. The
+rounded sheet is smooth, although its triangles turn along the center.
+
+**When a mark is withheld.** The local, profile and assembly interfaces
+check for another surface through the samples of a single open sheet.
+The check uses a one-to-one side map, one simple projected border,
+connected vertex fans and a consistent projection of the triangles.
+It skips holes, cuts and partial contacts. The narrowest principal
+spread must be less than one twentieth of the next spread. Each
+triangle normal must lie within 30 degrees of the plane normal. The
+construction uses at least 30 vertices.
+
+In the fitted frame let `m` be the midpoint of the extreme heights,
+`δ` their half range and `r` slightly less than half the shortest
+projected mesh edge. At each vertex with height `z`, add the following
+height to the plane at `m`, where `d` is distance from its projection.
+
+```math
+(z-m)\max(1-d^2/r^2,0)^3 .
+```
+
+The test checks all projected vertices for overlap of the disks of
+radius `r`. If they are disjoint, the new surface passes through every
+sample. Both derivatives through order two vanish at each disk rim.
+The maximum slope is at most `96δ/(25√5 r)`. The curvature is at most
+`6δ/r²`, from the largest absolute eigenvalue of the height Hessian.
+Within each triangle the new height lies between the plane and the
+height of at most one sample at each point. Comparing these limits
+with the three vertex heights bounds the vertical difference from
+the triangle. The full height range is a safe fallback.
+
+The slope must keep any two normals within `steepest_turn`. The
+vertical difference must be less than `tolerance * wavelength / 1.1`
+and the combined bending less than `1 / (1.1 * wavelength)`.
+A cylinder of radius one wavelength bends in one direction. A bump
+at its center bends equally in both. The automatic check gives them
+the same budget for the root sum of the squared principal curvatures.
+This is the Frobenius norm of the derivative of the unit normal.
+The bump bound is `6√2 δ/r²`. This comparison is a modeling choice.
+
+Use `sheet_alternative(Evidence(points, triangles), wavelength)` to
+inspect both comparisons. It returns `nothing` when the construction
+is unavailable. Otherwise `height` is the displacement bound in
+wavelengths, and `principal` and `combined` scale the two curvature
+bounds by wavelength. Both flags require the height test.
+`directional` applies the radius test in each principal direction.
+`automatic` applies the combined test. When only the first passes,
+the same samples can still describe a smooth surface under the
+radius condition alone. This occurs even on a one-degree fold.
+Use the first flag to question an automatic mark in that model.
+
+When the combined test passes, a marked interior crease becomes
+`:undecided` with reason
+`:facets`. This check leaves the binary choice alone. It can withhold
+real creases, including a sharp fold in the example. The bounds
+describe the fitted sheet. They do not preserve the boundary between
+samples, certify clearance from other components or bound a field
+error. Failure to find a competitor establishes no uniqueness.
+
+**When a ray changes.** For a sheet wider than a wavelength, the
+assembly method can change guesses on undecided sides. It tests
+nearly straight paths that connect two borders. It fits a slope
+jump over a plane or quadratic surface, holds out the entire path
+to locate the intersection and checks the jump on both halves
+and at different distances. A rounded turn lifts the center samples
+relative to the outer slopes. The fit checks for this displacement
+with and without transverse curvature. A continuation must be
+unique, and the whole path must be eligible. When the number of
+paths times the number of vertices exceeds 1,048,576, the method
+skips the path fit.
+
+A second test uses two rings of vertices around a ray. It compares
+a sharp fold, a rounded fold, a quadratic bend and a mixture of the
+two folds in the same thin-plate spline bending norm. The rounded
+model must improve the fit beyond the residual scatter. A single
+vote cannot erase a segment in a continuing ridge. Another aligned
+segment must also favor a rounded turn. These comparisons are
+heuristics. Quantization, correlated measurement error and transitions
+narrower than one cell can still mislead either test.
+
 ### Reading a fitted section
 
 The local turn, the estimated physical crease and the ray choice answer

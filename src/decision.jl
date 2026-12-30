@@ -70,7 +70,10 @@ end
 Labels for one wavelength from the [`Evidence`](@ref) of a mesh. The wavelength has the unit of the
 points.
 """
-decide(evidence::Evidence, wavelength::Real) = local_decision(evidence,wavelength,0.)
+function decide(evidence::Evidence, wavelength::Real)
+    wave = check_wavelength(wavelength)
+    return SheetModels.check_sheet(local_decision(evidence,wave,0.),evidence,wave)
+end
 
 # Keep the historical exact cutoff in the original classifier. Use an
 # angular tolerance for reasons in the fitted profile and assembly.

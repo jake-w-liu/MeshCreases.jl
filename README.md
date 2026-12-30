@@ -15,6 +15,10 @@ and vertices inside repeated panel cells. For a pair of triangles in isolation i
 a ray along the fold, but it leaves the physical label undecided. A mesh
 component too thin for a wall fit can retain its exact borders and steep
 folds when every side has regular incidence.
+On [shallow open sheets](docs/manual.md#a-shallow-sheet-with-two-possible-interpretations),
+a smooth graph through the same vertices can dispute a crease.
+The local, profile and assembly methods then withhold its mark.
+A ray can still follow the fold.
 Read the [section tests and limitations](docs/manual.md#reading-a-fitted-section)
 before interpreting a ray choice on a coarse or noisy mesh.
 

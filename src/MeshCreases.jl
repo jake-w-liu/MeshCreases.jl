@@ -22,7 +22,7 @@ export ConvexChords, convex_chords, chord_questions, confirmed_mask, confirmed_s
 export analyze_edges, MeshAnalysis, EdgeAnalysis, ray_segments
 export facet_edges, FacetEdges, facet_segments, mesh_issues, bounded_edges
 export bounded_profile, swept_fold_examples, quadric_edges
-export ray_variation
+export ray_variation, sheet_alternative
 export profile_edges, ProfileEvidence, ProfileSelection
 
 include("settings.jl")
@@ -65,6 +65,7 @@ include("plate_ridges.jl")
 include("tip_ridges.jl")
 include("circular_caps.jl")
 include("orientation.jl")
+include("shallow_sheets.jl")
 include("walls.jl")
 include("partial_borders.jl")
 include("analysis.jl")

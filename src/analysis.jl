@@ -1080,6 +1080,7 @@ function assembly_estimates(analysis, wavelength)
         wave = clamp(ldexp(w,group.power),0x1p-970,0x1p970)
         s = wall_choices(group,wave,analysis.points)
         complete_ridges!(s,group,wave,analysis)
+        SheetModels.adjust!(s,group,analysis,working_wave(group.profile.base,wave))
         for (i,e) in group.mapping
             ray[i] = s.ray[e]
             if reason[i] === :joint

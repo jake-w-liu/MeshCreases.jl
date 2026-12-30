@@ -96,8 +96,11 @@ mark. A fitted profile alone never promotes a guess to a decided label.
 If the local model fits a crease but omits it from the rays solely because
 of the wavelength, the geometric decision remains `:undecided`.
 """
-decide(evidence::ProfileEvidence, wavelength::Real) =
-    profile_decision(evidence,wavelength,nothing)
+function decide(evidence::ProfileEvidence, wavelength::Real)
+    wave = check_wavelength(wavelength)
+    s = profile_decision(evidence,wave,nothing)
+    return SheetModels.check_sheet(s,evidence.base,wave)
+end
 
 function profile_decision(evidence::ProfileEvidence,wavelength::Real,restored)
     wave = check_wavelength(wavelength)
