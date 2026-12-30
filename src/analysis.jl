@@ -950,6 +950,121 @@ function decide(analysis::MeshAnalysis, wavelength::Real)
     return s
 end
 
+# On the original mesh the link around either end of a proposed
+# connection must be one cycle. Work with input sides so copies of
+# a vertex or a junction split during fitting cannot hide another fan.
+function closed_ridge_fan(analysis, members, v)
+    p = analysis.panels
+    ring = Dict{Int,Vector{Int}}()
+    for (j,edge) in enumerate(p.edges)
+        v in edge || continue
+        j in members && p.kind[j] in (:crease,:seam) &&
+            analysis.support[j] in (:crease,:seam) && analysis.reason[j]===:none &&
+            !analysis.crossed[j] && !haskey(analysis.rims,j) || return false
+        ring[j] = Int[]
+    end
+    length(ring)>=3 || return false
+    for tri in p.sides
+        a = b = 0
+        for j in tri
+            haskey(ring,j) || continue
+            iszero(b) || return false
+            a,b = j,a
+        end
+        iszero(a) && continue
+        (iszero(b) || a==b || 0 in tri) && return false
+        push!(ring[a],b)
+        push!(ring[b],a)
+    end
+    all(pair -> length(pair)==2 && pair[1]!=pair[2],values(ring)) || return false
+    start = first(keys(ring))
+    last,here = 0,start
+    for i in 1:length(ring)
+        a,b = ring[here]
+        last,here = here,(a==last ? b : a)
+        here==start && return i==length(ring)
+    end
+    return false
+end
+
+# Two different fits can support rays on opposite sides of a gap.
+# Revisit the missing side after applying the wavelength tests.
+function complete_ridges!(s, group, wave, analysis)
+    isnothing(group.ray_paths) || return
+    count(x -> x==1 || x==2, group.exterior) >= 2 || return
+    E = group.profile.base
+    m = E.mesh
+    weak = 16*E.settings.tolerance*wave/(pi*E.size)
+    # Require a one-to-one map. Never connect a subdivided side, a
+    # contact between sheets or a cut reconstructed from an overlap.
+    n = length(m.edges)
+    n == length(E.parts) == length(s.edges) == length(group.mapping) || return
+    input = zeros(Int,n)
+    seen = falses(n)
+    ends = zeros(Int,length(m.points))
+    for (i,e) in E.parts
+        (seen[i] || input[e]!=0) && return
+        input[e] = i
+        seen[i] = true
+        s.ray[i] || continue
+        for v in m.edges[e]
+            ends[v] = iszero(ends[v]) ? e : -1
+        end
+    end
+    function regular(e)
+        return abs(E.excess[e])>weak && is_inner(m,e) && !E.flat[e] && !group.joint[e] &&
+            !group.alternative[e] && !s.ruling[input[e]] &&
+            !isfinite(group.sections[e]) && !(e in group.staggered) &&
+            !group.generators[e] && !group.varying[e]
+    end
+    limit = cos(E.settings.steepest_turn/3)
+    direction(e,v) = normalize(m.points[sum(m.edges[e])-v]-m.points[v])
+    function follows(e,f,v,t)
+        group.exterior[f] in (1,2) && E.creases[f] && regular(f) || return false
+        abs(E.excess[e]-E.excess[f])<=t/4 || return false
+        return dot(direction(e,v),direction(f,v)) < -limit
+    end
+    proposals = Int[]
+    used = zeros(Int,length(ends))
+    for (i,e) in E.parts
+        (s.ray[i] || s.decision[i]!==:undecided || !(s.reason[i] in (:weak,:hidden,:facets))) && continue
+        group.fit[e]===:unresolved && iszero(group.exterior[e]) || continue
+        a,b = m.edges[e]
+        f,g = ends[a],ends[b]
+        f>0 && g>0 && f!=g && regular(e) || continue
+        t = abs(E.excess[e])
+        t>max(SIMILAR*E.errors[e],E.settings.certain*E.roundoff[e]) || continue
+        0<E.excess[e]*m.turns[e] && abs(m.turns[e])<E.settings.steepest_turn/2 || continue
+        follows(e,f,a,t) && follows(e,g,b,t) || continue
+        # Hold both endpoints out of the two local fits. The implicit
+        # chart must locate a jump of the expected size, and the
+        # explicit chart must locate it on this particular side.
+        h = outer_chart(E,e)
+        h>0 && abs(h-t)<=t/4 && slope_contrast(E,e)>=0 || continue
+        all(j -> ridge_check(E,j)===:aligned,(e,f,g)) || continue
+        push!(proposals,e)
+        used[a]+=1
+        used[b]+=1
+    end
+    isempty(proposals) && return
+    source = zeros(Int,n)
+    members = BitSet()
+    for (j,i) in group.mapping
+        (iszero(source[i]) && !(j in members)) || return
+        source[i] = j
+        push!(members,j)
+    end
+    # Reject competing bridges. A new guess cannot support another.
+    for e in proposals
+        all(v -> used[v]==1,m.edges[e]) || continue
+        i = input[e]
+        edge = analysis.panels.edges[source[i]]
+        all(v -> closed_ridge_fan(analysis,members,v),edge) || continue
+        s.ray[i] = true
+    end
+    return nothing
+end
+
 function assembly_estimates(analysis, wavelength)
     w = check_wavelength(wavelength)
     p = analysis.panels
@@ -964,6 +1079,7 @@ function assembly_estimates(analysis, wavelength)
     for group in analysis.groups
         wave = clamp(ldexp(w,group.power),0x1p-970,0x1p970)
         s = wall_choices(group,wave,analysis.points)
+        complete_ridges!(s,group,wave,analysis)
         for (i,e) in group.mapping
             ray[i] = s.ray[e]
             if reason[i] === :joint

@@ -2013,6 +2013,19 @@ One short strip between two such continuations can complete the ridge
 if the local fit also supports it. This step cannot bridge two adjacent
 gaps. An explicit height fit can veto a conflicting prediction. The
 two fits use the same data. Their agreement is a consistency check.
+
+A second check can fill a single gap between rays supported by
+different local fits. The residual turns of all three sides must
+exceed the wavelength threshold. The two outer turns must agree
+with the middle turn to within a quarter of its magnitude. An
+implicit fit must predict a jump of comparable size at the gap,
+and all three local fits must locate the ridge on the observed
+sides. Each end must have one closed fan and a single outgoing
+ray. The test requires a one-to-one correspondence between the
+original sides and those used in the fit. Competing connections
+at the same vertex are discarded. A new ray cannot support another
+connection. The physical decision stays `:undecided`.
+
 On a rail joining two caps, the transverse profile and a local tangent
 fit can resolve the same jump. A wider fit can then reach a second
 corner and miss the rail. The method retains the proposed ray in
@@ -2756,9 +2769,16 @@ surface.
 The search tries both assignments of each of up to 14 widely spaced
 triangles, allowing for a common exchange of equally constrained
 surfaces. An exclusion removes every assignment that requires
-that common patch. If more than 96 assignments survive a step, this
-second test stops without changing the labels. The next 34 triangles,
-if available, test the remaining possibilities. A triangle may belong
+that common patch. The first probe has the largest area. Each new
+probe maximizes the product of its area and its squared distance
+to the nearest selected triangle, measured between centroids.
+
+Large triangles can cluster around the rim of a cap. If more than
+96 assignments survive a step, the method discards the entire search
+and tries again with distance alone after the first probe. It stops
+without adding labels if the first probes repeat in the same order
+or the new search also exceeds the limit. The next 34 triangles, if
+available, test the remaining possibilities. A triangle may belong
 to either surface until one is excluded. If neither is possible, the
 assignment is inconsistent.
 

@@ -306,4 +306,58 @@ end
     end
 end
 
+# Opposed spherical caps. The faces of largest area cluster around
+# the shared rim. Rounding each coordinate moves a vertex by at most
+# sqrt(3)/2 of one grid step plus the error in constructing the point.
+function caps(n,m,aperture,pitch)
+    X = Point[]
+    F = Face[]
+    for i in 0:n-1
+        push!(X,Point(sinpi(aperture)*cospi(2i/n),sinpi(aperture)*sinpi(2i/n),0.))
+    end
+    for side in (1,-1)
+        offset = length(X)
+        v(i,k) = k==0 ? 1+mod(i,n) : offset+(k-1)*n+1+(k==m ? 0 : mod(i,n))
+        for k in 1:m
+            a = aperture*(m-k)/m
+            for i in 0:(k==m ? 0 : n-1)
+                push!(X,Point(sinpi(a)*cospi(2i/n),sinpi(a)*sinpi(2i/n),
+                              side*(cospi(a)-cospi(aperture))))
+            end
+            for i in 0:n-1
+                p,q,r,s = v(i,k-1),v(i+1,k-1),v(i+1,k),v(i,k)
+                push!(F,side==1 ? (p,q,s) : (p,s,q))
+                k==m || push!(F,side==1 ? (q,r,s) : (q,s,r))
+            end
+        end
+    end
+    return [round.(p/pitch)*pitch for p in X],F
+end
+
+@testset "Interior samples on opposed rounded caps" begin
+    for (n,m,aperture,pitch) in ((18,6,1/6,2.0^-13),(24,8,5/18,2.0^-11),(18,6,1/2,2.0^-13))
+        X,F = caps(n,m,aperture,pitch)
+        expected(i,j) = aperture==1/2 ? :undecided : max(i,j)<=n ? :crease : :seam
+        s = quadric_edges(X,F; position_error=pitch)
+        @test length(s.edges)==3n*(2m-1)
+        @test !any(==(:boundary),s.kind)
+        @test !any(s.exclusive[1:n])
+        for (k,(i,j)) in enumerate(s.edges)
+            @test s.decision[k]==expected(i,j)
+        end
+        # An exact change of scale, a change of axes and a triangle
+        # soup with reversed winding and storage order.
+        ids = collect(Iterators.flatten(reverse.(reverse(F))))
+        Y = [8*Point(X[i][2],X[i][3],X[i][1])+Point(31,-7,12) for i in ids]
+        G = [(i,i+1,i+2) for i in 1:3:length(Y)]
+        alt = quadric_edges(Y,G; position_error=8pitch)
+        @test length(alt.edges)==length(s.edges)
+        @test all(alt.decision[k]==expected(ids[i],ids[j]) for (k,(i,j)) in enumerate(alt.edges))
+        # A very loose bound admits the same smooth interpretation
+        # even on the two caps with a genuine change of tangent.
+        loose = quadric_edges(X,F; position_error=1.)
+        @test all(==(:undecided),loose.decision)
+    end
+end
+
 end

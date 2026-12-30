@@ -144,7 +144,7 @@ end
 
 # Sample spatially separated triangles. Any choice gives a valid
 # implication. Poor choices can leave a larger set undecided.
-function seeds(X,F,limit)
+function seeds(X,F,limit; weight_area=true)
     P = [SVector{3,Float64}(ldexp.(Float64.(v),-Q.BITS)) for v in X]
     centers = [sum(j -> P[j],f) for f in F]
     area = map(F) do f
@@ -155,7 +155,11 @@ function seeds(X,F,limit)
     used = falses(length(F))
     picked = Int[]
     while length(picked)<min(limit,length(F))
-        i = argmax(k -> (used[k] ? -1.0 : dist[k]*area[k], F[k]),eachindex(F))
+        # The first probe has large area. Subsequent probes either
+        # balance area and separation or maximize separation alone.
+        use_area = weight_area || isempty(picked)
+        score(k) = used[k] ? -1.0 : use_area ? dist[k]*area[k] : dist[k]
+        i = argmax(k -> (score(k), F[k]),eachindex(F))
         push!(picked,i)
         used[i] = true
         for j in eachindex(dist)
@@ -264,7 +268,18 @@ function solve!(decision,triangles,panels,X,r,planes)
     triangles = [Tuple(sort(collect(f))) for f in triangles]
     chosen = seeds(pts,triangles,48)
     active = partitions(pts,r,triangles,planes,chosen[1:min(end,14)])
-    isnothing(active) && return
+    if isnothing(active)
+        # Broad facets on the same ring can use up the assignment
+        # budget before either cap is sampled near its axis. Start a
+        # fresh exhaustive search with dispersed probes. Never reuse
+        # a partial set of alternatives from an abandoned search.
+        dispersed = seeds(pts,triangles,48; weight_area=false)
+        n = min(14,length(dispersed))
+        dispersed[1:n]==chosen[1:n] && return
+        chosen = dispersed
+        active = partitions(pts,r,triangles,planes,chosen[1:n])
+        isnothing(active) && return
+    end
     active = prune(pts,r,triangles,planes,chosen,active)
     length(active)>4 && return
     adjacent = fill((0,0),length(panels.edges))
