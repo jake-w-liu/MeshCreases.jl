@@ -112,23 +112,40 @@ end
 end
 
 @testset "creases that are too weak for the wave" begin
-    # A crease below lambda/(2 pi D) does not matter for a body with the diameter D, so it gets the label of a seam, even between plane walls. This is
-    # proven with an allowance of 10%.
-    ridge = sheet((x, y) -> -tan(deg2rad(0.5)) * abs(x), [-1, 0, 1], [5, 5], 8)      # one degree
-    limit = deg2rad(1) * 2pi * sqrt(8.0)                                            # wavelength for which this is lambda/(2 pi D)
-    @test all(==((:crease, true, :none)), chosen(ridge, limit / 1.05, on_line))
-    @test all_open(chosen(ridge, limit * 1.05, on_line), :seam, :weak)
-    @test all(==((:seam, true, :none)), chosen(ridge, limit * 1.15, on_line))
-
-    # The two plane walls still make a one-degree fold on either side of
-    # the wavelength cutoff. Only the ray guess may drop the crease.
+    # Keep the local wavelength test separate from the question
+    # whether another surface fits all the vertices.
+    ridge = sheet((x, y) -> -tan(deg2rad(0.5)) * abs(x), [-1, 0, 1], [5, 5], 8)
+    limit = deg2rad(1) * 2pi * sqrt(8.0)
     p = ProfileEvidence(ridge.points, ridge.triangles)
     ids = findall(p.base.edges) do (i, j)
         on_line(ridge.points[i], ridge.points[j])
     end
     @test length(ids) == 8
-    short = decide(p, limit / 1.05)
-    @test all(==(:crease), short.decision[ids])
+    function before_sheet(w)
+        s = MC.local_decision(p.base,w,0.)
+        return [(s.label[i],s.proven[i],s.reason[i]) for i in ids]
+    end
+    @test all(==((:crease, true, :none)), before_sheet(limit / 1.05))
+    @test all_open(before_sheet(limit * 1.05), :seam, :weak)
+    @test all(==((:seam, true, :none)), before_sheet(limit * 1.15))
+    base = MC.profile_decision(p,limit / 1.05,nothing)
+    @test all(==(:crease),base.decision[ids])
+    @test all(base.ray[ids])
+
+    # A smooth graph with the same samples passes on both sides
+    # of this cutoff. Its height bound fails at a shorter wavelength.
+    for factor in (1/1.05,1.05,1.15)
+        @test sheet_alternative(p.base,limit * factor; model=:tangents).automatic
+    end
+    @test !sheet_alternative(p.base,limit / 10; model=:tangents).automatic
+    @test all(==((:crease,true,:none)),chosen(ridge,limit / 10,on_line))
+    @test all(==(:crease),decide(p,limit / 10).decision[ids])
+    @test all_open(chosen(ridge,limit / 1.05,on_line),:crease,:facets)
+    @test all_open(chosen(ridge,limit * 1.05,on_line),:seam,:weak)
+    @test all_open(chosen(ridge,limit * 1.15,on_line),:seam,:facets)
+    short = decide(p,limit / 1.05)
+    @test all(==(:undecided),short.decision[ids])
+    @test all(==(:facets),short.reason[ids])
     @test all(short.ray[ids])
     for factor in (1.05, 1.15, 4.0)
         long = decide(p, limit * factor)

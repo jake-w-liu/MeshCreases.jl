@@ -1,7 +1,7 @@
-# The package against another program of the same method, on many random meshes: labels, proofs, reasons,
-# angles and all other results must be identical. The test runs if the environment variable
-# MESHCREASES_REFERENCE holds the path of a file that defines the module `Creases`, and MESHCREASES_MESHES can
-# hold the number of meshes.
+# The unoptimized Creases program supplies the local decisions. Check
+# every field against it, then also check the public result against a
+# direct calculation of the sheet ambiguity rule. MESHCREASES_REFERENCE
+# names that program. MESHCREASES_MESHES sets the sample count.
 
 module Reference
 include(ENV["MESHCREASES_REFERENCE"])
@@ -48,21 +48,156 @@ function random_mesh(rng)
     return points, triangles
 end
 
+# The comparison program ends at the local classifier. Check the public
+# decision separately. Use the same chart and path definitions, but visit
+# every pair and every triangle directly, without spatial pruning.
+function reference_graph(m, data, steepest)
+    X = data.X
+    xy = [SVector(p[1],p[2]) for p in X]
+    z = last.(X)
+    n = length(X)
+    slope = tan(min(pi/4,steepest/2))
+    tie = 1e-9
+    distance(i,j) = norm(xy[i]-xy[j])
+
+    function bumps()
+        delta = (maximum(z)-minimum(z))/2+tie
+        h = minimum(distance(i,j) for (i,j) in m.edges)
+        r = h/2-tie
+        2delta < r*slope || return nothing
+        minimum(distance(i,j) for j in 2:n for i in 1:j-1)>2r+tie || return nothing
+        height = delta
+        for face in m.facets
+            center = sum(xy[i] for i in face)/3
+            reach = maximum(norm(xy[i]-center) for i in face)+r+tie
+            if reach>=7h
+                height = 2delta
+                break
+            end
+            for i in 1:n
+                norm(xy[i]-center)<=reach || continue
+                height = max(height,maximum(abs(z[i]-z[j]) for j in face))
+            end
+        end
+        return ((height+tie)*data.radius,6delta/(r^2*data.radius))
+    end
+
+    function tangents()
+        # Solve for the affine slope in each face and average those
+        # slopes with projected area weights at incident vertices.
+        weight = zeros(n)
+        G = fill(zero(first(xy)),n)
+        for face in m.facets
+            i,j,k = face
+            A = hcat(xy[j]-xy[i],xy[k]-xy[i])
+            q = abs(det(A))
+            g = A' \ SVector(z[j]-z[i],z[k]-z[i])
+            for v in face
+                G[v] += q*g
+                weight[v] += q
+            end
+        end
+        minimum(weight)>tie || return nothing
+        G ./= weight
+        K = 0.
+        for j in 2:n, i in 1:j-1
+            d = xy[i]-xy[j]
+            r = norm(d)
+            r^2>tie || return nothing
+            a = abs(2(z[i]-z[j])-dot(G[i]+G[j],d))
+            K = max(K,(a+hypot(a,r*norm(G[i]-G[j]))+tie)/(r^2-tie))
+        end
+        bound = height = 0.
+        for (i,j) in m.edges
+            d = xy[i]-xy[j]
+            dg = G[i]-G[j]
+            q = K^2*dot(d,d)-dot(dg,dg)
+            bound = max(bound,q/3)
+            height = max(height,(q/K+2abs(dot(dg,d)))/12)
+        end
+        maximum(norm,G)+sqrt(bound)+tie<slope || return nothing
+        return ((height+tie)*data.radius,K/data.radius)
+    end
+    return (bumps(),tangents())
+end
+
+function reference_sheet(E)
+    S = MC.SheetModels
+    data = S.sheet_data(E)
+    isnothing(data) && return nothing
+    m = E.mesh
+    topology = S.connectivity(m)
+    isnothing(topology) && return nothing
+    bounds = reference_graph(m,data,E.settings.steepest_turn)
+    all(isnothing,bounds) && return nothing
+    # The determinant of a sum of unit direction projectors equals
+    # the sum of squared cross products over unordered pairs.
+    xy = [SVector(p[1],p[2]) for p in data.X]
+    inner = [MC.is_inner(m,k) for k in eachindex(m.edges)]
+    eligible = inner .& (.!E.flat .| (abs.(m.turns).>1e-9))
+    directions = [SVector{2,Float64}[] for p in xy]
+    for k in findall(eligible)
+        i,j = m.edges[k]
+        u = normalize(xy[i]-xy[j])
+        push!(directions[i],u)
+        push!(directions[j],u)
+    end
+    crossing = map(directions) do v
+        area2 = sum((det(hcat(v[i],v[j]))^2 for j in 2:length(v) for i in 1:j-1);init=0.)
+        area2 > 1e-9*length(v)^2
+    end
+    for (k,(i,j)) in enumerate(m.edges)
+        eligible[k] |= crossing[i] || crossing[j]
+    end
+    for path in S.path_charts(data.X,topology)
+        for (i,j) in zip(path.line,Iterators.drop(path.line,1))
+            eligible[topology.index[minmax(i,j)]] = true
+        end
+    end
+    return (;bounds,input=data.input,inner,eligible)
+end
+
+function reference_public(b, E, wavelength, sheet)
+    isnothing(sheet) && return b
+    wave = MC.working_wave(E,wavelength)
+    possible = any(sheet.bounds) do lens
+        !isnothing(lens) && lens[1] < wave*E.settings.tolerance/1.1 &&
+            sqrt(2.)*lens[2]*wave < 1/1.1
+    end
+    possible || return b
+    result = deepcopy(b)
+    for (k,i) in enumerate(sheet.input)
+        sheet.inner[k] && b.proven[i] || continue
+        if b.label[i]===:crease || sheet.eligible[k]
+            result.proven[i] = false
+            result.reason[i] = :facets
+        end
+    end
+    return result
+end
+
+function same_selection(a,b)
+    @test a.edges == b.edges
+    @test a.label == b.label
+    @test a.proven == b.proven
+    @test a.reason == b.reason
+    @test isequal(a.angle, b.angle)
+    @test a.sides == b.sides && a.vertex == b.vertex
+    @test (a.joined, a.refused, a.gaps) == (b.joined, b.refused, b.gaps)
+end
+
 @testset "the same results as another program" begin
     rng = Xoshiro(2026)
     for _ in 1:parse(Int, get(ENV, "MESHCREASES_MESHES", "200"))
         points, triangles = random_mesh(rng)
         ours = Evidence(points, triangles)
         theirs = Other.Evidence(points, triangles)
+        sheet = reference_sheet(ours)
         for wavelength in (0.02, 0.1, 0.5, 2.0)
-            a, b = decide(ours, wavelength), Other.decide(theirs, wavelength)
-            @test a.edges == b.edges
-            @test a.label == b.label
-            @test a.proven == b.proven
-            @test a.reason == b.reason
-            @test isequal(a.angle, b.angle)
-            @test a.sides == b.sides && a.vertex == b.vertex
-            @test (a.joined, a.refused, a.gaps) == (b.joined, b.refused, b.gaps)
+            baseline = Other.decide(theirs, wavelength)
+            same_selection(MC.local_decision(ours,wavelength,0.), baseline)
+            expected = reference_public(baseline,ours,wavelength,sheet)
+            same_selection(decide(ours,wavelength), expected)
         end
     end
 end

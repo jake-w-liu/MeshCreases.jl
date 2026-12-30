@@ -193,7 +193,9 @@ wavelength is too small for the wave, and so is a wall that bends with a radius 
 function missing_proof(evidence::Evidence, e, is_crease, beside, near, wave, tie=0.)
     mesh, rows = evidence.mesh, evidence.rows[e]
     turn, excess = mesh.turns[e], evidence.excess[e]
-    is_crease && abs(excess) < max(3abs(turn - excess), beside) && return :weak
+    # Two equally strong adjacent turns can exchange order under a
+    # rigid motion. Require a resolved difference to call one weaker.
+    is_crease && abs(excess)+TIE < max(3abs(turn - excess), beside) && return :weak
     is_crease && any(i -> rows[i].closed && height_over(mesh, mesh.neighbors[e][i], e) < wave / 4, 1:2) && return :wave
     is_unexplained(mesh, evidence.rows, e) && return :hidden
     abs(turn) > pi / 6 + tie && return :facets

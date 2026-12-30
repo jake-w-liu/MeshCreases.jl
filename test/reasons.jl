@@ -30,6 +30,18 @@ end
     cell = 0.2
     roof = sheet((x, y) -> -tan(deg2rad(20)) * abs(x - 0.2cell), [-1, 0, 1], [5, 5], 8)
     @test all_open(chosen(roof, 0.5, on_line), :crease, :hidden)
+    # Equality with the largest neighboring seam is a tie. The
+    # reported reason should survive a one-ULP change of that turn.
+    E = Evidence(roof.points,roof.triangles)
+    w = MC.working_wave(E,.5)
+    targets = [e for (i,e) in E.parts if on_line(roof.points[E.edges[i][1]],roof.points[E.edges[i][2]])]
+    @test !isempty(targets)
+    for i in targets
+        value = abs(E.excess[i])
+        reason(t) = MC.missing_proof(E,i,true,t,E.settings.tolerance*w/MC.ALLOWANCE,w)
+        @test reason(prevfloat(value))===reason(value)===reason(nextfloat(value))===:hidden
+        @test reason(value+2MC.TIE)===:weak
+    end
 end
 
 @testset "weak: a small crease could hide" begin

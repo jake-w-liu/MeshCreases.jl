@@ -1,5 +1,5 @@
-# On a shallow sheet a second surface can dispute a mark. Two
-# separate fits revise the ray guesses and never supply a mark.
+# On a shallow sheet a second surface can dispute a mark.
+# Separate fits revise the ray guesses and never supply a mark.
 module SheetModels
 
 using LinearAlgebra, StaticArrays
@@ -9,7 +9,10 @@ using ..MeshCreases: SurfaceModels, is_inner, area_vector, height_over, TIE, ALL
 struct Chart
     input::Vector{Int}  # input side for each mesh edge
     competitor::Union{Nothing,NTuple{2,Float64}}
-    line::BitSet       # single supported fold in mesh indices, if any
+    tangents::Union{Nothing,NTuple{2,Float64}}
+    ambiguous::BitSet  # a measured turn, a joint or a complete track
+    line::BitSet       # supported fold edges in mesh indices, if any
+    rounded::Vector{BitSet}
 end
 
 # Adjacent segments may meet only at their shared endpoint. For
@@ -161,6 +164,8 @@ function smooth_competitor(m,X,radius,steepest)
     return ((displacement+TIE)*radius,6delta/(r^2*radius))
 end
 
+include("sheet_tangents.jl")
+
 function connectivity(m)
     adjacent = [Int[] for _ in m.points]
     boundary = falses(length(m.points))
@@ -257,7 +262,7 @@ function local_chart(X,topology,line)
     s ./= h
     minimum((count(>(1.5),x),count(<(-1.5),x)))>=15 || return nothing
     z = [p[3]/h for p in X]
-    return (;s,x,z,outside)
+    return (;s,x,z,outside,h)
 end
 
 # Scale all columns before factoring. A missing or poorly conditioned
@@ -280,7 +285,7 @@ end
 # Estimate the intersection from either side with the entire
 # candidate line held out. Its uncertainty, in spacing units,
 # must fit in the same cell as the observed line.
-function locates(data,H,jump)
+function locates(data,H,jump,margin=0.)
     (;x,z,outside) = data
     design = hcat(H,sign.(x)/2)[outside,:]
     fit = regression(design,z[outside])
@@ -293,20 +298,36 @@ function locates(data,H,jump)
     gradient[end] = -1/u
     sigma = fit.resid / sqrt(size(design,1)-size(design,2))
     uncertainty = sigma*norm(fit.R'\(gradient./fit.d))
-    return abs(center)+2uncertainty+maximum(abs,x[.!outside])<minimum(abs,x[outside])/2-TIE
+    return abs(center)+2uncertainty+margin+maximum(abs,x[.!outside])<minimum(abs,x[outside])/2-TIE
 end
 
 # A narrower, smooth turn can fit between the two rows nearest
 # the line. In a resolved graph it lifts the center heights in
 # the direction of the signed jump. Compare this displacement
 # with the unexplained scatter after allowing an offset.
-function favors_shoulder(data,B,H,full,slack)
+function favors_shoulder(data,B,H,full,slack; check_width=false)
     (;x,z,outside) = data
     j = last(full.coef)
     lift = Float64.(.!outside)
     fit = regression(hcat(H,lift),z)
     isnothing(fit) && return true
     freedom = length(z)-size(H,2)-1
+    if check_width
+        # A rounded transition of half-width w has center offset
+        # 3w/16 times its slope jump. Allow scatter on both the jump
+        # and the offset. The whole transition, including uncertainty
+        # in its center, must lie in the same transverse cell.
+        function margin_of(k)
+            e = zeros(length(fit.coef))
+            e[k] = inv(fit.d[k])
+            return 2fit.resid*norm(fit.R'\e)/sqrt(freedom)
+        end
+        k = length(fit.coef)
+        lower = abs(fit.coef[k-1])-margin_of(k-1)
+        lower>0 && j*fit.coef[k-1]>0 || return true
+        radius = (16/3)*(abs(fit.coef[k])+margin_of(k))/lower
+        locates(data,H,j,radius) || return true
+    end
     margin = 4/freedom
     rss = full.resid^2
     if j*last(fit.coef)>0 && rss>(1+margin)*fit.resid^2+slack^2
@@ -364,21 +385,351 @@ function supports(data,quad)
     return !quad || persists(regression(hcat(C,abs.(x)/2),z))
 end
 
-# Keep only a unique supported path. Bound the work on dense grids.
-# If the full set would exceed the budget, consider no lines at all.
-function fold(X,topology)
-    result = BitSet()
-    candidates = paths(X,topology)
-    length(candidates)>div(1<<20,length(X)) && return result
-    for line in candidates
-        data = local_chart(X,topology,line)
-        isnothing(data) && continue
-        (supports(data,false) || supports(data,true)) || continue
-        isempty(result) || return BitSet()
-        for (a,b) in zip(line,Iterators.drop(line,1))
-            push!(result,topology.index[minmax(a,b)])
+# Fit every path in a common quartic chart. A weak slope estimate
+# can be a side effect of fitting another line at a nearby angle.
+# Screen the coefficients together, removing weak ones in batches.
+# The residual scale is a diagnostic, not a guarantee of independent errors.
+function path_scores(B,z,P,active)
+    A = hcat(B,P[:,active])
+    s = regression(A,z)
+    isnothing(s) && return nothing
+    sigma = s.resid/sqrt(length(z)-size(A,2))
+    scores = Float64[]
+    for j in eachindex(active)
+        k = size(B,2)+j
+        unit = zeros(size(A,2))
+        unit[k] = inv(s.d[k])
+        deviation = sigma*norm(s.R'\unit)
+        push!(scores,abs(s.coef[k])/max(deviation,TIE))
+    end
+    return scores
+end
+
+function screen_paths(B,z,P)
+    active = collect(axes(P,2))
+    margin = sqrt(2log(length(z)*length(active)))
+    while length(active)>=2
+        scores = path_scores(B,z,P,active)
+        isnothing(scores) && return Int[]
+        keep = active[scores.>margin]
+        length(keep)==length(active) && return keep
+        active = keep
+    end
+    return Int[]
+end
+
+# The constant jump can hide a gap in a fold. Allow its magnitude
+# to vary quadratically along the line. Check the two ends and the
+# stationary point if the fitted jump changes appreciably.
+function sustained(data,H,s,slack)
+    (;x,z,outside) = data
+    a,b = extrema(view(data.s,.!outside))
+    b>a || return false
+    t = (2 .* data.s .- (a+b))./(b-a)
+    u = H[:,end].*t
+    fit = regression(hcat(H,u,u.*t),z)
+    isnothing(fit) && return false
+    n = length(z)-length(fit.coef)
+    s.resid^2 <= (1+8/n)*fit.resid^2+slack^2 && return true
+    A,B,C = fit.coef[end-2:end]
+    stable(v) = abs((A+v*(B+v*C))/last(s.coef)-1)<1/3
+    return stable(-1.) && stable(1.) && (abs(B)>=2abs(C) || stable(-B/(2C)))
+end
+
+function supports_among(charts,active,i,background,hinges)
+    data = charts[i].data
+    (;s,x,z) = data
+    # Use the units of the transverse spacing on this line.
+    other = filter(!=(i),active)
+    B = hcat(background,hinges[:,other])
+    H = hcat(B,abs.(x)/2)
+    full = regression(H,z)
+    isnothing(full) && return false
+    jump = last(full.coef)
+    slack = sqrt(length(x))*TIE
+    full.resid+slack<sqrt(length(x))*abs(jump) && abs(jump)<.5 || return false
+    sustained(data,H,full,slack) || return false
+    region = TIE*max(maximum(abs,s),1.)
+    for mask in (abs.(x).>1.5+TIE,abs.(x).<4.5-TIE,s.< -region,s.>region)
+        # The distance to a line outside this window is affine
+        # and already represented by the smooth part of the model.
+        keep = filter(other) do j
+            d = view(charts[j].data.x,mask)
+            any(<(-TIE),d) && any(>(TIE),d)
+        end
+        A = hcat(background[mask,:],hinges[mask,keep],abs.(x[mask])/2)
+        fit = regression(A,z[mask])
+        !isnothing(fit) && abs(last(fit.coef)-jump)<abs(jump)/3 || return false
+    end
+    favors_shoulder(data,B,H,full,slack; check_width=true) && return false
+    wide = regression(hcat(B,shoulder.(x,2.)),z)
+    return !isnothing(wide) && wide.resid>full.resid+slack
+end
+
+function together!(result,rounded,X,charts,topology)
+    n = length(X)
+    m = length(charts)
+    # Bound the number of repeated factorizations on long paths.
+    iszero(m) && return
+    x,y,z = ntuple(j -> [v[j] for v in X],3)
+    B = hcat([x.^i .* y.^(j-i) for j in 0:4 for i in 0:j]...)
+    ids = Int[]
+    H = branches = nothing
+    if m>=2 && m^3<=div(1<<20,n)
+        H = Matrix{Float64}(undef,n,m)
+        for j in 1:m
+            u = charts[j].data.x
+            H[:,j] .= abs.(u)./(2maximum(abs,u))
+        end
+        ids = screen_paths(B,z,H)
+        isempty(ids) || (branches = extrapolate(charts,ids,B,z))
+        for (j,i) in enumerate(ids)
+            supports_among(charts,ids,i,B,H) || continue
+            interrupted(branches,j,z) && continue
+            mark_path!(result,topology,charts[i].line)
         end
     end
+    smooth = resolve_shoulders(charts,ids,B,H,z,branches)
+    for i in smooth
+        line = BitSet()
+        mark_path!(line,topology,charts[i].line)
+        # A sharp fit that used the center samples can absorb a
+        # neighboring shoulder. Give priority to the fit that
+        # predicted both transverse branches with all paths omitted.
+        setdiff!(result,line)
+        push!(rounded,line)
+    end
+end
+
+# A smooth shoulder can also excite weak coefficients on the rows
+# next to it. Holding all these rows out can leave too few samples
+# between them to estimate the offsets. Try smaller sets, removing
+# tied scores together. A removed row must contribute no significant
+# improvement to the fit on the retained training points.
+function resolve_shoulders(charts,ids,B,H,z,branches)
+    active = ids
+    while length(active)>=2
+        others = setdiff(ids,active)
+        isempty(others) || (branches = extrapolate(charts,active,B,z))
+        votes = rounded_paths(branches,z,H,others)
+        isnothing(votes) || return votes
+        scores = path_scores(B,z,H,active)
+        isnothing(scores) && return Int[]
+        active = active[scores .> minimum(scores)*(1+sqrt(TIE))]
+    end
+    # A change in the smooth background can masquerade as a
+    # shift of the center. Require the lower degree fit too.
+    smooth = Int[]
+    for i in (isempty(ids) ? eachindex(charts) : active)
+        low = rounded_paths(extrapolate(charts,[i],B[:,1:6],z),z)
+        (isnothing(low) || isempty(low)) && continue
+        high = rounded_paths(extrapolate(charts,[i],B,z),z,H,setdiff(ids,[i]))
+        isnothing(high) || isempty(high) || push!(smooth,i)
+    end
+    return smooth
+end
+
+# Extrapolate both branches to each path without using any path
+# samples. An unknown offset of a sharp fold moves the intersection.
+# A rounded shoulder must rise above both branches in the direction
+# of the jump. Estimate its width away from the crossings, then check
+# the common fit at every omitted point, including the crossings.
+function extrapolate(charts,ids,B,z)
+    n,m = length(z),length(ids)
+    D = Matrix{Float64}(undef,n,m)
+    counts = zeros(Int,n)
+    for (i,j) in enumerate(ids)
+        data = charts[j].data
+        D[:,i] .= data.h .* data.x
+        counts[charts[j].line] .+= 1
+    end
+    train = iszero.(counts)
+    A = hcat(B,abs.(D)/2,sign.(D)/2)
+    fit = regression(A[train,:],z[train])
+    isnothing(fit) && return nothing
+    p = length(fit.coef)
+    sigma = fit.resid/sqrt(count(train)-p)
+    weights = fit.R'\Diagonal(inv.(fit.d))
+    margin = sqrt(2log(n*length(charts)))
+    # On a held-out row the sign of a tiny distance can change
+    # under a rotation. Predict the background first. Include the
+    # uncertainty of either extrapolated branch by the triangle
+    # inequality, also at intersections of several paths.
+    extra = zeros(n)
+    for (i,j) in enumerate(ids)
+        k = size(B,2)+i
+        for t in charts[j].line
+            A[t,k] = A[t,k+m] = 0.
+            extra[t] += norm(D[t,i]*weights[:,k]+weights[:,k+m])/2
+        end
+    end
+    prediction = A*fit.coef
+    scatter = maximum(abs,z[train]-prediction[train])
+    limit = zeros(n)
+    for i in findall(!,train)
+        se = sigma*hypot(1.,norm(weights*view(A,i,:))+extra[i])
+        limit[i] = max(scatter,margin*se)+TIE
+    end
+    function path(i,j)
+        (;line,data) = charts[j]
+        inner = filter(k -> counts[k]==1,line)
+        length(inner)>=5 || return nothing
+        left,right = extrema(view(data.s,inner))
+        left<0<right || return nothing
+        k = size(B,2)+i
+        jump,step = fit.coef[k],fit.coef[k+m]
+        se = sigma*norm(view(weights,:,k))
+        margin*max(TIE,se)<abs(jump)<.5 || return nothing
+        offset = step/jump
+        uncertainty = (sigma/abs(jump))*norm(weights[:,k+m]-offset*weights[:,k])
+        x = view(D,:,i)
+        abs(offset)+2uncertainty+maximum(abs,x[line]) < minimum(abs,x[data.outside])/2-TIE || return nothing
+        return (;j,line,data,inner,k,x,jump,step,offset)
+    end
+    rows = [path(i,j) for (i,j) in enumerate(ids)]
+    # Even an exact intersection of straight folds can give a
+    # slightly curved path after projection into the common plane.
+    # Translating a hinge by d changes its height by at most |Jd|/2.
+    drift = sum(abs(fit.coef[size(B,2)+i])*maximum(abs,view(D,charts[j].line,i))/2
+                for (i,j) in enumerate(ids))
+    return (;rows,fit,train,A,prediction,limit,sigma,margin,weights,drift)
+end
+
+# An interruption need only lift part of a row. Test all windows
+# of power-of-two length and the whole row. Omit the crossings,
+# where two unknown lifts can reinforce or cancel each other.
+function interrupted(branches,i,z)
+    isnothing(branches) && return false
+    (;rows,prediction,A,weights,sigma,drift) = branches
+    isnothing(rows[i]) && return false
+    (;inner,k,x,jump,step) = rows[i]
+    n,m = length(inner),length(rows)
+    widths = [1]
+    while last(widths)<=n÷2
+        push!(widths,2last(widths))
+    end
+    last(widths)==n || push!(widths,n)
+    windows = sum(w -> n+1-w,widths)
+    margin = sqrt(2log(m*windows))
+    # Accumulate the discrepancy above the higher branch (below
+    # the lower one for a negative jump), and the sensitivities of
+    # the predicted background and of the two branch coefficients.
+    r = zeros(n+1)
+    spread = zeros(n+1)
+    p = size(weights,1)
+    sums = zeros(p,n+1)
+    jump_error = norm(view(weights,:,k))/2
+    for (t,u) in enumerate(inner)
+        delta = sign(jump)*(z[u]-prediction[u])-abs(jump*x[u]+step)/2
+        r[t+1] = r[t]+delta-(TIE+drift)
+        spread[t+1] = spread[t]+abs(x[u])*jump_error
+        sums[:,t+1] .= view(sums,:,t) .+ weights*view(A,u,:)
+    end
+    for w in widths, a in 1:n+1-w
+        b = a+w
+        lift = r[b]-r[a]
+        lift>0 || continue
+        # The sum of the unknown branch signs lies in [-w,w].
+        # Convexity bounds the norm by its two endpoint values.
+        lo = hi = 0.
+        for h in 1:p
+            v = sums[h,b]-sums[h,a]
+            d = w*weights[h,k+m]/2
+            lo += (v-d)^2
+            hi += (v+d)^2
+        end
+        bound = sqrt(max(lo,hi))+(spread[b]-spread[a])
+        lift>margin*sigma*hypot(sqrt(w),bound) && return true
+    end
+    return false
+end
+
+function rounded_paths(branches,z,H=nothing,others=Int[])
+    isnothing(branches) && return nothing
+    (;rows,train,A,fit,prediction,margin,limit) = branches
+    any(isnothing,rows) && return nothing
+    predicted = copy(prediction)
+    rounded = Int[]
+    for (;j,line,data,inner,x,jump,step,offset) in rows
+        lift(t) = sign(jump)*(z[t]-prediction[t])
+        above(t) = lift(t)>abs(jump*x[t]+step)/2+limit[t]
+        width = 0.
+        if all(above,inner)
+            bound = minimum(t -> abs(t+offset),x[data.outside])-TIE
+            height = sum(lift,inner)/(length(inner)*abs(jump))
+            width = shoulder_width(x[inner].+offset,height,bound)
+            isnothing(width) && return nothing
+            push!(rounded,j)
+        end
+        for t in line
+            predicted[t] += jump*shoulder(x[t]+offset,width)
+        end
+    end
+    for i in findall(!,train)
+        abs(z[i]-predicted[i])<=limit[i] || return nothing
+    end
+    # If the residual is at the numerical floor, even an exact
+    # fit cannot improve it enough to overturn the reduced model.
+    if !isempty(others) && fit.resid^2>count(train)*TIE^2
+        extended = regression(hcat(A[train,:],H[train,others]),z[train])
+        isnothing(extended) && return nothing
+        freedom = count(train)-length(extended.coef)
+        allowance = 1+length(others)*margin^2/freedom
+        fit.resid^2<=allowance*extended.resid^2+count(train)*TIE^2 || return nothing
+    end
+    return rounded
+end
+
+# Off-center samples of a rounded shoulder are higher than its
+# center. The mean lift increases with width for all distances in
+# the rounded part. Both ends of the bracket must respect the split
+# between the held-out samples and the two extrapolated branches.
+function shoulder_width(t,mean_lift,bound)
+    lo,hi = maximum(abs,t),bound
+    lo<hi || return nothing
+    fitted(w) = sum(u -> shoulder(u,w),t)/length(t)
+    fitted(lo)<mean_lift<fitted(hi) || return nothing
+    while true
+        mid = (lo+hi)/2
+        lo<mid<hi || return mid
+        if fitted(mid)<=mean_lift
+            lo = mid
+        else
+            hi = mid
+        end
+    end
+end
+
+function mark_path!(target,topology,line)
+    for (a,b) in zip(line,Iterators.drop(line,1))
+        push!(target,topology.index[minmax(a,b)])
+    end
+end
+
+function path_charts(X,topology)
+    candidates = paths(X,topology)
+    charts = NamedTuple[]
+    length(candidates)>div(1<<20,length(X)) && return charts
+    for line in candidates
+        data = local_chart(X,topology,line)
+        isnothing(data) || push!(charts,(;line,data))
+    end
+    return charts
+end
+
+# Keep a unique line from the original test. On the same chart
+# also check for folds that can only be resolved together.
+function fold(X,topology,charts=path_charts(X,topology),rounded=BitSet[])
+    result = BitSet()
+    for (;line,data) in charts
+        (supports(data,false) || supports(data,true)) || continue
+        if !isempty(result)
+            empty!(result)
+            break
+        end
+        mark_path!(result,topology,line)
+    end
+    together!(result,rounded,X,charts,topology)
     return result
 end
 
@@ -396,25 +747,42 @@ function sheet_data(E)
     end
     allunique(input) || return nothing
     X,radius = frame
-    competitor = smooth_competitor(m,X,radius,E.settings.steepest_turn)
-    return (;input,X,competitor)
+    return (;input,X,radius)
 end
 
-function prepare(E,mapping)
-    length(mapping)==length(E.mesh.edges) || return nothing
+function prepare(E,mapping=nothing)
+    if !isnothing(mapping)
+        length(mapping)==length(E.mesh.edges) || return nothing
+        allunique(first,mapping) && allunique(last,mapping) || return nothing
+    end
     data = sheet_data(E)
     isnothing(data) && return nothing
-    allunique(first,mapping) && allunique(last,mapping) || return nothing
     topology = connectivity(E.mesh)
     isnothing(topology) && return nothing
-    return Chart(data.input,data.competitor,fold(data.X,topology))
+    (;input,X,radius) = data
+    steepest = E.settings.steepest_turn
+    competitor = smooth_competitor(E.mesh,X,radius,steepest)
+    tangents = tangent_competitor(E.mesh,X,radius,steepest)
+    # A narrow groove can follow a continuous line of samples and
+    # vanish before reaching the nearest samples on either side.
+    # This also covers a short flat part of a measured fold.
+    charts = path_charts(X,topology)
+    ambiguous = slope_support(E,X)
+    for c in charts
+        mark_path!(ambiguous,topology,c.line)
+    end
+    rounded = BitSet[]
+    line = isnothing(mapping) ? BitSet() : fold(X,topology,charts,rounded)
+    return Chart(input,competitor,tangents,ambiguous,line,rounded)
 end
 
 marked(s::CreaseSelection,i) = s.proven[i] && s.label[i]===:crease
 marked(s::ProfileSelection,i) = s.decision[i]===:crease
+seam(s::CreaseSelection,i) = s.proven[i] && s.label[i]===:seam
+seam(s::ProfileSelection,i) = s.decision[i]===:seam
 # The two singular values of the derivative of the normal in an
 # orthonormal tangent frame are the absolute principal curvatures.
-# Both reach 6|a|/r² at the center of a radial bump. Compare their
+# On a radial bump both reach 6|a|/r² at the center. Compare their
 # combined change to that of a cylinder of radius one wavelength.
 # Also report the less restrictive check on each curvature.
 function comparison(E,wave,competitor)
@@ -431,9 +799,13 @@ end
 
 function dispute!(s,E,wave,data)
     test = comparison(E,wave,data.competitor)
-    (isnothing(test) || !test.automatic) && return
+    extra = comparison(E,wave,data.tangents)
+    any(t -> !isnothing(t) && t.automatic,(test,extra)) || return
     for (k,i) in enumerate(data.input)
-        is_inner(E.mesh,k) && marked(s,i) || continue
+        is_inner(E.mesh,k) || continue
+        # A crease between curved walls can give even zero turn at
+        # a junction. Keep the binary guess separate from the mark.
+        marked(s,i) || (k in data.ambiguous && seam(s,i)) || continue
         if s isa CreaseSelection
             s.proven[i] = false
         else
@@ -447,8 +819,8 @@ end
 # Apply the same ambiguity test to the local and profile APIs.
 # They have no assembly-level ray adjustments.
 function check_sheet(s,E,wavelength)
-    any(p -> is_inner(E.mesh,p[2]) && marked(s,p[1]),E.parts) || return s
-    data = sheet_data(E)
+    any(p -> is_inner(E.mesh,p[2]) && (marked(s,p[1]) || seam(s,p[1])),E.parts) || return s
+    data = prepare(E)
     isnothing(data) || dispute!(s,E,working_wave(E,wavelength),data)
     return s
 end
@@ -583,17 +955,20 @@ function adjust!(s,group,analysis,wave)
             !haskey(analysis.rims,edge) || return
     end
     input = sheet.input
-    function eligible(k)
+    function eligible(k,adding=false)
         i = input[k]
-        return s.decision[i]===:undecided && s.reason[i] in (:weak,:hidden,:facets) &&
+        reason = s.reason[i]
+        allowed = reason in (:weak,:hidden,:facets) || (adding && reason===:errors)
+        return s.decision[i]===:undecided && allowed &&
             !s.ruling[i] && !group.alternative[k] && !group.generators[k] &&
             !group.corners[k] && !group.varying[k] && !(k in group.staggered) &&
             !isfinite(group.sections[k]) && iszero(group.exterior[k])
     end
     if wave<E.size
-        # The fit describes one complete line. Never use fragments of
-        # this model if a conflicting observation blocks part of it.
-        add = all(k -> s.ray[input[k]] || eligible(k),sheet.line)
+        # An uncertain local bend estimate still permits a ray
+        # supported by the complete sheet. Never transfer part of
+        # the fit across a conflict. Keep every physical label.
+        add = all(k -> s.ray[input[k]] || eligible(k,true),sheet.line)
         adjacent = nothing
         remove = BitSet()
         for (k,i) in enumerate(input)
@@ -608,6 +983,20 @@ function adjust!(s,group,analysis,wave)
         drops = [k for k in remove if supported_drop(k,m,adjacent,remove,s,input,cosine)]
         for k in drops
             s.ray[input[k]] = false
+        end
+        for track in sheet.rounded
+            # This fit compares complete strips, including the two
+            # sides of an uncertain ruling. It can contradict a
+            # shorter trace. Preserve physical marks and any break
+            # in the strip imposed by a section or a contact.
+            all(track) do k
+                i = input[k]
+                !s.ray[i] || (s.decision[i]===:undecided &&
+                    s.reason[i] in (:weak,:hidden,:facets) && !isfinite(group.sections[k]))
+            end || continue
+            for k in track
+                s.ray[input[k]] = false
+            end
         end
         if add
             for k in sheet.line
@@ -624,9 +1013,13 @@ end
 end
 
 """
-    sheet_alternative(evidence::Evidence, wavelength)
+    sheet_alternative(evidence::Evidence, wavelength; model=:bumps)
 
 Compare a shallow open sheet to a smooth graph through its vertices.
+Use `:bumps` for disjoint radial bumps about a common plane or `:tangents`
+to fit the heights and trial gradients together. The second construction
+tests a global bound on the rate of change of the gradient. Both give
+sufficient bounds, which can be loose even when a smooth surface exists.
 Return `nothing` when the construction is unavailable. The dimensionless
 bounds `height`, `principal` and `combined` give the displacement divided
 by the wavelength, and the wavelength times the largest absolute
@@ -636,14 +1029,17 @@ unit normal, respectively.
 Both comparisons require the displacement test. `directional` compares
 each principal curvature to the curvature of a cylinder of radius one
 wavelength. `automatic` compares their root sum of squares to the same
-quantity. Only the latter can withhold a mark in `decide`. When only
-the first passes, the graph can still dispute a crease under the
+quantity. Either model passing the combined test can withhold a mark in
+`decide`. When only the first passes, the graph can still dispute a crease under the
 radius condition alone. Neither test certifies the generating surface
 or the ray field.
 """
-function sheet_alternative(evidence::Evidence,wavelength::Real)
+function sheet_alternative(evidence::Evidence,wavelength::Real; model=:bumps)
+    model===:bumps || model===:tangents || throw(ArgumentError("choose :bumps or :tangents"))
     wave = working_wave(evidence,check_wavelength(wavelength))
     data = SheetModels.sheet_data(evidence)
     isnothing(data) && return nothing
-    return SheetModels.comparison(evidence,wave,data.competitor)
+    fit = model===:bumps ? SheetModels.smooth_competitor : SheetModels.tangent_competitor
+    bounds = fit(evidence.mesh,data.X,data.radius,evidence.settings.steepest_turn)
+    return SheetModels.comparison(evidence,wave,bounds)
 end

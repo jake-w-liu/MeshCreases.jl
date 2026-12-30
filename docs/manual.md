@@ -1327,24 +1327,129 @@ the same budget for the root sum of the squared principal curvatures.
 This is the Frobenius norm of the derivative of the unit normal.
 The bump bound is `6√2 δ/r²`. This comparison is a modeling choice.
 
-Use `sheet_alternative(Evidence(points, triangles), wavelength)` to
-inspect both comparisons. It returns `nothing` when the construction
-is unavailable. Otherwise `height` is the displacement bound in
-wavelengths, and `principal` and `combined` scale the two curvature
-bounds by wavelength. Both flags require the height test.
-`directional` applies the radius test in each principal direction.
-`automatic` applies the combined test. When only the first passes,
-the same samples can still describe a smooth surface under the
-radius condition alone. This occurs even on a one-degree fold.
-Use the first flag to question an automatic mark in that model.
+**An alternative that follows the bends.** A set of bumps over a
+single plane can be too far from a long, gently curved sheet. A second
+test allows the slope to vary. In the fitted frame let $p_i$ be the
+projection of vertex $i$ and $z_i$ its height. Divide all lengths by
+the radius of the sample cloud. At each vertex, sum the oriented
+triangle area vectors to get $N_i$. Try the gradient
+$g_i=-(N_{ix},N_{iy})/N_{iz}$. It need only describe a possible
+surface. The input need not include measured normals.
 
-When the combined test passes, a marked interior crease becomes
-`:undecided` with reason
-`:facets`. This check leaves the binary choice alone. It can withhold
-real creases, including a sharp fold in the example. The bounds
-describe the fitted sheet. They do not preserve the boundary between
-samples, certify clearance from other components or bound a field
-error. Failure to find a competitor establishes no uniqueness.
+For any two samples set $h=p_j-p_i$, $b=g_i-g_j$ and
+$a=2(z_j-z_i)-(g_i+g_j)\cdot h$. We seek a bound $K>0$ such that
+
+$$
+K^2\|h\|^2 > 2K|a|+\|b\|^2.
+$$
+
+This is the strict form of the [Le Gruyer interpolation criterion,
+Eq. (1.1) and Theorem 3.4](https://arxiv.org/pdf/1706.02235#page=10).
+For a finite set, the inequalities still hold at some $K_0<K$.
+The result of Azagra, Le Gruyer and Mudarra gives a graph with the prescribed values and gradients
+and gradient Lipschitz constant at most $K_0$. To obtain a twice
+continuously differentiable graph, convolve with an even smooth
+probability kernel of radius $\varepsilon$. The errors in value
+and gradient are $O(K_0\varepsilon^2)$ and $O(K_0\varepsilon)$.
+Choose disjoint disks of fixed radius $r$ about the samples. Within
+each, restore the missing value $u_i$ and gradient $v_i$ by adding
+
+$$
+(u_i+v_i\cdot d)\max(1-\|d\|^2/r^2,0)^3,\qquad d=p-p_i.
+$$
+
+The Hessians of these corrections tend uniformly to zero. Thus the
+Hessian norm can stay below $K$. The strict margin matters here.
+
+The bound must hold even for pairs that share no side. Start with
+the largest bound on the sides. With $\eta=10^{-9}$, the code uses
+
+$$
+\frac{|a|+\sqrt{a^2+\|h\|^2\|b\|^2}+\eta}{\|h\|^2-\eta}
+$$
+
+and skips this construction if the denominator is nonpositive.
+For distance $d=\|h\|$, height range $Z$ and greatest sampled
+slope $G$, the numerator is at most $4Z+6Gd+\eta$. The resulting
+quotient decreases with distance. Its intersection with the current
+bound sets the search radius. A grid locates nearby pairs. If more
+than $2^{23}+128n$ pairs of $n$ samples are in range, the code
+divides the radius by $\sqrt{2}$ and raises the bound to cover
+the omitted pairs. This can make the test less conclusive.
+These floating-point checks use a margin and do not enclose every
+rounding error.
+
+**Error within a triangle.** Append a point with barycentric weights
+$\lambda_i$ to the pair inequalities. Let $q$ be its gradient,
+$\bar g=\sum_i\lambda_i g_i$ and $e$ its height above the
+interpolating triangle. Multiply the three inequalities by the
+weights, sum and separate the squared distance from the mean. For
+each sign $\sigma=\pm1$ this gives
+
+$$
+4K\sigma e+\|q-\bar g\|^2 \le
+\sum_{i<j}\lambda_i\lambda_j
+(K^2\|h\|^2-\|b\|^2+2\sigma K b\cdot h).
+$$
+
+The three products of weights sum to at most $1/3$. Put
+$A=K\|h\|^2-\|b\|^2/K$. Dropping the square bounds $|e|$
+by the largest $(A+2|b\cdot h|)/12$ over the sides. Averaging
+the signs bounds the slope by $G+\sqrt{K\max A/3}$. The graph
+must pass the same slope test as the bumps. Its principal
+curvatures have magnitude at most $K$ in normalized units.
+Multiply the height bound by the cloud radius and divide the
+curvature bound by that radius to recover input units.
+
+To inspect each construction, use
+
+```julia
+E = Evidence(points, triangles)
+sheet_alternative(E, wavelength)                  # radial bumps
+sheet_alternative(E, wavelength; model=:tangents) # varying slopes
+```
+
+Each call returns `nothing` when the construction is unavailable.
+Otherwise `height` is the displacement bound in wavelengths and
+`principal` and `combined` scale the two curvature bounds by
+wavelength. Both flags require the height test. `directional`
+applies the radius test in each principal direction. `automatic`
+applies the combined test. One construction may pass only the
+directional test while the other passes both.
+
+On a regular sheet, either construction passing the combined test
+withholds interior crease marks. The assembly method applies this
+test to regular sheet groups. It skips groups with tip fans, caps,
+fitted domes, ellipsoids, internal joints, pending gap or aperture
+tests, cuts, crossings or rims. The local and profile methods
+check the input as a whole. All three methods also withhold
+seam marks at a measured turn (including a turn above $10^{-9}$
+radians on a side treated as flat), along a side incident on two
+nonparallel turns at one end, or on a complete path that passes
+the geometric tests below. The result is `:undecided` with reason
+`:facets`. The binary choice stays the same.
+
+A complete path can hide a narrow groove even on a flat drawing.
+In the transverse and longitudinal coordinates $(x,s)$ of the
+path, interpolate the path offsets with a twice continuously
+differentiable curve $x=c(s)$. Use monotone interpolation on each
+interval with zero first and second derivatives at its ends. The
+other samples lie beyond twice the greatest path offset. For a
+sufficiently small $r$, the following perturbation therefore
+vanishes at every sample, with $d=x-c(s)$.
+
+$$
+\alpha |d|\max(1-d^2/r^2,0)^3
+$$
+
+Its slopes disagree along the curve. For fixed $r$, the added
+height, slope and one-sided second derivatives can be made as small
+as needed by reducing $|\alpha|$. The jump need not be large enough
+to matter to a ray. The test can withhold real seams and real
+creases. It cannot detect every hidden groove, particularly on
+short or irregular tracks. The graphs do not preserve the boundary
+between samples, certify clearance from other components or bound a
+field error. Failure to find a competitor establishes no uniqueness.
 
 **When a ray changes.** For a sheet wider than a wavelength, the
 assembly method can change guesses on undecided sides. It tests
@@ -1353,19 +1458,99 @@ jump over a plane or quadratic surface, holds out the entire path
 to locate the intersection and checks the jump on both halves
 and at different distances. A rounded turn lifts the center samples
 relative to the outer slopes. The fit checks for this displacement
-with and without transverse curvature. A continuation must be
-unique, and the whole path must be eligible. When the number of
-paths times the number of vertices exceeds 1,048,576, the method
-skips the path fit.
+with and without transverse curvature.
 
-A second test uses two rings of vertices around a ray. It compares
+A path has at least six interior sides and runs from border to
+border. Its projected continuation must be unique in each direction.
+The samples must advance along the path, stay close to a straight
+line and have support on both sides. A single-line fit must be
+unique. With several folds the method also fits their slope jumps
+together over a quartic background. It scales the columns, rejects
+rank loss and removes weak jumps as a group before refitting. For
+$n$ samples and $m$ paths before screening the screening threshold is
+$\sqrt{2\log(nm)}$ times the larger of the estimated standard error
+and the numerical margin. The residual scale is a diagnostic. Correlated data can invalidate
+a statistical interpretation.
+
+The joint test holds out each path in turn. It checks both halves
+and two transverse ranges. A quadratic change of jump along the
+path can reveal an interruption. For a quartic shoulder of half
+width $r$ and slope jump $J$, the center lift is $3rJ/16$.
+The estimated half width and the displacement of the intersection
+must fit together in half the spacing to the nearest off-path
+sample. The test allows two estimated standard errors on the lift,
+jump and intersection and includes the spread of the path itself.
+A hidden short interruption can still escape detection.
+
+A separate check fits the two branches of each fold with all
+screened paths omitted at once. It estimates their intersection
+and tests at least five samples per path away from crossings.
+To favor rounding, each sample must lie beyond both extrapolations
+in the direction of the jump by more than the residual and
+prediction margins. The latter includes both possible signs of the
+transverse displacement. At distance $t$ from the intersection, the
+predicted lift above the mean of the branches is
+
+$$
+J(3r+6t^2/r-t^4/r^3)/16,\qquad |t|<r.
+$$
+
+After division by $J$ this increases with $r$. Bisection matches
+the mean measured lift, with the width confined between the row
+and its nearest neighbors. The full model must reproduce all
+heights used to estimate the widths. At crossings of retained
+paths it must predict heights omitted from both fits. The margins measure uncertainty in
+extrapolating the branches. They give no confidence level for a width.
+
+A gap can lift only a short part of a row. Where both branches
+can be extrapolated, the joint fit checks for a local lift before
+adding a whole track. It sums the excess beyond both branches in
+the direction of the jump. It skips crossings and uses all windows
+of power-of-two length and the full row. The
+comparison allows for each line's departure from straightness.
+A transverse displacement $d$ of a hinge of jump $J$ changes the
+height by at most $|Jd|/2$. The method adds these allowances over
+all fitted hinges. A remaining excess larger than the prediction
+margin in any window blocks that addition. This check alone
+preserves rays from the single-line and local tests. It cannot
+detect a gap where the extrapolation fails. Short gaps and shallow
+bends can pass undetected even with good support on both sides.
+
+With too few samples between neighboring paths, the branch fit can
+fail. In that case the method tries smaller sets, dropping the
+weakest standardized jumps together. Ties can eliminate the
+entire set. The fit can now reuse samples on discarded paths.
+The method tests the discarded hinges together by restoring
+their absolute-distance columns on this training set. With
+$q$ restored hinges and $d$ residual degrees of
+freedom, the reduced sum of squared errors must be at most
+$1+2q\log(nm)/d$ times the enlarged model's sum, up to the numerical
+margin. A last remaining path must pass with both quadratic and
+quartic backgrounds. When the initial screening returns no
+joint fit, each path must pass both tests on its own.
+
+This test can withdraw rays along a complete track, including a
+shorter trace, only when every affected side is undecided with
+reason `:weak`, `:hidden` or `:facets` and has no fitted section.
+A rounded profile mixed with a sharp fold can give the very same
+samples as a narrower rounded profile. This ambiguity remains
+even with exact coordinates.
+
+All supported segments must already have a ray or be eligible for
+one. Uncertainty in a local bend estimate can admit the full-sheet
+fit on an undecided side. No fitted path can override a physical
+decision or transfer across a cut. With $c$ candidate paths, the
+method skips path fitting if $nc>2^{20}$. It skips the joint fit
+if $nm^3>2^{20}$.
+
+A local test uses two rings of vertices around a ray. It compares
 a sharp fold, a rounded fold, a quadratic bend and a mixture of the
 two folds in the same thin-plate spline bending norm. The rounded
 model must improve the fit beyond the residual scatter. A single
 vote cannot erase a segment in a continuing ridge. Another aligned
 segment must also favor a rounded turn. These comparisons are
 heuristics. Quantization, correlated measurement error and transitions
-narrower than one cell can still mislead either test.
+narrower than one cell can still mislead these tests.
 
 ### Reading a fitted section
 
