@@ -79,9 +79,106 @@ function joint_blocked(X,i,p,faces,radii,tol)
     return excludes_joint!(sites,trial)
 end
 
+# Follow one regular seam beyond each face of the hinge. Orient
+# consecutive panels by traversing their common spoke in opposite
+# directions, even when the triangles arrive with different windings.
+function next_spoke(p,f,i,e)
+    other = only(h for h in p.sides[f] if h!=e && i in p.edges[h])
+    a,b = p.edges[other]
+    return other,a==i ? b : a
+end
+
+# A cap stores an oriented axis and an outward bound on chord
+# distance, in units of 2^-52. Both chords have the same origin.
+function face_cap(u,v,r,error)
+    axis = cross(u,v)
+    a = normal_limit(u,r,1,error)
+    b = normal_limit(v,r,1,error)
+    cost = chord_allowance(u,v,a,b,dot(axis,axis),2r,r,1,error)
+    return (;axis,cost)
+end
+
+# Across a seam, the two outer spokes constrain one normal.
+# They can belong to patches of different radii. Their cross
+# product specifies an axis but does not specify its orientation.
+function outer_cap(u,v,r,s,error,left,right,axis=cross(u,v))
+    f = dot(axis,axis)
+    iszero(f) && return false,nothing
+    a = normal_limit(u,r,s,error)
+    b = normal_limit(v,s,r,error)
+    c = 0<2error<min(r,s) ? paired_limit(u,v,r,s,error) : nothing
+    e,shift,_,_ = projection_box(dot(u,u),dot(v,v),dot(u,v),a,b,c)
+    d = (f*(2r*s)^2)<<shift
+    e<d || return false,nothing
+    # The sine squared of the cap half-angle is at most e/d.
+    # A real panel normal strictly above this sine in absolute
+    # projection separates the two caps. Equality leaves both open.
+    direction = 0
+    for m in (left,right)
+        h = dot(m,axis)
+        h^2*d>e*f*dot(m,m) || continue
+        side = h>0 ? 1 : -1
+        direction == -side && return true,nothing
+        direction = side
+    end
+    iszero(direction) && return false,nothing
+    cost = chord_ceiling(isqrt(((d-e)<<208) ÷ d))
+    return false,(;axis=direction>0 ? axis : -axis,cost)
+end
+
+# An isolated hinge has no neighboring target to check its seam.
+# Test both measured face orientations under the common-normal
+# hypothesis even when the unoriented projection slabs intersect.
+function opposing_caps(v,w,r,s,error,left,right)
+    axis = cross(v,w)
+    dot(left,axis)*dot(right,axis)<0 || return false
+    return first(outer_cap(v,w,r,s,error,left,right,axis))
+end
+
+function hinge_caps(X,p,i,e,face,decision,pairs,radii,tol)
+    j = first(p.edges[e])==i ? last(p.edges[e]) : first(p.edges[e])
+    h,k = next_spoke(p,face,i,e)
+    if decision[h]!==:seam || !(p.kind[h] in (:seam,:crease))
+        a,b,c,t = integer_frame(X[i],X[j],X[k],Vec3(radii[face],tol,0.))
+        return (face_cap(b-a,c-a,t[1],t[2]),)
+    end
+    a,b = pairs[h]
+    g = a==face ? b : a
+    _,l = next_spoke(p,g,i,h)
+    A,B,C,D,scale = integer_frame(X[i],X[j],X[k],X[l],Vec3(radii[face],radii[g],tol))
+    u,v,w = B-A,C-A,D-A
+    r,s,error = scale
+    left = face_cap(u,v,r,error)
+    right = face_cap(v,w,s,error)
+    conflict,outer = outer_cap(u,w,r,s,error,left.axis,right.axis)
+    conflict && throw(ArgumentError("inconsistent seam orientations at vertex $i"))
+    return (left,right,outer)
+end
+
+# A real edge can be flanked by two skinny triangles that tell
+# little about the normal on either patch. Across verified seams
+# intersect the bounds from all pairs of adjacent caps. Each
+# group starts with the target spoke, so reverse the second axis.
+function bound_across_seams!(lower,upper,decision,p,i,e,k,pairs,X,radii,tol)
+    f,g = pairs[e]
+    a = hinge_caps(X,p,i,e,f,decision,pairs,radii,tol)
+    b = hinge_caps(X,p,i,e,g,decision,pairs,radii,tol)
+    lo,hi = lower[e][k],upper[e][k]
+    for x in a, y in b
+        (isnothing(x) || isnothing(y)) && continue
+        cost = x.cost+y.cost
+        cost>=(Int64(1)<<53) && continue
+        near,far = panel_chords(x.axis,-y.axis)
+        lo = max(lo,ldexp(Float64(near-cost),-52))
+        hi = min(hi,ldexp(Float64(min(Int64(1)<<53,far+cost)),-52))
+    end
+    lower[e] = Base.setindex(lower[e],lo,k)
+    upper[e] = Base.setindex(upper[e],hi,k)
+end
+
 # Join faces only through regular seam sides incident on this vertex.
 # A shared vertex alone says nothing about the equality of normals.
-function joined_normals!(decision,upper,excluded,p,i,fan,pairs,X,radii,tol)
+function joined_normals!(decision,lower,upper,excluded,p,i,fan,pairs,X,radii,tol)
     parent = Dict{Int,Int}()
     function root(f)
         while f != parent[f]
@@ -107,12 +204,17 @@ function joined_normals!(decision,upper,excluded,p,i,fan,pairs,X,radii,tol)
             throw(ArgumentError("no common normal for the seams at vertex $i"))
     end
     for (e,k) in fan
-        decision[e]===:seam && continue
         a,b = root.(pairs[e])
         if a==b
-            # The other way around a ring joins these faces already.
+            # The two normals must agree, even if the only path
+            # joins them the other way around a ring. Keep any
+            # incompatible lower bound for the fan check.
+            length(groups[a])>2 &&
+                bound_across_seams!(lower,upper,decision,p,i,e,k,pairs,X,radii,tol)
             upper[e] = Base.setindex(upper[e],0.,k)
-        elseif !excluded[e][k] && length(groups[a])+length(groups[b])>2
+        elseif length(groups[a])+length(groups[b])>2
+            bound_across_seams!(lower,upper,decision,p,i,e,k,pairs,X,radii,tol)
+            excluded[e][k] && continue
             union_faces = Iterators.flatten((groups[a],groups[b]))
             if joint_blocked(X,i,p,union_faces,radii,tol)
                 excluded[e] = Base.setindex(excluded[e],true,k)

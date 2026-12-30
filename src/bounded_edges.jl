@@ -21,17 +21,26 @@ end
 # cancels the component of the corner error along the unknown normal.
 function projection_limits(u,v,a,b,r,s,error)
     uu,vv,uv = dot(u,u),dot(v,v),dot(u,v)
+    c = if error==0 || 2error>=r
+        nothing
+    else
+        # Round ||u+v||/r up on a fixed relative grid. Using an absolute
+        # integer unit here would make the result depend on translation.
+        scale = Int64(1)<<52
+        z = (uu+vv+2uv)<<104
+        h = iszero(z) ? BigInt(0) : 1+isqrt((z-1) ÷ r^2)
+        s*((uu+vv+4error*r)*scale + 2error*r*h)
+    end
+    return projection_box(uu,vv,uv,a,b,c)
+end
+
+function projection_box(uu,vv,uv,a,b,c)
     e = a^2*vv + b^2*uu + 2a*b*abs(uv)
     # The in-panel component perpendicular to the common side has
     # numerator |uu*Y - uv*X| on this same feasible polygon.
     ybound = uu*b + abs(uv)*a
-    (error == 0 || 2error >= r) && return (e,0,ybound,nothing)
-    # Round ||u+v||/r up on a fixed relative grid. Using an absolute
-    # integer unit here would make the result depend on translation.
+    isnothing(c) && return (e,0,ybound,nothing)
     scale = Int64(1)<<52
-    z = (uu+vv+2uv)<<104
-    h = iszero(z) ? BigInt(0) : 1+isqrt((z-1) ÷ r^2)
-    c = s*((uu+vv+4error*r)*scale + 2error*r*h)
     x,y = a*scale,b*scale
     c >= x+y && return (e,0,ybound,c)
     # Intersect the rectangle with |X-Y| ≤ c. Opposite vertices
@@ -163,6 +172,18 @@ function excludes_normal(u,v,w,left,right,r,s,a,b,c,L,p,q,error)
            blocked_face(k,i,j,Z,X,Y,q,d,p,bound)
 end
 
+function panel_chords(left,right)
+    f,g = dot(left,left),dot(right,right)
+    # Round the signed panel cosine down, also for reflex folds.
+    h = dot(left,right)
+    top, bottom = h^2 << 208, f*g
+    lo = h >= 0 ? isqrt(top ÷ bottom) : -1-isqrt((top-1) ÷ bottom)
+    hi = h > 0 ? 1+isqrt((top-1) ÷ bottom) : -isqrt(top ÷ bottom)
+    near = isqrt(2*((big(1)<<104)-hi))
+    far = chord_ceiling(lo)
+    return near,far
+end
+
 function normal_bounds(u, v, w, r, s, error)
     L = 2r*s
     a = normal_limit(u, r, s, error)
@@ -174,14 +195,9 @@ function normal_bounds(u, v, w, r, s, error)
     c1,z1,y1,p = corner_components(u,v,a,c,f,L,r,s,error)
     c2,z2,y2,q = corner_components(u,w,b,d,g,L,s,r,error)
     blocked = excludes_normal(u,v,w,left,right,r,s,min(a,b),c,d,L,p,q,error)
+    blocked = blocked || opposing_caps(v,w,r,s,error,left,right)
     cost = c1+c2
-    # Round the signed panel cosine down, also for reflex folds.
-    h = dot(left,right)
-    top, bottom = h^2 << 208, f*g
-    lo = h >= 0 ? isqrt(top ÷ bottom) : -1-isqrt((top-1) ÷ bottom)
-    hi = h > 0 ? 1+isqrt((top-1) ÷ bottom) : -isqrt(top ÷ bottom)
-    near = isqrt(2*((big(1)<<104)-hi))
-    far = chord_ceiling(lo)
+    near,far = panel_chords(left,right)
     lower = max(0,near-cost)
     upper = min(Int64(1)<<53,far+cost)
 
@@ -263,7 +279,7 @@ function close_normal_fans!(decision, lower, upper, excluded, panels, minimum, p
         fan = links[i]
         isempty(fan) && continue
         if joined[i]
-            joined_normals!(decision,upper,excluded,panels,i,fan,pairs,X,radii,tol)
+            joined_normals!(decision,lower,upper,excluded,panels,i,fan,pairs,X,radii,tol)
             joined[i] = false
         end
         if closed[i]
@@ -332,7 +348,7 @@ Use only when these assumptions hold.
 In addition to the maps, kinds and turns of [`facet_edges`](@ref), the
 result contains `decision` and pairs of bounds `lower` and `upper`, in
 endpoint order. `excluded` flags endpoints where the local sample
-constraints exclude any common tangent plane. Other tests may detect
+constraints exclude any common oriented normal. Other tests may detect
 a crease too. A failed test leaves possibilities open. It does not
 construct a surface. At a boundary, junction, degenerate or overlapping
 side the bounds are NaN and both flags are false. The decision there

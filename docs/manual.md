@@ -2633,6 +2633,44 @@ plane with one, using integers. Contact at distance one still allows a
 normal. A feasible direction alone does not establish a seam or show
 that the full survey is consistent.
 
+### A thin panel next to a known seam
+
+A narrow triangle can give a poor bound on the normal at a hinge.
+At either endpoint, follow the other side of this triangle if that
+side is a regular seam. The next triangle has the same physical
+normal there. Its two chords may constrain that normal more closely.
+
+Write the three measured spokes in traversal order as $u,v,w$, with
+$v$ on the seam. Orient the measured normals along $u\times v$ and
+$v\times w$. This order follows the shared side in opposite directions
+in the two triangles, regardless of the input winding. Each triangle
+gives a spherical cap as above. The two outer spokes $u,w$ can give a
+third cap. Apply their own radii to their individual projection bounds
+and the two different radii to the shared displacement bound.
+
+For nonparallel outer spokes let $a$ be the unit vector along
+$u\times w$. Let $p$ bound the squared length of the projection of the
+common unit normal $n$ onto the plane of $u,w$. For $p<1$ the possible
+normals lie in two caps with axes $\pm a$ and angular radius at most
+$\arcsin\sqrt p$. The sign still matters. A measured unit panel normal
+$m$ requires $m\cdot n\ge0$. If $|m\cdot a|>\sqrt p$, only the cap
+with the sign of $m\cdot a$ can satisfy this condition. Indeed, the
+nearest point of the opposite cap is more than a right angle from
+$m$. At equality both signs remain possible for that panel. If the
+two panels require opposite signs, the side between them cannot be a
+seam. This also tests an isolated pair of panels.
+
+For the chosen sign the chord radius is at most
+$\sqrt{2-2\sqrt{1-p}}$. Retain the cap only when the orientation is
+determined. Compare each available cap on one side of the target
+hinge with each on the other, reversing the second traversal to give
+consistent orientations. For center distance $C$ and chord radii
+$h_1,h_2$, the normal gap lies between $C-h_1-h_2$ and $C+h_1+h_2$
+by the triangle inequality. Intersect these intervals with the
+existing bounds. A positive lower bound contradicts a declared seam.
+This calculation crosses at most one regular seam on each side at
+a time. It also uses seams found during the fan checks.
+
 ### Completing a partial drawing
 
 Give matching labels where declared sides overlap along a straight
