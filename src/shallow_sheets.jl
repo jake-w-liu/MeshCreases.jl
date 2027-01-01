@@ -841,6 +841,7 @@ function fold(X,topology,charts=path_charts(X,topology),rounded=BitSet[])
 end
 
 include("twisted_folds.jl")
+include("held_rows.jl")
 
 function sheet_data(E,minpoints=FIT_SAMPLES)
     m = E.mesh
@@ -859,7 +860,7 @@ function sheet_data(E,minpoints=FIT_SAMPLES)
     return (;input,X,radius)
 end
 
-function prepare(E,mapping=nothing)
+function prepare(E,mapping=nothing,original=nothing)
     if !isnothing(mapping)
         length(mapping)==length(E.mesh.edges) || return nothing
         allunique(first,mapping) && allunique(last,mapping) || return nothing
@@ -904,6 +905,7 @@ function prepare(E,mapping=nothing)
         union!(reversals,track)
     end
     curves = isnothing(mapping) ? Vector{Int}[] : curved_paths(E,X,topology,candidates,rounded)
+    isnothing(original) || add_shoulders!(rounded,X,charts,topology,line,twists,curves,original,radius)
     return Chart(input,competitor,tangents,ambiguous,line,rounded,twists,curves,reversals)
 end
 

@@ -658,7 +658,7 @@ function AnalysisGroup(profile,power,mapping,original,unit,ray_vertex,source,fac
     staggered = !any(joint) && isempty(profile.internal) ? staggered_edges(E) : BitSet()
     sheet = if isnothing(ray_paths) && isempty(profile.internal) && !any(joint) &&
                isempty(tip_fans) && isempty(caps) && !ellipsoid && isnothing(dome)
-        SheetModels.prepare(E,mapping)
+        SheetModels.prepare(E,mapping,(source,power+E.power))
     end
     return AnalysisGroup(profile,power,mapping,original,ray_vertex,panel_vertex,ray_paths,fit,angle,alternative,joint,sections,traced,exterior,unsupported,bends,staggered,tip_fans,caps,unresolved,generators,corners,varying,bore_radius,dome,ellipsoid,reaches,sheet)
 end

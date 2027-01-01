@@ -22,6 +22,9 @@ Either can make the local, profile and assembly methods withhold
 a mark. Even an apparently flat row can hide a narrow groove.
 When several folds cross a sheet, the assembly method also fits
 their changes in slope together to estimate the rays.
+When rows cross, the method can fit the surface between them
+and check whether a smooth bend explains the height on a row.
+This check can remove a guessed ray on an undecided side.
 On a twisting fold, the steeper face can switch sides. The method
 can follow the fold through that reversal without marking a physical
 crease. On a curved ridge the method can fill a gap between

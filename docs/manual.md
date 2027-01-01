@@ -1584,6 +1584,50 @@ heights used to estimate the widths. At crossings of retained
 paths it must predict heights omitted from both fits. The margins measure uncertainty in
 extrapolating the branches. They give no confidence level for a width.
 
+**Several rows on a curved sheet.** The height direction of
+the design can differ from the normal to the principal plane.
+A row with a straight projection and a varying height lies in
+a plane parallel to the height direction. The assembly method
+fits these planes to the measured rows. A row that is straight
+in space cannot determine its plane and casts no vote. If all
+fitted planes are parallel, the method projects the principal
+normal into their common tangent plane.
+
+After estimating this frame, the method omits the screened rows and fits
+a quartic background plus one term $J|d|/2$ for each row,
+where $d$ is the signed transverse distance. It requires a
+well-conditioned fit with residual norm below $10^{-9}$ in
+units of the sample radius. A row can suppress a ray only if its
+samples away from crossings have a common signed lift. That
+lift must imply a shoulder narrower than the distance to the
+nearest sample outside the row. The lifts must also account
+for each crossing. A neighboring row with a varying lift
+can contribute there within the range of its two neighbors.
+Such a row cannot suppress a ray in this test.
+
+Extrapolation into a large gap can magnify small errors.
+With the projected positions fixed, write $AD^{-1}=QR$ for
+the scaled fit to $N$ points, with $D$ the diagonal matrix of
+column scales. If each fitted height can move by $\eta=10^{-9}$,
+the predicted height at a row vector $a^\mathsf T$ can change by
+at most $\eta\sqrt{N}\|R^{-\mathsf T}D^{-1}a\|_2$. The test
+allows this change and the error in the measured height. It
+uses the same bound with a coordinate vector to reduce the
+available slope jump. Errors in the fitted frame or the
+projected coordinates are outside this bound.
+
+The fit also checks the precision of the original coordinates.
+For $n$ sheet vertices let $r$ bound the rounding error of one
+stored position in double precision. The method skips this fit
+if $r\sqrt n$ reaches the residual limit. Moving a small object
+far from the origin can therefore rule out the fit.
+
+The choice affects only rays on undecided sides. A sharp
+crease plus a smooth bump confined between rows can have
+the same samples as the rounded shoulder. The two designs
+then receive the same ray choices.
+
+
 A gap can lift only a short part of a row. Where both branches
 can be extrapolated, the joint fit checks for a local lift before
 adding a whole track. It sums the excess beyond both branches in
