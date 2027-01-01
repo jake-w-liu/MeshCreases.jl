@@ -49,10 +49,37 @@ end
 
 @testset "gaps, slots and hanging vertices" begin
     cell = 2 / 6
-    result, border = two_sheets(0.0)
-    @test length(border) == 6 && all(==((:seam, true, :none)), border)
-    result, border = two_sheets(1e-8)                               # within rounding
-    @test length(border) == 6 && all(==((:seam, true, :none)), border)
+    # A duplicated border must give the same answer as a shared
+    # row once the copies have joined. A complete row of six or more
+    # sides can hide a narrow groove. The binary choice stays flat.
+    for gap in (0.,1e-8), n in (5,6,9)
+        result,border = two_sheets(gap;n)
+        @test result.joined == n+1
+        @test result.gaps == 0
+        @test length(border) == n
+        expected = n < 6 ? (:seam,true,:none) : (:seam,false,:facets)
+        @test all(==(expected),border)
+        a = sheet((x,y) -> 0.,[-1,1],[6],n)
+        b = moved(a,p -> Point(1+gap+(p[1]+1),p[2],0.))
+        P,F = together(a,b)
+        E = Evidence(P,F)
+        fit = MC.local_decision(E,.1,0.)
+        on_row(p) = abs(p[1]-1) < 2e-8
+        idx = findall(e -> all(v -> on_row(P[v]),e),fit.edges)
+        @test length(idx) == n
+        @test all(==(:seam),decisions(fit)[idx])
+        @test all(==(:none),fit.reason[idx])
+        @test result.label == fit.label
+        @test isequal(result.angle,fit.angle)
+        roots = unique(result.vertex)
+        pos = Dict(v=>i for (i,v) in enumerate(roots))
+        Q = P[roots]
+        T = [map(i -> pos[result.vertex[i]],t) for t in F]
+        compact = select_edges(Q,T,.1)
+        ix = findall(e -> all(v -> on_row(Q[v]),e),compact.edges)
+        @test length(ix) == n
+        @test all(i -> (compact.label[i],compact.proven[i],compact.reason[i])==expected,ix)
+    end
     # The rounding error of these coordinates is 1.2e-6 in single precision. A wider gap can be a slot or an
     # accident of the mesh, and it is not closed.
     for gap in (2e-6, 1e-5, 1e-3, 0.5cell, 0.95cell), number in (Float64, Float32)

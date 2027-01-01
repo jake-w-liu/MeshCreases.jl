@@ -16,10 +16,18 @@ a ray along the fold, but it leaves the physical label undecided. A mesh
 component too thin for a wall fit can retain its exact borders and steep
 folds when every side has regular incidence.
 On [shallow open sheets](docs/manual.md#a-shallow-sheet-with-two-possible-interpretations),
-two smooth constructions can dispute a crease. One fits bumps to
-a plane. The other fits heights and slopes across a curved sheet.
-Either can make the local, profile and assembly methods withhold
-a mark. Even an apparently flat row can hide a narrow groove.
+three smooth constructions can dispute a crease. One fits bumps to
+a plane. A second fits heights and slopes across a curved sheet.
+A third smooths the panels and restores the sampled heights.
+It normally needs a wavelength shorter than the spacing. A
+cluster of close samples can also qualify on a flat patch.
+An isolated pair can share one correction even off the plane.
+For a cluster of any size the package tests whether a smooth
+surface can fit the sampled heights with the estimated slopes while remaining
+close to the mesh between samples.
+Any of these can make the local, profile and assembly methods
+withhold a mark. A single diagonal can carry a fold.
+Even an apparently flat row can hide a narrow groove. The row can bend where the mesh diagonals change.
 When several folds cross a sheet, the assembly method also fits
 their changes in slope together to estimate the rays.
 When rows cross, the method can fit the surface between them
@@ -153,6 +161,12 @@ The supplied mask uses the same order as `s.edges`. A selected side
 without support on the stitched mesh raises an error. An override leaves
 the original labels and guesses intact.
 
+For a [fold sampled along a chain](docs/manual.md#folds-sampled-along-a-chain),
+`chain_rays` can remove uncertain rays that cannot belong to a long
+enough chain. Use it only if the design gives the minimum number of
+sides and limits on the projected turn and panel tilt. A short fold
+or a tight bend can otherwise lose a real ray.
+
 If ray contributions are fixed and add linearly, use
 [`ray_variation`](docs/manual.md#how-much-can-the-field-change-if-a-ray-choice-changes)
 to find the largest possible change in one complex signal and a mask
@@ -188,7 +202,9 @@ assembly stitching, which may change the coordinates of a subdivision.
 For a measured wall with **independent curvature and position bounds**,
 [`bounded_edges`](docs/manual.md#physical-edges-under-curvature-and-position-bounds)
 bounds the change of surface normal at each end of a two-face side.
-It can exclude a seam even on an irregular, nonconvex mesh. Give a
+It tests the two possible orientations and the distances between
+unit normals on the sphere. This can exclude a seam on an
+irregular, nonconvex mesh. Give a
 lower bound on the normal jump of a crease to allow seam decisions too.
 The conclusions require the tangent balls, orientation and incidence
 assumptions in the manual. Use `analyze_edges` for a wavelength-dependent

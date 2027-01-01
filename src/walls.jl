@@ -962,14 +962,12 @@ function wall_choices(group::AnalysisGroup,wave,points)
         if evidence && !E.flat[e] && fit === :unresolved
             # Agreement on a binary label is weaker than support on both
             # walls. Account for a weak jump cancelled by a smooth bend.
-            t=abs(E.mesh.turns[e])
             # Fixed stops, including near reversals, can have no
             # estimate on either wall. Zero then carries no evidence.
             if candidate && iszero(E.errors[e])
                 evidence = false
                 reason = :facets
-            elseif !candidate && abs(E.excess[e]) > max(E.settings.certain*E.roundoff[e],
-                min(SIMILAR*E.errors[e],E.settings.straight*t))
+            elseif !candidate && residual_jump(E,e)
                 evidence = false
                 reason = :weak
             end

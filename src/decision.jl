@@ -89,6 +89,13 @@ end
 
 fitted_fold(E,e) = !E.flat[e] && E.creases[e] && !iszero(E.excess[e])
 
+# Until a complete wall fit resolves this residual, do not let a
+# shared smooth fit obscure a persistent change along a sampled row.
+function residual_jump(E,e)
+    return abs(E.excess[e]) > max(E.settings.certain*E.roundoff[e],
+        min(SIMILAR*E.errors[e],E.settings.straight*abs(E.mesh.turns[e])))
+end
+
 # Over a triangle the minimum width is its shortest altitude h.
 # If all three vertices move by at most r, their old projections
 # onto the new normal occupy an interval of length at most 2r.

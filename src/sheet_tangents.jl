@@ -87,12 +87,18 @@ function nearby_pairs(X,G,width,k,budget)
     return k
 end
 
-function tangent_competitor(m,X,radius,steepest)
+function tangent_data(m,X)
     G = tangent_gradients(m,X)
     isnothing(G) && return nothing
     largest = maximum(norm,G)
     k = gradient_bound(m,X,G,largest)
     isfinite(k) && k>0 || return nothing
+    return (;G,largest,k)
+end
+
+function tangent_competitor(m,X,radius,steepest,jets=tangent_data(m,X))
+    isnothing(jets) && return nothing
+    (;G,largest,k) = jets
     slope2,height = triangle_bounds(m,X,G,k)
     largest+sqrt(slope2)+TIE < tan(min(pi/4,steepest/2)) || return nothing
     return ((height+TIE)*radius,k/radius)
@@ -146,8 +152,7 @@ end
 # two nonparallel folds. At such a vertex an unresolved change of
 # slope can cancel a further turn. The moment matrix distinguishes
 # parallel strips from bends with different directions.
-function slope_support(E,X)
-    m = E.mesh
+function slope_support(E,X,m=E.mesh)
     moment = fill(zero(SMatrix{2,2,Float64,4}),length(X))
     turns = BitSet()
     for (k,(i,j)) in enumerate(m.edges)

@@ -934,7 +934,10 @@ function analyze_edges(points, triangles, wavelength::Real; settings=Settings())
 end
 
 function decide(analysis::MeshAnalysis, wavelength::Real)
-    s = assembly_estimates(analysis,wavelength)
+    return expose_rims!(analysis,assembly_estimates(analysis,wavelength))
+end
+
+function expose_rims!(analysis,s)
     for (i,pieces) in analysis.rims
         s.ray[i] = !isempty(pieces.exposed) || (!isempty(pieces.folds) && s.ray[i])
     end

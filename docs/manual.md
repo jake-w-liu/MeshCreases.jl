@@ -1355,7 +1355,9 @@ connected vertex fans and a consistent projection of the triangles.
 It skips holes, cuts and partial contacts. The narrowest principal
 spread must be less than one twentieth of the next spread. Each
 triangle normal must lie within 30 degrees of the plane normal. The
-construction uses at least 30 vertices.
+construction uses at least 30 vertices incident on triangles.
+The local and profile fits leave out unused points and redundant
+copies after joining. The reported vertex numbers stay unchanged.
 
 In the fitted frame let `m` be the midpoint of the extreme heights,
 `δ` their half range and `r` slightly less than half the shortest
@@ -1472,12 +1474,194 @@ curvatures have magnitude at most $K$ in normalized units.
 Multiply the height bound by the cloud radius and divide the
 curvature bound by that radius to recover input units.
 
+**Smoothing a shallow sheet.**
+A third construction smooths the triangles themselves. Let $f$
+denote the piecewise linear height. Check that $f$ has Lipschitz
+constant at most $L=1/16$ in the projection. The facet slopes
+control chords inside the disk. A chord across a recess in the
+border also needs the bound on the heights of its two endpoints.
+
+It suffices to check each border vertex against each nonincident
+border segment. For two segments, move their endpoints along the
+segments while keeping the projected difference on a fixed ray.
+In the square of the two parameters this gives a line through the
+tested pair. Along that line both the distance and the signed
+height difference are affine. At an end of the line, one point
+is a vertex or the distance vanishes. In the latter case the
+heights agree. For parallel segments one can keep the difference
+constant. Thus the inequalities at vertices suffice. Against one
+segment, the squared projected distance minus the squared height
+difference divided by $L^2$ takes the form
+
+$$
+A(1-t)^2 + 2Bt(1-t) + Ct^2,\qquad 0\le t\le 1.
+$$
+
+Subtract a margin from each endpoint coefficient. In a chart of
+unit radius the margin is $10^{-9}$ times the chord length clipped
+to $[10^{-9},1]$. Subtract their mean from $B$. The margin then
+varies linearly along the segment. This lets a short subdivision
+of a straight border pass the same slope test as a longer segment.
+The test requires $A,C>0$ and $B>-\sqrt{AC}$ after the subtraction.
+
+For wavelength $\lambda$ put $R=\lambda/2$. First consider samples
+whose projected separations exceed $\lambda$. The check includes
+pairs without a common edge. A grid search stops if it finds a
+separation at most half the length of the shortest projected edge.
+The flat patch test below can still handle such pairs.
+
+Extend $f$ to the plane by taking the infimum of $f(q)+L\|p-q\|$
+over points $q$ of the sheet. This agrees with $f$ on the sheet
+and has the same Lipschitz bound. Smooth with a kernel of radius
+$R$. In the unit disk its density is $4(1-r^2)^3/\pi$.
+The mean radius is $\mu=128/315$ and the integral of the absolute
+directional derivative is $D=256/(35\pi)$. Smoothing moves a
+height by at most $\mu LR$, preserves the slope bound and gives a
+Hessian norm at most $LD/R$.
+
+Restore the original heights using the disjoint radial bumps above
+with radius $R$. The unit bump has slope at most 2 and Hessian
+norm at most 6. Counting both the smoothing and the corrections,
+the height error in wavelengths is at most $\mu L$ and the slope
+is at most $(1+2\mu)L$. The largest principal curvature times
+wavelength is at most $2L(D+6\mu)$. Multiply by $\sqrt{2}$ for
+the combined bound. These are sufficient bounds. A steeper sheet
+or a closer pair can still admit a smooth interpretation.
+
+**Closely spaced samples on a flat patch.** A single triangle can
+contain extra samples far from the fold of interest. If the sheet
+satisfies the stronger slope limit $L/2$, take every vertex with
+another sample within $\lambda$ in projection. Require every
+triangle within $3\lambda$ of that vertex to lie on the same plane.
+The code compares planes exactly in the working mesh. It measures
+the distance to the triangles themselves, including their interiors
+and edges. In particular, a narrow gap in the border does not hide
+a nearby triangle.
+
+Give the entire disk of radius $R$ about each such vertex the
+height of that plane before taking the infimum. The enlarged
+domain still satisfies the slope limit $L$. To see this, let two
+disk centers be $s$ apart and let their radii be $r,t$. An ordinary
+sheet point counts as a disk of radius zero. When $s<3(r+t)$ the
+two heights come from one plane. Otherwise their difference is
+at most $L(s+r+t)/2\le L(s-r-t)$, and the distance between the
+chosen points is at least $s-r-t$. The even kernel preserves
+the height at every disk center. Only isolated samples need
+bumps, so the preceding error and curvature bounds still hold.
+
+**Isolated close pairs.** Two samples can share a correction
+even off a plane. Suppose the slope bound holds with $J=1/48$
+and use the same slope $J$ in the extension by cones.
+Suppose every projected sample has at most one other sample within
+$3\lambda$. Pair vertices at distance $d\le\lambda$. Use a
+correction of radius $\lambda$ about each pair midpoint. These
+disks are disjoint from each other and from the ordinary bumps
+of radius $\lambda/2$ at all unpaired samples. Indeed, a midpoint
+lies at most $\lambda/2$ from either member, and every third
+sample lies farther than $3\lambda$ from both.
+
+Write $x$ for the projected displacement from a midpoint divided
+by $\lambda$, $r=\|x\|$, $g(r)=(1-r^2)_+^3$ and $e$ for the unit
+direction of the pair. The correction is
+
+$$
+\lambda(a+b\,e\cdot x)g(r).
+$$
+
+The two height residuals at $x=\pm te$, with $t=d/(2\lambda)$,
+determine $a,b$. Each residual is at most $\mu J\lambda/2$
+in magnitude. Their difference is at most $2Jd$, since both
+the original and smoothed heights have slope at most $J$. Thus
+
+$$
+|a|\le\frac{\mu J}{2g(t)}\le\frac{31J}{64},
+\qquad
+|b|\le\frac{J}{g(t)}\min\left(2,\frac{\mu}{2t}\right)
+\le\frac{21J}{10}.
+$$
+
+For $t\le1/10$ use $g(t)\ge g(1/10)$. On $[1/10,1/2]$ the
+minimum of $tg(t)$ occurs at one of the endpoints.
+
+The linear part $(e\cdot x)g(r)$ has magnitude below $1/4$.
+Its gradient norm is at most the larger of $g(r)$ and
+$|g(r)+rg'(r)|$, hence at most one. Differentiating twice along
+a unit direction bounds the second derivative in magnitude by
+$6r(1-r^2)\max(3(1-r^2),1+3r^2)\le 24r(1-r^2)<19/2$ on the
+unit disk. Including the smoothing, the height in wavelengths,
+slope and principal curvature times wavelength are bounded by
+$\mu J/2+|a|+|b|/4$, $J+2|a|+|b|$ and
+$2JD+6|a|+19|b|/2$, respectively. Each fits within the original
+convolution bound. The search checks second neighbors, with the
+smallest projected triangle diameter as the initial cell width.
+It stops if the smallest second-neighbor distance reaches half
+that width or less.
+
+**Clusters of any size.** A triangle can have a long side and
+several very close neighbors near one corner. A bound based on the
+length of the long side can then give a poor estimate of the height
+error. Here the test controls the height throughout the projected
+plane. It still needs a valid chart, a slope limit and compatible
+sample gradients.
+
+Measure distances and heights in wavelengths. Extend the sheet by
+cones as before, this time with slope $J=1/32$. Write $f$ for the
+extension. Take the area-weighted gradients from the tangent test.
+Require their lengths to be at most $J$ and check the same pair
+inequalities with $K=1/2$. A pair too close for the numerical
+margin can prevent this construction.
+
+At each sample $p$ with gradient $g$ form the two functions
+
+$$
+f(p)+g\cdot(x-p)\ \pm\ K\|x-p\|^2/2.
+$$
+
+At every point $q$ also form $f(q)\pm(B+K\|x-q\|^2/2)$, with
+$B=1/200$. Each lower function lies below each upper function.
+For two samples this is the pair test. For a sample and a point
+at distance $d$, maximize the difference over displacement from
+their midpoint. The result is at most
+
+$$
+3Jd/2-B-Kd^2/4+J^2/(4K)\le 5J^2/(2K)-B < 0.
+$$
+
+Two functions from the second family need only $2KB\ge J^2$.
+
+Add $K\|x\|^2/2$ to every function. The lower functions are now
+affine. The convex envelope of the infimum of the upper functions
+lies above them. Its second difference in any direction $h$ lies
+between zero and $2K\|h\|^2$. For the upper bound, approximate its
+value at $x$ by a convex combination of upper function values with
+mean position $x$. Translate all points by $h$ and by $-h$, keeping
+the same functions and weights. Sum the two bounds and let the
+approximation error tend to zero.
+
+Subtract $K\|x\|^2/2$ again. The resulting height $F$ agrees with
+the sample heights and gradients and stays within $B$ of $f$.
+Its second differences lie between $\pm K\|h\|^2$. Smooth $F$
+with an even probability kernel supported in radius $\rho/10$,
+where $\rho$ is the smaller of one and half the closest sample
+distance. The smooth height has Hessian norm at most $K$ and
+differs from $F$ by at most $K\rho^2/200$. Its slope is at most
+$J+\sqrt{2BK}$. Indeed, centered differences of $F$ over distance
+$2t$ give the bound $J+B/t$, which also holds after averaging.
+The derivative differs from that average slope by at most $Kt/2$.
+Minimize the sum over $t>0$.
+
+Restore the sample heights with disjoint radial bumps of radius
+$\rho$. The final displacement from $f$ is at most $0.010$, the
+slope is below $0.107$ and the Hessian norm is at most $0.515$.
+Thus the same public bounds cover the entire cluster.
+
 To inspect each construction, use
 
 ```julia
 E = Evidence(points, triangles)
 sheet_alternative(E, wavelength)                  # radial bumps
 sheet_alternative(E, wavelength; model=:tangents) # varying slopes
+sheet_alternative(E, wavelength; model=:convolution) # short wavelengths
 ```
 
 Each call returns `nothing` when the construction is unavailable.
@@ -1486,19 +1670,65 @@ Otherwise `height` is the displacement bound in wavelengths and
 wavelength. Both flags require the height test. `directional`
 applies the radius test in each principal direction. `automatic`
 applies the combined test. One construction may pass only the
-directional test while the other passes both.
+directional test while another passes both.
 
-On a regular sheet, either construction passing the combined test
+On a regular sheet, any construction passing the combined test
 withholds interior crease marks. The assembly method applies this
 test to regular sheet groups. It skips groups with tip fans, caps,
 fitted domes, ellipsoids, internal joints, pending gap or aperture
 tests, cuts, crossings or rims. The local and profile methods
-check the input as a whole. All three methods also withhold
-seam marks at a measured turn (including a turn above $10^{-9}$
-radians on a side treated as flat), along a side incident on two
-nonparallel turns at one end, or on a complete path that passes
-the geometric tests below. The result is `:undecided` with reason
-`:facets`. The binary choice stays the same.
+check the input as a whole.
+
+**Which seam marks can change.** The plane and tangent constructions
+can dispute seams at a measured turn, including turns above $10^{-9}$
+radians on sides treated as flat. They also check sides incident
+on two nonparallel turns at one end and complete paths that pass
+the geometric tests below. The convolution construction
+checks a measured turn even on an isolated diagonal. It also
+disputes a seam anywhere on a complete row containing a turn.
+A row here runs between two border vertices along at least six
+interior edges. At each step, each edge must be the other's unique
+continuation within 0.05 radian in projection. The search stops
+at a vertex with more than 96 interior neighbors.
+
+Two arms of at least three edges each can also meet at an interior
+vertex or at opposite ends of an interior span of at least three
+edges. The path must be simple. At a single bend, a diagonal may
+extend either arm one step beyond the bend before stopping in the
+interior. With an intervening span, at least one arm must stop at
+its junction. The other can extend one step, even to the border.
+A seam on such a path is disputed even without a smooth fit. A
+short groove along a segment can taper to zero at both ends and
+leave every vertex in place. Its presence on one arm says nothing
+about its presence on the next.
+
+The local and profile interfaces also check rows on a projected
+disk outside the shallow spread limit. A gap flag at a reentrant
+border permits this check on the existing interior sides. It does
+not permit a fit across the gap. A complete row enters the residual
+test when at least one measured turn leaves a slope change above
+the angular uncertainty and either the relative turn tolerance or
+three times the fit error. If half the sides of some such row show
+a fitted fold, a row with qualifying residuals on at least half
+its sides is disputed when its net change exceeds two thirds of
+the sum of the absolute changes, with a numerical margin. The
+supporting row can be the same row or a different one.
+
+A second check leaves out a nearly straight row. It fits a quadratic
+plus absolute distance from the row axis to all other samples.
+At least six points must lie beyond the row band on each side.
+The rank test uses all the retained samples together. The row is
+disputed if the fitted jump coefficient exceeds four residual
+standard errors in magnitude and the mean height on the omitted
+row agrees within two standard errors, allowing for error both
+in the fit and on the row. These thresholds measure sensitivity.
+They give no confidence level for correlated sample errors.
+If the number of active rows times the number of vertices exceeds
+$2^{20}$, all active rows are disputed without these fits.
+
+These checks withhold a mark with reason `:facets`. A local fit
+that already identifies a weak fold can retain `:weak`. The
+binary ray choice stays the same.
 
 A complete path can hide a narrow groove even on a flat drawing.
 In the transverse and longitudinal coordinates $(x,s)$ of the
@@ -2655,6 +2885,98 @@ edges and compare the field with and without disputed rays. Wavelength
 controls a geometric tolerance. That tolerance gives no guarantee on
 the error in a scattered field.
 
+## Folds sampled along a chain
+
+Use `chain_rays` only with extra information about the design and the
+meshing process. Suppose a physical fold must follow at least `minimum_sides`
+distinct whole interior sides. After projection onto some plane, each
+successive turn along the fold is at most `max_turn`. Each incident panel
+normal makes an unsigned angle of at most `max_tilt` with the projection
+axis. The directions must have nonzero projections.
+
+For example, the following call assumes at least three sides per fold,
+projected turns of at most 0.05 radians and panel tilts of at most 30°.
+
+```julia
+a = MeshAnalysis(points, triangles)
+r = chain_rays(a, wavelength; minimum_sides=3, max_turn=0.05, max_tilt=pi/6)
+r.edges[r.removed]    # guessed rays excluded by the chain test
+r.upper               # upper bound on the chain size in sides
+r.segments            # retained intervals with their source sides
+```
+
+The test treats a seam and a crease of the panels alike. Each candidate
+side must have two regular incident triangles. Zero in `upper` means
+that a boundary, junction, overlap or collapsed face took the side
+outside the test. Exact copies of a vertex share a representative.
+To find possible continuations, the walk ignores zero-area faces and
+counts identical triangles once, even with opposite windings. Thus a
+duplicate cannot hide a continuation. The filter still skips sides
+whose original incidence was irregular. Neither a partial side nor a
+turn across a gap extends a chain.
+
+The method removes a guessed ray only on an undecided interior side
+with reason `:weak`, `:facets`, `:errors` or `:hidden` and a positive
+upper bound below the minimum. A measured fold on one diagonal can be
+real. So can a short connection between longer folds or a small ring
+with sharp turns. The sample coordinates alone do not justify the chain
+assumption. Use the ordinary `decide` and `ray_segments` calls when
+those features are possible. Definite marks and rim choices survive
+the filter. Use `r.segments` for a partial join. Passing `r.ray` as an
+explicit mask requests whole sides, including their flat contacts.
+
+### Which turns can continue a chain
+
+At a vertex let $u,v$ be the two unit directions pointing outwards.
+Write $b=\cos(\text{max tilt})$ and $c=\cos(\text{max turn})$.
+Since a side is perpendicular to each of its incident panel normals,
+its projection has length at least $b$. Its component along the axis
+has magnitude at most $\sqrt{1-b^2}$. The projected outward directions
+must be nearly opposite. Hence
+
+$$
+u\cdot v\le 1-(1+c)b^2.
+$$
+
+Let $w=u\times v$. Its component along the axis is the oriented area
+of the projected parallelogram. Its magnitude is at most
+$\sqrt{1-c^2}$. For each of the four unit panel normals $m$, resolution
+of the axis along and across $m$ gives a second necessary condition
+
+$$
+b\,|m\cdot w| \le
+\sqrt{1-b^2}\,\|m\times w\|+\sqrt{1-c^2}.
+$$
+
+Both tests can use unnormalized integer directions. Compare signs
+before squaring. In the second test write the inequality as
+$\sqrt{X}\le\sqrt{Y}+\sqrt{Z}$. Reject only when
+$D=X-Y-Z>0$ and $D^2>4YZ$. All coordinate comparisons are exact on
+the stored points. Both angular limits are in radians in $[0,\pi/2]$.
+Round each positive limit out by one step in Float64. Bound its cosine
+from below by the Taylor polynomial through degree 22, rounded down
+to a multiple of $2^{-56}$ and clipped at zero.
+
+Each interior side gives two directed states. Join compatible states
+at their common endpoint without immediate backtracking. Remove
+terminal states in turn and propagate the longest remaining walk to
+their predecessors. Any state left over can reach a cycle. Bound the
+length of a chain through a side by the sum of the two directed lengths
+less one, counting a cycle as unbounded. Cap the result at the number
+of distinct sides in its connected group of compatible transitions.
+
+This is an upper bound. Different turns could require different
+projection axes, and a walk can revisit a side. The search retains
+these possibilities. At vertices with more than 128 regular interior
+sides, the search allows every turn except immediate backtracking.
+This can retain more rays. The algorithm stores incidence lists and
+counts the remaining exits at these vertices. With two or more exits,
+every incoming state has a continuation. Only the last two removals
+can make a state terminal. The directed states take space proportional
+to the number of sides. Including the incidence lists and the check
+for duplicate faces, the walk uses space linear in the total number
+of input points, triangles and sides.
+
 ## Physical edges under curvature and position bounds
 
 A survey or a drawing can constrain the possible normals even on a
@@ -2751,12 +3073,23 @@ and $u,w$. For $u$ both radii apply. In the coordinates
 $(n\cdot u,n\cdot v,n\cdot w)$ the single-chord bounds form a box.
 The difference bounds clip its faces. A simultaneous shift of all
 three coordinates leaves every difference unchanged, so every
-vertex lies on a box face. For independent chords, the maximum
-norm of the candidate normal occurs at a vertex. The code can
-exclude a common unit normal only if that maximum is strictly
-below one. It uses integer arithmetic and rounds the length
-$\|v/r+w/s\|$ upward in steps of $2^{-52}$. Coplanar chords
-always admit a perpendicular direction in this test.
+vertex lies on a box face. For independent chords, the squared length
+of the candidate normal is a convex quadratic in these coordinates.
+
+Both measured face normals must have nonnegative dot product with
+one choice of sign for the candidate. Keep every vertex that meets
+this condition. The orientation constraints can introduce new
+vertices on either plane of zero dot product. On such a plane,
+either sign is allowed for that face. Choose the sign that agrees
+with the other face. The code checks the section of the box and
+its cuts by intersecting pairs of slab boundaries in the plane.
+It skips a section if the two original in-plane projections
+already force the length below one there. This accounts for every
+possible maximum, even when both orientation constraints are tight.
+A maximum strictly below one excludes a common normal. Equality
+permits contact. Integer arithmetic suffices after rounding
+$\|v/r+w/s\|$ upward in steps of $2^{-52}$. For dependent chords
+this test leaves the question open.
 
 For an individual triangle the same argument gives
 
@@ -2768,9 +3101,19 @@ The inverse Gram matrix of $u,v$ turns the two dot products into
 the squared length of the projection of $n$ onto the triangle.
 Maximizing this convex quadratic over the clipped rectangle bounds
 the distance between the physical and measured normals. For $2d\ge r$
-the face uses only the orientation assumption. Triangle inequalities
-then bound the distance between the two physical normals. The code
-rounds the interval outward on a grid of step $2^{-52}$.
+the face uses only the orientation assumption. Compare directions
+by adding or subtracting their angles on the unit sphere. For
+chords $a,b$ in $[0,2]$ the chord of the angle sum or difference is
+
+$$
+a\sqrt{1-b^2/4}\ \pm\ b\sqrt{1-a^2/4}.
+$$
+
+Use the sum only up to a half circle and the difference only
+down to zero. Thus the upper bound is 2 if $a^2+b^2\ge4$, and
+the lower bound is 0 if $a\le b$. The code squares the expression
+and uses integer square roots to round the two bounds outward
+in steps of $2^{-52}$.
 
 The same displacement between true endpoints occurs in both
 triangles. Write $u$ for the measured edge, $q$ for the true one,
@@ -2804,7 +3147,29 @@ $$
 Indeed, the squared distance between the two $z_i m_i$ terms is
 $(z_1-z_2)^2+z_1z_2 C^2$. The cross term adds at most $2CY$ because
 $|m_1\cdot l_2|$ and $|m_2\cdot l_1|$ are at most $C$. Projection
-along $m_1-m_2$ also gives $D\ge C(Z_1+Z_2)/2-Y$ when $C>0$.
+along $m_1-m_2$ gives the sharper inequality
+$D\ge C(Z_1+Z_2)/2-Y\sqrt{1-C^2/4}$, since the transverse
+directions project with the cosine of half the turn.
+
+The projected normals give a second bound. Their angular
+departures from the measured normals are at most
+$\arctan(Y_i/Z_i)$, with a right angle allowed for $Z_i=0$.
+If $A_i$ bounds the absolute component along $u$, the projected
+length is at least $T_i=\max(Z_i,\sqrt{\max(0,1-A_i^2)})$.
+Let $c$ be the chord between the projected directions and let
+$x,y$ be the projected lengths. Then
+
+$$
+(x-y)^2+xy c^2\ \ge\ (x+y)^2c^2/4.
+$$
+
+The left side is the squared distance of the projections. It is
+convex in each length separately. Use the angular lower bound on
+$c$ and $x+y\ge T_1+T_2$ to bound $D$ from below. For the upper
+bound on $K^2$, take the angular upper bound on $c$ and evaluate
+the left side at the corners of $[\min(T_1,T_2),1]^2$. At zero
+length choose the measured direction. Retain the smaller of the
+two estimates of $K^2$.
 
 Around a closed vertex, consecutive patch normals form a closed
 polygon. Each gap is at most the sum of the other gaps and at least
@@ -2864,9 +3229,10 @@ For the chosen sign the chord radius is at most
 $\sqrt{2-2\sqrt{1-p}}$. Retain the cap only when the orientation is
 determined. Compare each available cap on one side of the target
 hinge with each on the other, reversing the second traversal to give
-consistent orientations. For center distance $C$ and chord radii
-$h_1,h_2$, the normal gap lies between $C-h_1-h_2$ and $C+h_1+h_2$
-by the triangle inequality. Intersect these intervals with the
+consistent orientations. Use the angle between the axes and the two angular
+radii to bound the possible separation. Add both radii for the
+upper bound and subtract both for the lower bound, clipping the
+angles to $[0,\pi]$. Intersect the resulting chord intervals with the
 existing bounds. A positive lower bound contradicts a declared seam.
 This calculation crosses at most one regular seam on each side at
 a time. It also uses seams found during the fan checks.

@@ -4,17 +4,21 @@ module SheetModels
 
 using LinearAlgebra, StaticArrays
 using ..MeshCreases: SurfaceModels, is_inner, area_vector, height_over, TIE, ALLOWANCE,
-                     CreaseSelection, ProfileSelection, working_wave, fitted_fold
+                     CreaseSelection, ProfileSelection, working_wave, fitted_fold, residual_jump, GAP,
+                     Surface, used_indices, integer_coordinates, BoxNode, panel_box, split_boxes!
 
 struct Chart
     input::Vector{Int}  # input side for each mesh edge
     competitor::Union{Nothing,NTuple{2,Float64}}
     tangents::Union{Nothing,NTuple{2,Float64}}
+    spacing::Float64  # spacing certified for the convolution model
     ambiguous::BitSet  # a measured turn, a joint or a complete track
     line::BitSet       # supported fold edges in mesh indices, if any
     rounded::Vector{BitSet}
     twists::Vector{BitSet}
     curves::Vector{Vector{Int}}
+    disturbed::BitSet  # measured turns and rows containing a turn
+    disputed::BitSet   # rows or arms that can hide a crease
     reversals::BitSet  # disputed seams at reversals and gaps
 end
 
@@ -82,12 +86,17 @@ end
 
 const FIT_SAMPLES = 30
 
-function chart(m,minpoints=FIT_SAMPLES)
+function chart(m,minpoints=FIT_SAMPLES; check_rows=false)
     points = m.points
     length(points)>=minpoints || return nothing
     length(points)+length(m.facets)==length(m.edges)+1 || return nothing
-    any(p -> p[2]<0,m.neighbors) && return nothing
-    rim = findall(p -> iszero(p[2]),m.neighbors)
+    # A reentrant border can put two open sides close enough to
+    # suggest a gap. A simple disk on the original triangles still
+    # permits a row to dispute an interior seam. Do not cross the
+    # gap, use these sides to fit rays or move either boundary.
+    gaps = any(p -> p[2]==GAP,m.neighbors)
+    any(p -> p[2]<0 && !(check_rows && p[2]==GAP),m.neighbors) && return nothing
+    rim = findall(p -> p[2]<=0,m.neighbors)
     isempty(rim) && return nothing
     center = sum(points)/length(points)
     radius = maximum(p -> norm(p-center),points)
@@ -96,7 +105,8 @@ function chart(m,minpoints=FIT_SAMPLES)
     M = sum(p -> p*p',X)
     e = eigen(Symmetric(Matrix(M)))
     e.values[2]>sqrt(eps(Float64))*e.values[3] || return nothing
-    e.values[1]<.05^2*e.values[2] || return nothing
+    shallow = !gaps && e.values[1]<.05^2*e.values[2]
+    shallow || check_rows || return nothing
     n = SVector{3,Float64}(e.vectors[:,1])
     orientation = sign(dot(n,area_vector(X,first(m.facets))))
     for tri in m.facets
@@ -110,7 +120,7 @@ function chart(m,minpoints=FIT_SAMPLES)
     Y = [R*p for p in X]
     cycle = SurfaceModels.simplecycle(m.edges[rim])
     simple_border(Y,cycle) && connected_fans(m) || return nothing
-    return Y,radius
+    return check_rows ? (Y,radius,shallow) : (Y,radius)
 end
 
 # Construct a C² graph through every sample. Start on a plane
@@ -170,6 +180,7 @@ function smooth_competitor(m,X,radius,steepest)
 end
 
 include("sheet_tangents.jl")
+include("sheet_convolution.jl")
 
 function connectivity(m)
     adjacent = [Int[] for _ in m.points]
@@ -190,7 +201,7 @@ end
 
 # Follow an interior line only when its continuation is unique in
 # both directions. Stop at the first border or ambiguous vertex.
-function paths(X,topology,minpoints=7,alignment=cos(.05))
+function paths(X,topology,minpoints=7,alignment=cos(.05); disputed=nothing)
     (;adjacent,boundary) = topology
     proj(p) = SVector(p[1],p[2])
     directions = Dict{Tuple{Int,Int},Int}()
@@ -213,21 +224,96 @@ function paths(X,topology,minpoints=7,alignment=cos(.05))
     end
     proposals = Vector{Int}[]
     visited = zeros(Int,length(X))
-    serial = 0
-    for start in findall(boundary), second in adjacent[start]
-        serial += 1
+    function advance(i,j)
+        k = get(directions,(i,j),0)
+        return k!=0 && get(directions,(k,j),0)==i ? k : 0
+    end
+    function walk(start,second,serial)
         visited[start] = visited[second] = serial
         line = [start,second]
         while !boundary[last(line)]
-            i,j = line[end-1],line[end]
-            k = get(directions,(i,j),0)
-            k!=0 && get(directions,(k,j),0)==i && visited[k]!=serial || break
+            k = advance(line[end-1],line[end])
+            k==0 && break
+            visited[k]==serial && return Int[]
             visited[k] = serial
             push!(line,k)
         end
-        length(line)>=minpoints && boundary[last(line)] && last(line)>start && push!(proposals,line)
+        return line
+    end
+    serial = 0
+    stops = Dict{Int,Vector{Vector{Int}}}()
+    tails = Dict{Int,Vector{Vector{Int}}}()
+    interior = Dict{Int,Vector{Vector{Int}}}()
+    for start in findall(boundary), second in adjacent[start]
+        serial += 1
+        line = walk(start,second,serial)
+        isempty(line) && continue
+        if boundary[last(line)]
+            length(line)>=minpoints && last(line)>start && push!(proposals,line)
+        elseif !isnothing(disputed) && length(line)>=4 && length(adjacent[last(line)])<=96
+            push!(get!(() -> Vector{Int}[],stops,last(line)),line)
+        end
+        # A diagonal can be a unique continuation for just one
+        # interval beyond a bend. Retain the prefix for a possible
+        # meeting with a second interior span.
+        if !isnothing(disputed) && length(line)>=5
+            prefix = line[1:end-1]
+            push!(get!(() -> Vector{Int}[],tails,last(prefix)),prefix)
+            if !boundary[last(line)] && length(adjacent[last(line)])<=96
+                push!(get!(() -> Vector{Int}[],interior,last(prefix)),prefix)
+            end
+        end
+    end
+    # Two straight arms may reach a common interior vertex. They
+    # can also meet the two ends of one more straight span.
+    # At a single bend, permit the extra interval on either arm
+    # or both, provided it ends in the interior. Dropping a final
+    # step to the rim here would let two regular through rows
+    # imitate a bend at a crossing just inside the border.
+    for (v,prefixes) in interior
+        meet!(disputed,topology,prefixes,prefixes,nothing)
+        haskey(stops,v) && meet!(disputed,topology,prefixes,stops[v],nothing)
+    end
+    for (v,arms) in stops
+        meet!(disputed,topology,arms,arms,nothing)
+        for w in adjacent[v]
+            boundary[w] && continue
+            iszero(advance(w,v)) || continue
+            serial += 1
+            line = walk(v,w,serial)
+            length(line)>=4 || continue
+            u = last(line)
+            (boundary[u] || length(adjacent[u])>96) && continue
+            # Anchor at least one arm at a stop. Try both directions
+            # of the interior span when both ends have stops.
+            if v<u && haskey(stops,u)
+                meet!(disputed,topology,arms,stops[u],line)
+            end
+            if haskey(tails,u)
+                meet!(disputed,topology,arms,tails[u],line)
+            end
+        end
     end
     return proposals
+end
+
+# The two arms and the optional bridge form a single simple path.
+# Intervals with no other sampled turn may still hide a short fold.
+# No jump magnitude or ray choice transfers between the arms.
+function meet!(target,topology,left,right,bridge)
+    for a in left, b in right
+        if isnothing(bridge)
+            left===right && a[1]>=b[1] && continue
+            isdisjoint(@view(a[1:end-1]),@view(b[1:end-1])) || continue
+        else
+            isdisjoint(a,b) && isdisjoint(a,@view(bridge[2:end])) &&
+                isdisjoint(b,@view(bridge[1:end-1])) || continue
+            mark_path!(target,topology,bridge)
+        end
+        mark_path!(target,topology,a)
+        mark_path!(target,topology,b)
+    end
+    return nothing
 end
 
 function local_chart(X,topology,line,curved=false)
@@ -734,8 +820,7 @@ end
 # A twist may have no turn at its center. The measured turn is
 # signed consistently over this disk. Reversing the winding negates
 # both ends together, so only their relative sign matters.
-function end_turn(E,k,v)
-    m = E.mesh
+function end_turn(E,k,v,m=E.mesh)
     function turn(e)
         angle = m.turns[e]
         is_inner(m,e) && !E.flat[e] &&
@@ -778,8 +863,8 @@ function reversed_paths!(result,E,topology,candidates)
         a,b = first(line),last(line)
         i = topology.index[minmax(a,line[2])]
         j = topology.index[minmax(b,line[end-1])]
-        orientation = end_turn(E,i,a)
-        orientation*end_turn(E,j,b)<0 || continue
+        orientation = end_turn(E,i,a,topology.m)
+        orientation*end_turn(E,j,b,topology.m)<0 || continue
         coherent_turns(E,line,topology.index,orientation) || continue
         mark_path!(result,topology,line)
     end
@@ -843,12 +928,30 @@ end
 include("twisted_folds.jl")
 include("held_rows.jl")
 
-function sheet_data(E,minpoints=FIT_SAMPLES)
-    m = E.mesh
+# Joining sides preserves the input vertex numbers. Only vertices
+# still incident to a facet enter the disk test and the graph fits.
+# Keep the face and edge indices of the evidence unchanged.
+function incident_surface(m)
+    ids = used_indices(m.points,m.facets)
+    isnothing(ids) && return m
+    index = zeros(Int,length(m.points))
+    index[ids] = eachindex(ids)
+    faces = [(index[i],index[j],index[k]) for (i,j,k) in m.facets]
+    edges = [(index[i],index[j]) for (i,j) in m.edges]
+    return Surface(m.points[ids],faces,edges,m.neighbors,m.facet_edges,
+                   m.side_lengths,m.heights,m.feet,m.turns)
+end
+
+function sheet_data(E,minpoints=FIT_SAMPLES; check_rows=false,mesh=incident_surface(E.mesh))
+    m = mesh
     n = length(m.edges)
     n==length(E.parts)==length(E.edges) || return nothing
-    isempty(E.gap_pairs) && !any(E.partial_contact) && all(isnan,E.joints) || return nothing
-    frame = chart(m,minpoints)
+    any(E.partial_contact) && return nothing
+    !check_rows && !isempty(E.gap_pairs) && return nothing
+    for k in eachindex(E.joints)
+        isnan(E.joints[k]) || (check_rows && m.neighbors[k][2]==GAP) || return nothing
+    end
+    frame = chart(m,minpoints;check_rows)
     isnothing(frame) && return nothing
     input = zeros(Int,n)
     for (i,k) in E.parts
@@ -857,7 +960,7 @@ function sheet_data(E,minpoints=FIT_SAMPLES)
     end
     allunique(input) || return nothing
     X,radius = frame
-    return (;input,X,radius)
+    return (;input,X,radius,mesh,shallow=!check_rows || frame[3])
 end
 
 function prepare(E,mapping=nothing,original=nothing)
@@ -867,32 +970,39 @@ function prepare(E,mapping=nothing,original=nothing)
     end
     turns = E.mesh.turns
     mixed = any(>(TIE),turns) && any(<(-TIE),turns)
-    small = length(E.mesh.points)<FIT_SAMPLES
+    # Assembly groups already have a separate source vertex map.
+    mesh = isnothing(mapping) ? incident_surface(E.mesh) : E.mesh
+    small = length(mesh.points)<FIT_SAMPLES
     small && !mixed && return nothing
-    data = sheet_data(E,5)
+    data = sheet_data(E,5;mesh,check_rows=isnothing(mapping) && !small)
     isnothing(data) && return nothing
-    topology = connectivity(E.mesh)
+    topology = connectivity(mesh)
     isnothing(topology) && return nothing
     (;input,X,radius) = data
-    candidates = paths(X,topology,mixed ? 3 : 7)
+    disputed = BitSet()
+    candidates = paths(X,topology,mixed && data.shallow ? 3 : 7;disputed=small ? nothing : disputed)
     reversals = BitSet()
-    interrupted_paths!(reversals,E,X,topology)
-    if mixed
+    data.shallow && interrupted_paths!(reversals,E,X,topology)
+    if mixed && data.shallow
         reversed_paths!(reversals,E,topology,candidates)
         filter!(line -> length(line)>=7,candidates)
     end
-    if small
-        isempty(reversals) && return nothing
-        return Chart(input,nothing,nothing,BitSet(),BitSet(),BitSet[],BitSet[],Vector{Int}[],reversals)
+    disturbed = small ? BitSet() :
+        track_evidence!(disputed,E,X,topology,candidates,isnothing(mapping))
+    if small || !data.shallow
+        isempty(reversals) && isempty(disputed) && return nothing
+        return Chart(input,nothing,nothing,0.,BitSet(),BitSet(),BitSet[],BitSet[],Vector{Int}[],
+                     disturbed,disputed,reversals)
     end
     steepest = E.settings.steepest_turn
-    competitor = smooth_competitor(E.mesh,X,radius,steepest)
-    tangents = tangent_competitor(E.mesh,X,radius,steepest)
+    competitor = smooth_competitor(mesh,X,radius,steepest)
+    jets = tangent_data(mesh,X)
+    tangents = tangent_competitor(mesh,X,radius,steepest,jets)
     # A narrow groove can follow a continuous line of samples and
     # vanish before reaching the nearest samples on either side.
     # This also covers a short flat part of a measured fold.
     charts = path_charts(X,topology,candidates)
-    ambiguous = slope_support(E,X)
+    ambiguous = slope_support(E,X,mesh)
     for c in charts
         mark_path!(ambiguous,topology,c.line)
     end
@@ -906,7 +1016,9 @@ function prepare(E,mapping=nothing,original=nothing)
     end
     curves = isnothing(mapping) ? Vector{Int}[] : curved_paths(E,X,topology,candidates,rounded)
     isnothing(original) || add_shoulders!(rounded,X,charts,topology,line,twists,curves,original,radius)
-    return Chart(input,competitor,tangents,ambiguous,line,rounded,twists,curves,reversals)
+    spacing = graph_spacing(mesh,X,radius,jets)
+    return Chart(input,competitor,tangents,spacing,ambiguous,line,rounded,twists,curves,
+                 disturbed,disputed,reversals)
 end
 
 marked(s::CreaseSelection,i) = s.proven[i] && s.label[i]===:crease
@@ -934,13 +1046,22 @@ function dispute!(s,E,wave,data)
     test = comparison(E,wave,data.competitor)
     extra = comparison(E,wave,data.tangents)
     smooth = any(t -> !isnothing(t) && t.automatic,(test,extra))
-    smooth || !isempty(data.reversals) || return
+    withdraw!(s,E,data,smooth)
+end
+
+function withdraw!(s,E,data,smooth; tracks=false)
+    seams = tracks ? data.disputed : data.reversals
+    ambiguous = tracks ? data.disturbed : data.ambiguous
+    smooth || !isempty(seams) || return
     for (k,i) in enumerate(data.input)
         is_inner(E.mesh,k) || continue
         # A crease between curved walls can give even zero turn at
         # a junction. Keep the binary guess separate from the mark.
         smooth && marked(s,i) ||
-            ((k in data.reversals || (smooth && k in data.ambiguous)) && seam(s,i)) || continue
+            ((k in seams || (smooth && k in ambiguous)) && seam(s,i)) || continue
+        # In the local interface retain the more specific explanation
+        # for an already unresolved crease dropped at this wavelength.
+        tracks && s isa CreaseSelection && seam(s,i) && fitted_fold(E,k) && continue
         if s isa CreaseSelection
             s.proven[i] = false
         else
@@ -956,7 +1077,11 @@ end
 function check_sheet(s,E,wavelength)
     any(p -> is_inner(E.mesh,p[2]) && (marked(s,p[1]) || seam(s,p[1])),E.parts) || return s
     data = prepare(E)
-    isnothing(data) || dispute!(s,E,working_wave(E,wavelength),data)
+    if !isnothing(data)
+        wave = working_wave(E,wavelength)
+        dispute!(s,E,wave,data)
+        review_tracks!(s,E,wave,data)
+    end
     return s
 end
 
@@ -1158,6 +1283,7 @@ function adjust!(s,group,analysis,wave)
             end
         end
     end
+    review_tracks!(s,E,wave,sheet)
     return nothing
 end
 
@@ -1169,7 +1295,12 @@ end
 Compare a shallow open sheet to a smooth graph through its vertices.
 Use `:bumps` for disjoint radial bumps about a common plane or `:tangents`
 to fit the heights and trial gradients together. The second construction
-tests a global bound on the rate of change of the gradient. Both give
+tests a global bound on the rate of change of the gradient.
+Use `:convolution` for a shallow panel mesh. Samples closer than one
+wavelength in projection can qualify on a flat patch or in isolated
+pairs on a sheet of small slope. Larger clusters can also qualify
+when the tangent test bounds the change in slope and a smooth
+extension stays close to the whole sheet. All three constructions give
 sufficient bounds, which can be loose even when a smooth surface exists.
 Return `nothing` when the construction is unavailable. The dimensionless
 bounds `height`, `principal` and `combined` give the displacement divided
@@ -1180,17 +1311,22 @@ unit normal, respectively.
 Both comparisons require the displacement test. `directional` compares
 each principal curvature to the curvature of a cylinder of radius one
 wavelength. `automatic` compares their root sum of squares to the same
-quantity. Either model passing the combined test can withhold a mark in
+quantity. Any model passing the combined test can withhold a mark in
 `decide`. When only the first passes, the graph can still dispute a crease under the
 radius condition alone. Neither test certifies the generating surface
 or the ray field.
 """
 function sheet_alternative(evidence::Evidence,wavelength::Real; model=:bumps)
-    model===:bumps || model===:tangents || throw(ArgumentError("choose :bumps or :tangents"))
+    model isa Symbol && model in (:bumps,:tangents,:convolution) ||
+        throw(ArgumentError("choose :bumps, :tangents or :convolution"))
     wave = working_wave(evidence,check_wavelength(wavelength))
     data = SheetModels.sheet_data(evidence)
     isnothing(data) && return nothing
+    if model===:convolution
+        spacing = SheetModels.graph_spacing(data.mesh,data.X,data.radius)
+        return SheetModels.convolution(evidence,wave,spacing)
+    end
     fit = model===:bumps ? SheetModels.smooth_competitor : SheetModels.tangent_competitor
-    bounds = fit(evidence.mesh,data.X,data.radius,evidence.settings.steepest_turn)
+    bounds = fit(data.mesh,data.X,data.radius,evidence.settings.steepest_turn)
     return SheetModels.comparison(evidence,wave,bounds)
 end

@@ -166,11 +166,11 @@ function bound_across_seams!(lower,upper,decision,p,i,e,k,pairs,X,radii,tol)
     lo,hi = lower[e][k],upper[e][k]
     for x in a, y in b
         (isnothing(x) || isnothing(y)) && continue
-        cost = x.cost+y.cost
+        cost = arc_add(x.cost,y.cost)
         cost>=(Int64(1)<<53) && continue
         near,far = panel_chords(x.axis,-y.axis)
-        lo = max(lo,ldexp(Float64(near-cost),-52))
-        hi = min(hi,ldexp(Float64(min(Int64(1)<<53,far+cost)),-52))
+        lo = max(lo,ldexp(Float64(arc_sub(near,cost)),-52))
+        hi = min(hi,ldexp(Float64(arc_add(far,cost)),-52))
     end
     lower[e] = Base.setindex(lower[e],lo,k)
     upper[e] = Base.setindex(upper[e],hi,k)

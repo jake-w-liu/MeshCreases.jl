@@ -109,18 +109,54 @@ function paired_limit(v,w,r,s,e)
     return ((4*e*r*s + s*dot(v,v) + r*dot(w,w)) << 52) + 2*e*r*s*step
 end
 
+# Orientation cuts introduce new vertices on the planes m⋅n=0.
+# On either plane a sign choice orients n for the other panel.
+# Thus the entire section matters, even at a right angle. The
+# chords span space, so the section is bounded. In that plane,
+# solve each pair of active slab equations and test every slab.
+function section_inside(m,slabs,scale)
+    for h in 2:length(slabs)
+        v,y = slabs[h]
+        a = cross(v,m)
+        for k in 1:h-1
+            u,x = slabs[k]
+            d = dot(a,u)
+            iszero(d) && continue
+            b = cross(m,u)
+            # One sign of x suffices by central symmetry. For a
+            # feasible vertex n=t/(scale*d), contact is allowed.
+            for t in (x*a+y*b,x*a-y*b)
+                dot(t,t) < (scale*d)^2 && continue
+                all(s->abs(dot(s[1],t))<=s[2]*abs(d),slabs) && return false
+            end
+        end
+    end
+    return true
+end
+
+# A vector in this plane equals its own in-panel projection.
+# The original two slabs often bound that projection below one.
+function plane_inside(m,u,v,a,b,L,slabs,scale)
+    e = a^2*dot(v,v) + b^2*dot(u,u) + 2a*b*abs(dot(u,v))
+    return e < dot(m,m)*L^2 || section_inside(m,slabs,scale)
+end
+
+# One of the two vector signs satisfies both orientation constraints
+# exactly when the projections have the same sign or one is zero.
+opposite_signs(t,left,right) = dot(t,left)*dot(t,right)<0
+
 # X,Y,Z are scaled dot products with the three independent chords.
 # At X=a the remaining constraints cut a rectangle by |Y-Z|<=d.
 # Every vertex of this cut lies on at least one rectangle side.
 # A convex squared norm takes its maximum at one of these vertices.
-function blocked_face(i,j,k,a,b,c,p,q,d,limit)
+function blocked_face(i,j,k,a,b,c,p,q,d,limit,left,right)
     y0,y1 = max(-b,a-p),min(b,a+p)
     z0,z1 = max(-c,a-q),min(c,a+q)
     (y0>y1 || z0>z1) && return true
     x = a*i
     function inside(y,z)
         t = x + y*j + z*k
-        return dot(t,t)<limit
+        return dot(t,t)<limit || opposite_signs(t,left,right)
     end
     for y in (y0,y1)
         lo,hi = max(z0,y-d),min(z1,y+d)
@@ -144,32 +180,43 @@ function excludes_normal(u,v,w,left,right,r,s,a,b,c,L,p,q,error)
     # is at least b, the u-w bound at least c, even for mixed radii.
     # A point on or beyond the unit sphere precludes exclusion.
     t = left+right
-    min(b,c)^2*dot(t,t) >= limit && return false
+    min(b,c)^2*dot(t,t) >= limit && !opposite_signs(t,left,right) && return false
 
     i,j,k = cross(v,w),right,left
     x,y,z = a*i,b*j,c*k
-    # The box already excludes the sphere if all vertices are inside.
-    if all(h -> dot(h,h)<limit, (x+y+z,x+y-z,x-y+z,x-y-z))
-        return true
+    box = (x+y+z,x+y-z,x-y+z,x-y-z)
+    all(h -> dot(h,h)<limit,box) && return true
+    if isnothing(p) || isnothing(q)
+        X,Y,Z = a,b,c
+        scale = L
+        p,q,d = X+Y,X+Z,Y+Z
+    else
+        # Both radii apply to the shared chord u.
+        if r != s
+            p = min(p,paired_limit(u,v,s,r,error))
+            q = min(q,paired_limit(u,w,r,s,error))
+        end
+        d = paired_limit(v,w,r,s,error)
+        X,Y,Z = a<<52,b<<52,c<<52
+        scale = L<<52
     end
-    (isnothing(p) || isnothing(q)) && return false
-
-    # The common edge u belongs to both patches. Both choices of
-    # radius for u constrain its difference with each outer chord.
-    if r != s
-        p = min(p,paired_limit(u,v,s,r,error))
-        q = min(q,paired_limit(u,w,r,s,error))
+    slabs = [(u,X),(v,Y),(w,Z)]
+    p<X+Y && push!(slabs,(u-v,p))
+    q<X+Z && push!(slabs,(u-w,q))
+    d<Y+Z && push!(slabs,(v-w,d))
+    if length(slabs)==3
+        all(h -> dot(h,h)<limit || opposite_signs(h,left,right),box) || return false
+    else
+        # A common translation of X,Y,Z leaves all differences
+        # unchanged. Every vertex before the orientation cuts is
+        # therefore on a box face. Use the positive half by symmetry.
+        bound = limit<<104
+        blocked_face(i,j,k,X,Y,Z,p,q,d,bound,left,right) || return false
+        blocked_face(j,i,k,Y,X,Z,p,d,q,bound,left,right) || return false
+        blocked_face(k,i,j,Z,X,Y,q,d,p,bound,left,right) || return false
     end
-    d = paired_limit(v,w,r,s,error)
-    X,Y,Z = a<<52,b<<52,c<<52
-    p>=X+Y && q>=X+Z && d>=Y+Z && return false
-    # Difference constraints are invariant under a common translation
-    # of X,Y,Z. Each vertex thus lies on a box face. Central symmetry
-    # lets us test just the positive face of each pair.
-    bound = limit<<104
-    return blocked_face(i,j,k,X,Y,Z,p,q,d,bound) &&
-           blocked_face(j,i,k,Y,X,Z,p,d,q,bound) &&
-           blocked_face(k,i,j,Z,X,Y,q,d,p,bound)
+    return plane_inside(left,u,v,a,b,L,slabs,scale) &&
+           plane_inside(right,u,w,a,c,L,slabs,scale)
 end
 
 function panel_chords(left,right)
@@ -184,6 +231,42 @@ function panel_chords(left,right)
     return near,far
 end
 
+# Chords in units of 2^-52. For the sum or difference of the
+# half-angles, the new chord is (sqrt(A) ± sqrt(B))/M, M=2^53.
+# Saturate the sum at a semicircle. A comparison with an integer
+# square is exact after rounding 2sqrt(AB) up in both formulas.
+function half_angle_terms(a,b)
+    x,y = a^2,b^2
+    m2 = big(1)<<106
+    A,B = x*(m2-y),y*(m2-x)
+    return A+B,root_ceiling(4*A*B,1)
+end
+
+function arc_add(a,b)
+    iszero(a) && return b
+    iszero(b) && return a
+    a^2+b^2 >= big(1)<<106 && return big(1)<<53
+    u,v = half_angle_terms(a,b)
+    return root_ceiling(u+v,big(1)<<106)
+end
+
+function arc_sub(a,b)
+    a<=b && return BigInt(0)
+    iszero(b) && return a
+    u,v = half_angle_terms(a,b)
+    return isqrt(u-v)>>53
+end
+
+# Project onto the plane perpendicular to the measured edge.
+# With coordinates z along the panel normal and y across it,
+# tan(angle) = |y|/z. The direction is immaterial at zero length.
+# A bound on the axial coordinate gives a lower bound on length.
+function projected_cap(z,y,a,d)
+    c = iszero(z) ? BigInt(0) : isqrt((z^2<<208) ÷ (z^2+y^2))
+    t = isqrt((max(d-a^2,0)<<104) ÷ d)
+    return chord_ceiling(c),max(z,t)
+end
+
 function normal_bounds(u, v, w, r, s, error)
     L = 2r*s
     a = normal_limit(u, r, s, error)
@@ -196,23 +279,32 @@ function normal_bounds(u, v, w, r, s, error)
     c2,z2,y2,q = corner_components(u,w,b,d,g,L,s,r,error)
     blocked = excludes_normal(u,v,w,left,right,r,s,min(a,b),c,d,L,p,q,error)
     blocked = blocked || opposing_caps(v,w,r,s,error,left,right)
-    cost = c1+c2
+    cost = arc_add(c1,c2)
     near,far = panel_chords(left,right)
-    lower = max(0,near-cost)
-    upper = min(Int64(1)<<53,far+cost)
+    lower = arc_sub(near,cost)
+    upper = arc_add(far,cost)
 
-    # Write each normal perpendicular to u as z*m + y*l, with m
-    # the panel normal and l the in-panel transverse unit vector.
-    # z >= zmin and |y| <= ymax. The squared difference of the two
-    # z*m terms is (z-z')^2 + z*z'*norm(m-m')^2. For the cross
-    # terms, |dot(m,l')| <= norm(m-m') since dot(m',l') is zero.
-    # The transverse terms contribute at most (|y|+|y'|)^2.
-    # For the lower bound project onto
-    # the direction m-m'. All lengths here use units of 2^-52.
+    # Project along the difference of the two panel normals.
+    # The transverse terms enter with the cosine of half the turn.
     transverse = y1+y2
-    K2 = ((big(1)<<52)-min(z1,z2))^2 + (far+transverse)^2
-    upper = min(upper,shared_upper(dot(u,u),r,s,L,error,K2))
-    lower = max(lower,((near*(z1+z2))>>53)-transverse)
+    bisector = root_ceiling((big(1)<<106)-near^2,1)
+    lower = max(lower,(near*(z1+z2)-bisector*transverse)>>53)
+
+    uu = dot(u,u)
+    h,t = projected_cap(z1,y1,a,uu*L^2)
+    k,l = projected_cap(z2,y2,b,uu*L^2)
+    turn = arc_add(h,k)
+    # For projected lengths x,y and direction chord C, the squared
+    # distance is (x-y)^2+xy*C^2 >= (x+y)^2*C^2/4. It is separately
+    # convex, so for the upper bound test the corners of [T,1]^2.
+    lower = max(lower,((t+l)*arc_sub(near,turn))>>53)
+    T = min(t,l)
+    one = big(1)<<52
+    D2 = arc_add(far,turn)^2
+    K2 = max(D2,(one-T)^2+cld(T*D2,one))
+    # Keep the Cartesian estimate when the projected cap is wide.
+    K2 = min(K2,(one-min(z1,z2))^2 + (far+transverse)^2)
+    upper = min(upper,shared_upper(uu,r,s,L,error,K2))
     return blocked, ldexp(Float64(lower),-52), ldexp(Float64(upper),-52)
 end
 

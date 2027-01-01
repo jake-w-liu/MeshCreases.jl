@@ -196,16 +196,18 @@ end
 
 @testset "One corner displacement shared by two faces" begin
     F = [(1,2,3),(2,1,4)]
-    # Two planes meet along the x axis. In order these examples need
-    # the within-face, across-face and mixed-radius difference bounds.
-    for (v,w,r,s,d) in (((-72,144,10),(168,-104,34),512,8192,4),
-                        ((-48,32,22),(192,-48,38),512,1024,5),
-                        ((0,8,9),(176,-128,9),256,512,2))
+    # Two planes meet along the x axis. The middle pair also
+    # excludes the second endpoint once orientation is enforced.
+    # The largest feasible squared length there is below .905,
+    # rising above 1.10 when the position allowance grows by one.
+    for (v,w,r,s,d,second) in (((-72,144,10),(168,-104,34),512,8192,4,false),
+                        ((-48,32,22),(192,-48,38),512,1024,5,true),
+                        ((0,8,9),(176,-128,9),256,512,2,false))
         P = Point[(0,0,0),(64,0,0),v,w]
         a = bounded_edges(P,F; radius=[r,s], position_error=d)
         i = only(findall(==((1,2)),a.edges))
         @test a.lower[i] == (0.,0.)
-        @test a.excluded[i] == (true,false)
+        @test a.excluded[i] == (true,second)
         @test a.decision[i] === :crease
         b = bounded_edges(P,F; radius=[r,s], position_error=d+1)
         @test b.excluded[i] == (false,false)
@@ -236,4 +238,65 @@ end
         @test b.excluded[i] == (false,false)
         @test b.lower[i] == (0.,0.)
     end
+end
+
+@testset "Spherical distance with outward chord rounding" begin
+    # Compare with the polynomial for the two roots. No angles
+    # or rounded square roots enter this reference test.
+    m = big(1)<<53
+    for a in (big(0),big(1),m÷3,m÷2,isqrt(m^2÷2),m-1,m)
+        h = isqrt(m^2-a^2)
+        for b in (big(0),big(1),max(big(0),a-1),a,min(m,a+1),max(big(0),h-1),h,min(h+1,m),m)
+            s = (a^2+b^2)*m^2-2*a^2*b^2
+            d = 4*a^2*b^2*(m^2-a^2)*(m^2-b^2)
+            high(x) = (m*x)^2>=s && ((m*x)^2-s)^2>=d
+            low(x) = (m*x)^2<=s && ((m*x)^2-s)^2>=d
+            plus,minus = MC.arc_add(a,b),MC.arc_sub(a,b)
+            @test 0<=minus<=a<=plus<=m
+            @test plus==MC.arc_add(b,a)
+            @test a^2+b^2>=m^2 ? plus==m : high(plus) && (plus==0 || !high(plus-1))
+            @test a<=b ? minus==0 : low(minus) && !low(minus+1)
+        end
+    end
+    # Two caps of angular radius 60 degrees around antipodal axes
+    # still leave at least 60 degrees between the normals.
+    gap = MC.arc_sub(m,MC.arc_add(m÷2,m÷2))
+    @test m÷2-2<=gap<=m÷2
+end
+
+@testset "Oriented slabs and their planar sections" begin
+    F = [(1,2,3),(2,1,4)]
+    # A vertex outside the unit sphere can point the wrong way
+    # on one face. The second example also needs the section on
+    # an orientation boundary. Its second endpoint permits contact.
+    for (n,x,y,z,b,c,r,s,d) in ((107,59,140,5,14,68,135,73,0),
+                                (62,10,27,12,66,110,41,79,0),
+                                (53,-19,47,-46,138,122,50,141,1))
+        X = Point[(0,0,0),(n,0,0),(x,y,0),(z,b,c)]
+        for scale in (nextfloat(0.),1.,0x1p990), flip in (true,false)
+            P = scale.*(flip ? X[[2,1,3,4]] : X)
+            A = bounded_edges(P,F;radius=scale.*[r,s],position_error=scale*d)
+            i = only(findall(==((1,2)),A.edges))
+            @test A.decision[i]===:crease
+            @test A.excluded[i]==(flip ? (false,true) : (true,false))
+            for j in 1:2
+                # Exact planar gap squared = 2+2b/hypot(b,c).
+                function cmp(t)
+                    q = Rational{BigInt}(t)^2-2
+                    return q<=0 ? 1 : sign(4*b^2-q^2*(b^2+c^2))
+                end
+                @test cmp(A.lower[i][j])>=0>=cmp(A.upper[i][j])
+            end
+        end
+    end
+
+    # Each cap has sine at most 1/sqrt(5). Two coplanar faces
+    # therefore give a gap at most 2/sqrt(5), just below .9.
+    P = [(0,0,0),(2,0,0),(1,1,0),(1,-1,0)]
+    a = bounded_edges(P,F;radius=5)
+    e = only(findall(==((1,2)),a.edges))
+    @test a.decision[e]===:undecided
+    @test all(h -> 2/sqrt(5)<=h<.9,a.upper[e])
+    @test bounded_edges(P,F;radius=5,minimum_jump=.9).decision[e]===:seam
+    @test_throws ArgumentError bounded_edges(P,F;radius=5,minimum_jump=.9,design=[(1,2)=>:crease])
 end

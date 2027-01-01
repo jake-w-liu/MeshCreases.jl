@@ -19,7 +19,7 @@ using StaticArrays
 
 export select_edges, Evidence, decide, decisions, CreaseSelection, Settings
 export ConvexChords, convex_chords, chord_questions, confirmed_mask, confirmed_segments, confirmed_intervals
-export analyze_edges, MeshAnalysis, EdgeAnalysis, ray_segments
+export analyze_edges, MeshAnalysis, EdgeAnalysis, ray_segments, chain_rays
 export facet_edges, FacetEdges, facet_segments, mesh_issues, bounded_edges
 export bounded_profile, swept_fold_examples, quadric_edges
 export ray_variation, sheet_alternative
@@ -69,6 +69,7 @@ include("shallow_sheets.jl")
 include("walls.jl")
 include("partial_borders.jl")
 include("analysis.jl")
+include("chain_support.jl")
 include("bounded_edges.jl")  # physical changes of normal with declared error bounds
 include("bounded_profile.jl")
 include("convex_hull.jl")

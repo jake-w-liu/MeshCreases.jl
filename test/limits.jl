@@ -90,11 +90,23 @@ end
         body = moved(body, x -> x + errors * (2rand(rng, Point) .- 1))
         evidence = Evidence(body.points, body.triangles)
         truth = true_creases(body)
+        # Keep the original bound and the nonempty control on the
+        # earlier marks. Check the actual public result separately.
+        prior = MC.SheetModels.prepare(evidence)
         for wavelength in (0.1, 0.2, 0.4, 0.8, 1.6, 3.2)
             result = decide(evidence, wavelength)
             missed = count(((e, l, p),) -> p && l === :seam && truth[minmax(e...)], collect(zip(result.edges, result.label, result.proven)))
-            @test missed == 0 || d <= limit(wavelength, errors)
-            found += missed
+            @test missed == 0
+            old = MC.local_decision(evidence,wavelength,0.)
+            if !isnothing(prior)
+                MC.SheetModels.dispute!(old,evidence,MC.working_wave(evidence,wavelength),prior)
+            end
+            hidden = count(evidence.parts) do (i,k)
+                old.proven[i] && old.label[i]===:seam &&
+                    truth[minmax(old.edges[i]...)] && !MC.fitted_fold(evidence,k)
+            end
+            @test hidden == 0 || d <= limit(wavelength,errors)
+            found += hidden
             @test !any(((e, l, p),) -> p && l === :crease && !truth[minmax(e...)], zip(result.edges, result.label, result.proven))
         end
     end
@@ -138,8 +150,33 @@ end
         @test sheet_alternative(p.base,limit * factor; model=:tangents).automatic
     end
     @test !sheet_alternative(p.base,limit / 10; model=:tangents).automatic
-    @test all(==((:crease,true,:none)),chosen(ridge,limit / 10,on_line))
-    @test all(==(:crease),decide(p,limit / 10).decision[ids])
+    # At R the fitted gradients no longer prove ambiguity. An
+    # independent C² alternative still goes through all the vertices.
+    # On |x|<R replace |x| by R*(15t²-10t⁴+3t⁶)/8, t=x/R.
+    # Value and the first two derivatives match |x| at both ends.
+    # The polynomial increases from 0 to 1 on [0,1]. Its second
+    # derivative is 15/4*(1-t²)*(1-3t²) with magnitude at most 15/4.
+    R = limit / 10
+    slope = tan(deg2rad(.5))
+    rounded(x) = abs(x)>=R ? abs(x) : R*evalpoly((x/R)^2,(0.,15/8,-10/8,3/8))
+    @test all(q -> q[3]==-slope*rounded(q[1]),ridge.points)
+    @test slope*MC.ALLOWANCE < p.base.settings.tolerance
+    @test 15slope*MC.ALLOWANCE/4 < 1
+    @test sheet_alternative(p.base,R;model=:convolution).automatic
+    @test all(==((:crease,true,:none)),before_sheet(R))
+    @test all(==(:crease),MC.profile_decision(p,R,nothing).decision[ids])
+    @test all_open(chosen(ridge,R,on_line),:crease,:facets)
+    fine = decide(p,R)
+    @test all(==(:undecided),fine.decision[ids])
+    @test all(==(:facets),fine.reason[ids])
+    @test all(fine.ray[ids])
+    # When the new sufficient bound exceeds the user's allowance,
+    # keep the two original public checks at this same wavelength.
+    tight = Settings(tolerance=1/64)
+    narrowed = ProfileEvidence(ridge.points,ridge.triangles;settings=tight)
+    @test !sheet_alternative(narrowed.base,R;model=:convolution).automatic
+    @test all(==((:crease,true,:none)),chosen(ridge,R,on_line;settings=tight))
+    @test all(==(:crease),decide(narrowed,R).decision[ids])
     @test all_open(chosen(ridge,limit / 1.05,on_line),:crease,:facets)
     @test all_open(chosen(ridge,limit * 1.05,on_line),:seam,:weak)
     @test all_open(chosen(ridge,limit * 1.15,on_line),:seam,:facets)
@@ -173,9 +210,37 @@ end
         ids = findall(e -> minmax(e...) in line,E.edges)
         @test length(ids)==8
         if iszero(sign)
-            smooth = decide(E,4scale)
+            # Check the smooth fit first, before looking for other
+            # surfaces through the samples.
+            smooth = MC.local_decision(E,4scale,0.)
             @test all(==(:seam),decisions(smooth)[ids])
             @test all(==(:none),smooth.reason[ids])
+            result = decide(E,4scale)
+            @test result.label == smooth.label
+            @test isequal(result.angle,smooth.angle)
+            @test all(==(:seam),result.label[ids])
+            # The four central chords form a span between two bends.
+            # Add a ridge on each chord. Its height is zero at every
+            # station, but the transverse slope jumps by 1/1024 at
+            # the midpoint. Work in the unscaled coordinates.
+            for i in ids
+                a,b = minmax(E.edges[i]...)
+                x,y = (P[a]/scale)[1:2]
+                u,v = (P[b]/scale)[1:2]
+                central = max(abs(y),abs(v)) <= .5
+                @test decisions(result)[i] === (central ? :undecided : :seam)
+                @test result.reason[i] === (central ? :facets : :none)
+                central || continue
+                function ridge(xp,yp)
+                    t = (yp-y)/(v-y)
+                    d = xp-(x+t*(u-x))
+                    return abs(d)*max(0,1-64d^2)^3*max(0,4t*(1-t))^3/2048
+                end
+                @test all(p -> iszero(ridge(p[1]/scale,p[2]/scale)),P)
+                xm,ym,h = (x+u)/2,(y+v)/2,2.0^-20
+                jump = (ridge(xm+h,ym)+ridge(xm-h,ym)-2ridge(xm,ym))/h
+                @test jump ≈ 1/1024 rtol=1e-9
+            end
             continue
         end
         short = decide(E,scale/8)
