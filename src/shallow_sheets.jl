@@ -4,7 +4,7 @@ module SheetModels
 
 using LinearAlgebra, StaticArrays
 using ..MeshCreases: SurfaceModels, is_inner, area_vector, height_over, TIE, ALLOWANCE,
-                     CreaseSelection, ProfileSelection, working_wave
+                     CreaseSelection, ProfileSelection, working_wave, fitted_fold
 
 struct Chart
     input::Vector{Int}  # input side for each mesh edge
@@ -13,6 +13,9 @@ struct Chart
     ambiguous::BitSet  # a measured turn, a joint or a complete track
     line::BitSet       # supported fold edges in mesh indices, if any
     rounded::Vector{BitSet}
+    twists::Vector{BitSet}
+    curves::Vector{Vector{Int}}
+    reversals::BitSet  # disputed seams at reversals and gaps
 end
 
 # Adjacent segments may meet only at their shared endpoint. For
@@ -77,9 +80,11 @@ function connected_fans(m)
     return true
 end
 
-function chart(m)
+const FIT_SAMPLES = 30
+
+function chart(m,minpoints=FIT_SAMPLES)
     points = m.points
-    length(points)>=30 || return nothing
+    length(points)>=minpoints || return nothing
     length(points)+length(m.facets)==length(m.edges)+1 || return nothing
     any(p -> p[2]<0,m.neighbors) && return nothing
     rim = findall(p -> iszero(p[2]),m.neighbors)
@@ -185,7 +190,7 @@ end
 
 # Follow an interior line only when its continuation is unique in
 # both directions. Stop at the first border or ambiguous vertex.
-function paths(X,topology)
+function paths(X,topology,minpoints=7,alignment=cos(.05))
     (;adjacent,boundary) = topology
     proj(p) = SVector(p[1],p[2])
     directions = Dict{Tuple{Int,Int},Int}()
@@ -195,7 +200,7 @@ function paths(X,topology)
         for (k,i) in enumerate(ids)
             next = 0
             for l in eachindex(d)
-                if dot(d[k],d[l]) < -cos(.05)-TIE
+                if dot(d[k],d[l]) < -alignment-TIE
                     if next!=0
                         next=0
                         break
@@ -220,17 +225,17 @@ function paths(X,topology)
             visited[k] = serial
             push!(line,k)
         end
-        length(line)>=7 && boundary[last(line)] && last(line)>start && push!(proposals,line)
+        length(line)>=minpoints && boundary[last(line)] && last(line)>start && push!(proposals,line)
     end
     return proposals
 end
 
-function local_chart(X,topology,line)
+function local_chart(X,topology,line,curved=false)
     x0 = sum(i -> X[i],line)/length(line)
     v = [SVector(p[1]-x0[1],p[2]-x0[2]) for p in X]
     M = sum(i -> v[i]*v[i]',line)
     e = eigen(Symmetric(Matrix(M)))
-    e.values[1]<.05^2*e.values[2] || return nothing
+    e.values[1]<(curved ? .5 : .05)^2*e.values[2] || return nothing
     along = SVector{2,Float64}(e.vectors[:,2])
     across = SVector(-along[2],along[1])
     s = [dot(p,along) for p in v]
@@ -238,6 +243,7 @@ function local_chart(X,topology,line)
     distances = diff(s[line])
     all(>(0.),distances) || all(<(0.),distances) || return nothing
     span = abs(s[first(line)]-s[last(line)])
+    curved && !bend!(x,s,line,span) && return nothing
     spread = maximum(abs,x[line])
     spread*(length(line)-1)<.05span || return nothing
     outside = trues(length(X))
@@ -265,12 +271,30 @@ function local_chart(X,topology,line)
     return (;s,x,z,outside,h)
 end
 
-# Scale all columns before factoring. A missing or poorly conditioned
-# fit cannot support a choice, including when it is a competing model.
-function regression(A,b)
+# The two tangent axes of a nearly round sheet can rotate freely.
+# Treat all monomials of a given degree as one block. Weighting
+# x^i y^(k-i) by sqrt(binomial(k,i)) makes the row inner product
+# (x*x′ + y*y′)^k. Its singular values are independent of the axes.
+# Use a common RMS column norm after weighting. A fit in fixed
+# coordinates along a single path keeps separate column scales.
+function fit_scales(A,degree)
+    d = [norm(col) for col in eachcol(A)]
+    for k in 1:degree
+        first = 1+k*(k+1)÷2
+        pooled = sqrt(sum(i->binomial(k,i)*d[first+i]^2,0:k)/(k+1))
+        for i in 0:k
+            d[first+i] = pooled/sqrt(binomial(k,i))
+        end
+    end
+    return d
+end
+
+# A missing or poorly conditioned fit cannot support a choice,
+# including when it is a competing model.
+function regression(A,b,degree=0)
     m,n = size(A)
     m>=n+3 || return nothing
-    d = [norm(col) for col in eachcol(A)]
+    d = fit_scales(A,degree)
     minimum(d)>0 && all(isfinite,d) || return nothing
     q = qr(A./d')
     R = q.R
@@ -279,16 +303,16 @@ function regression(A,b)
     coef = (q\b)./d
     resid = norm(A*coef-b)
     all(isfinite,coef) && isfinite(resid) || return nothing
-    return (;coef,resid,R,d)
+    return (;coef,resid,R,d,degree)
 end
 
 # Estimate the intersection from either side with the entire
 # candidate line held out. Its uncertainty, in spacing units,
 # must fit in the same cell as the observed line.
-function locates(data,H,jump,margin=0.)
+function locates(data,H,jump,margin=0.,degree=0)
     (;x,z,outside) = data
     design = hcat(H,sign.(x)/2)[outside,:]
-    fit = regression(design,z[outside])
+    fit = regression(design,z[outside],degree)
     isnothing(fit) && return false
     u,t = fit.coef[end-1:end]
     abs(u-jump)<abs(jump)/3 || return false
@@ -309,7 +333,7 @@ function favors_shoulder(data,B,H,full,slack; check_width=false)
     (;x,z,outside) = data
     j = last(full.coef)
     lift = Float64.(.!outside)
-    fit = regression(hcat(H,lift),z)
+    fit = regression(hcat(H,lift),z,full.degree)
     isnothing(fit) && return true
     freedom = length(z)-size(H,2)-1
     if check_width
@@ -326,7 +350,7 @@ function favors_shoulder(data,B,H,full,slack; check_width=false)
         lower = abs(fit.coef[k-1])-margin_of(k-1)
         lower>0 && j*fit.coef[k-1]>0 || return true
         radius = (16/3)*(abs(fit.coef[k])+margin_of(k))/lower
-        locates(data,H,j,radius) || return true
+        locates(data,H,j,radius,full.degree) || return true
     end
     margin = 4/freedom
     rss = full.resid^2
@@ -347,7 +371,7 @@ function favors_shoulder(data,B,H,full,slack; check_width=false)
         end
     end
     for width in (.5,1.)
-        alt = regression(hcat(B,shoulder.(x,width)),z)
+        alt = regression(hcat(B,shoulder.(x,width)),z,full.degree)
         (isnothing(alt) || rss>(1+margin)*alt.resid^2+slack^2) && return true
     end
     return false
@@ -391,7 +415,7 @@ end
 # The residual scale is a diagnostic, not a guarantee of independent errors.
 function path_scores(B,z,P,active)
     A = hcat(B,P[:,active])
-    s = regression(A,z)
+    s = regression(A,z,4)
     isnothing(s) && return nothing
     sigma = s.resid/sqrt(length(z)-size(A,2))
     scores = Float64[]
@@ -427,7 +451,7 @@ function sustained(data,H,s,slack)
     b>a || return false
     t = (2 .* data.s .- (a+b))./(b-a)
     u = H[:,end].*t
-    fit = regression(hcat(H,u,u.*t),z)
+    fit = regression(hcat(H,u,u.*t),z,s.degree)
     isnothing(fit) && return false
     n = length(z)-length(fit.coef)
     s.resid^2 <= (1+8/n)*fit.resid^2+slack^2 && return true
@@ -443,7 +467,7 @@ function supports_among(charts,active,i,background,hinges)
     other = filter(!=(i),active)
     B = hcat(background,hinges[:,other])
     H = hcat(B,abs.(x)/2)
-    full = regression(H,z)
+    full = regression(H,z,4)
     isnothing(full) && return false
     jump = last(full.coef)
     slack = sqrt(length(x))*TIE
@@ -458,11 +482,11 @@ function supports_among(charts,active,i,background,hinges)
             any(<(-TIE),d) && any(>(TIE),d)
         end
         A = hcat(background[mask,:],hinges[mask,keep],abs.(x[mask])/2)
-        fit = regression(A,z[mask])
+        fit = regression(A,z[mask],4)
         !isnothing(fit) && abs(last(fit.coef)-jump)<abs(jump)/3 || return false
     end
     favors_shoulder(data,B,H,full,slack; check_width=true) && return false
-    wide = regression(hcat(B,shoulder.(x,2.)),z)
+    wide = regression(hcat(B,shoulder.(x,2.)),z,4)
     return !isnothing(wide) && wide.resid>full.resid+slack
 end
 
@@ -521,7 +545,7 @@ function resolve_shoulders(charts,ids,B,H,z,branches)
     # shift of the center. Require the lower degree fit too.
     smooth = Int[]
     for i in (isempty(ids) ? eachindex(charts) : active)
-        low = rounded_paths(extrapolate(charts,[i],B[:,1:6],z),z)
+        low = rounded_paths(extrapolate(charts,[i],B[:,1:6],z; degree=2),z)
         (isnothing(low) || isempty(low)) && continue
         high = rounded_paths(extrapolate(charts,[i],B,z),z,H,setdiff(ids,[i]))
         isnothing(high) || isempty(high) || push!(smooth,i)
@@ -534,7 +558,8 @@ end
 # A rounded shoulder must rise above both branches in the direction
 # of the jump. Estimate its width away from the crossings, then check
 # the common fit at every omitted point, including the crossings.
-function extrapolate(charts,ids,B,z)
+function extrapolate(charts,ids,B,z; degree=4)
+    size(B,2)==(degree+1)*(degree+2)÷2 || throw(DimensionMismatch("incomplete sheet polynomial"))
     n,m = length(z),length(ids)
     D = Matrix{Float64}(undef,n,m)
     counts = zeros(Int,n)
@@ -545,7 +570,7 @@ function extrapolate(charts,ids,B,z)
     end
     train = iszero.(counts)
     A = hcat(B,abs.(D)/2,sign.(D)/2)
-    fit = regression(A[train,:],z[train])
+    fit = regression(A[train,:],z[train],degree)
     isnothing(fit) && return nothing
     p = length(fit.coef)
     sigma = fit.resid/sqrt(count(train)-p)
@@ -671,7 +696,7 @@ function rounded_paths(branches,z,H=nothing,others=Int[])
     # If the residual is at the numerical floor, even an exact
     # fit cannot improve it enough to overturn the reduced model.
     if !isempty(others) && fit.resid^2>count(train)*TIE^2
-        extended = regression(hcat(A[train,:],H[train,others]),z[train])
+        extended = regression(hcat(A[train,:],H[train,others]),z[train],fit.degree)
         isnothing(extended) && return nothing
         freedom = count(train)-length(extended.coef)
         allowance = 1+length(others)*margin^2/freedom
@@ -706,8 +731,90 @@ function mark_path!(target,topology,line)
     end
 end
 
-function path_charts(X,topology)
-    candidates = paths(X,topology)
+# A twist may have no turn at its center. The measured turn is
+# signed consistently over this disk. Reversing the winding negates
+# both ends together, so only their relative sign matters.
+function end_turn(E,k,v)
+    m = E.mesh
+    function turn(e)
+        angle = m.turns[e]
+        is_inner(m,e) && !E.flat[e] &&
+            abs(angle)<E.settings.steepest_turn-TIE || return 0.
+        return sign(angle)
+    end
+    E.flat[k] || return turn(k)
+    # Both opposite vertices can be on the zero-slope station.
+    # Look one triangle farther on each side of this end. Demand
+    # agreement of the two measured turns before using either.
+    function flank(f)
+        for e in m.facet_edges[f]
+            e!=k && v in m.edges[e] && return turn(e)
+        end
+        return 0.
+    end
+    f,g = m.neighbors[k]
+    a,b = flank(f),flank(g)
+    return a==b ? a : 0.
+end
+
+# A sign change alone occurs even on an oscillating smooth wall.
+# For an affine reversal seek a monotone sequence within the angular
+# resolution intervals. After orienting it downwards, the smallest
+# upper endpoint so far bounds every later reading.
+function coherent_turns(E,line,index,orientation)
+    ceiling = Inf
+    for (a,b) in zip(line,Iterators.drop(line,1))
+        k = index[minmax(a,b)]
+        x = orientation*E.mesh.turns[k]
+        error = E.roundoff[k]
+        isfinite(error) && x-error<=ceiling || return false
+        ceiling = min(ceiling,x+error)
+    end
+    return true
+end
+
+function reversed_paths!(result,E,topology,candidates)
+    for line in candidates
+        a,b = first(line),last(line)
+        i = topology.index[minmax(a,line[2])]
+        j = topology.index[minmax(b,line[end-1])]
+        orientation = end_turn(E,i,a)
+        orientation*end_turn(E,j,b)<0 || continue
+        coherent_turns(E,line,topology.index,orientation) || continue
+        mark_path!(result,topology,line)
+    end
+end
+
+# The fitted jump can dwindle below the mesh resolution and grow
+# again. A smooth gap and a fold through that gap can then agree
+# on every measured triangle. Look for three consecutive resolved
+# pieces on each side, all with the same jump sign. Only dispute
+# seams between them. This test never adds a ray.
+function interrupted_paths!(result,E,X,topology)
+    count(E.creases)>=6 || return
+    # Allow a bend of up to half the angle between the side and
+    # diagonal of a square. Both directions must have one successor.
+    for line in paths(X,topology,8,cospi(1/8))
+        links = [topology.index[minmax(i,j)] for (i,j) in zip(line,Iterators.drop(line,1))]
+        for orientation in (-1,1)
+            last = 0
+            run = 0
+            for (t,k) in pairs(links)
+                present = fitted_fold(E,k) && orientation*E.excess[k]>0
+                run = present ? run+1 : 0
+                run>=3 || continue
+                if last>0
+                    for i in last+1:t-3
+                        fitted_fold(E,links[i]) || push!(result,links[i])
+                    end
+                end
+                last = t
+            end
+        end
+    end
+end
+
+function path_charts(X,topology,candidates=paths(X,topology))
     charts = NamedTuple[]
     length(candidates)>div(1<<20,length(X)) && return charts
     for line in candidates
@@ -733,12 +840,14 @@ function fold(X,topology,charts=path_charts(X,topology),rounded=BitSet[])
     return result
 end
 
-function sheet_data(E)
+include("twisted_folds.jl")
+
+function sheet_data(E,minpoints=FIT_SAMPLES)
     m = E.mesh
     n = length(m.edges)
     n==length(E.parts)==length(E.edges) || return nothing
     isempty(E.gap_pairs) && !any(E.partial_contact) && all(isnan,E.joints) || return nothing
-    frame = chart(m)
+    frame = chart(m,minpoints)
     isnothing(frame) && return nothing
     input = zeros(Int,n)
     for (i,k) in E.parts
@@ -755,25 +864,47 @@ function prepare(E,mapping=nothing)
         length(mapping)==length(E.mesh.edges) || return nothing
         allunique(first,mapping) && allunique(last,mapping) || return nothing
     end
-    data = sheet_data(E)
+    turns = E.mesh.turns
+    mixed = any(>(TIE),turns) && any(<(-TIE),turns)
+    small = length(E.mesh.points)<FIT_SAMPLES
+    small && !mixed && return nothing
+    data = sheet_data(E,5)
     isnothing(data) && return nothing
     topology = connectivity(E.mesh)
     isnothing(topology) && return nothing
     (;input,X,radius) = data
+    candidates = paths(X,topology,mixed ? 3 : 7)
+    reversals = BitSet()
+    interrupted_paths!(reversals,E,X,topology)
+    if mixed
+        reversed_paths!(reversals,E,topology,candidates)
+        filter!(line -> length(line)>=7,candidates)
+    end
+    if small
+        isempty(reversals) && return nothing
+        return Chart(input,nothing,nothing,BitSet(),BitSet(),BitSet[],BitSet[],Vector{Int}[],reversals)
+    end
     steepest = E.settings.steepest_turn
     competitor = smooth_competitor(E.mesh,X,radius,steepest)
     tangents = tangent_competitor(E.mesh,X,radius,steepest)
     # A narrow groove can follow a continuous line of samples and
     # vanish before reaching the nearest samples on either side.
     # This also covers a short flat part of a measured fold.
-    charts = path_charts(X,topology)
+    charts = path_charts(X,topology,candidates)
     ambiguous = slope_support(E,X)
     for c in charts
         mark_path!(ambiguous,topology,c.line)
     end
     rounded = BitSet[]
     line = isnothing(mapping) ? BitSet() : fold(X,topology,charts,rounded)
-    return Chart(input,competitor,tangents,ambiguous,line,rounded)
+    twists = isnothing(mapping) ? BitSet[] : twisting_paths(X,topology,charts,rounded)
+    # A fitted twist also contradicts a seam. The fit can
+    # survive scatter that reverses some of the measured turns.
+    for track in twists
+        union!(reversals,track)
+    end
+    curves = isnothing(mapping) ? Vector{Int}[] : curved_paths(E,X,topology,candidates,rounded)
+    return Chart(input,competitor,tangents,ambiguous,line,rounded,twists,curves,reversals)
 end
 
 marked(s::CreaseSelection,i) = s.proven[i] && s.label[i]===:crease
@@ -800,12 +931,14 @@ end
 function dispute!(s,E,wave,data)
     test = comparison(E,wave,data.competitor)
     extra = comparison(E,wave,data.tangents)
-    any(t -> !isnothing(t) && t.automatic,(test,extra)) || return
+    smooth = any(t -> !isnothing(t) && t.automatic,(test,extra))
+    smooth || !isempty(data.reversals) || return
     for (k,i) in enumerate(data.input)
         is_inner(E.mesh,k) || continue
         # A crease between curved walls can give even zero turn at
         # a junction. Keep the binary guess separate from the mark.
-        marked(s,i) || (k in data.ambiguous && seam(s,i)) || continue
+        smooth && marked(s,i) ||
+            ((k in data.reversals || (smooth && k in data.ambiguous)) && seam(s,i)) || continue
         if s isa CreaseSelection
             s.proven[i] = false
         else
@@ -954,6 +1087,7 @@ function adjust!(s,group,analysis,wave)
         analysis.reason[edge]===:none && !analysis.crossed[edge] &&
             !haskey(analysis.rims,edge) || return
     end
+    length(m.points)<FIT_SAMPLES && return dispute!(s,E,wave,sheet)
     input = sheet.input
     function eligible(k,adding=false)
         i = input[k]
@@ -1004,9 +1138,24 @@ function adjust!(s,group,analysis,wave)
             end
         end
     end
-    # A second surface with the same samples and admissible slopes
-    # refutes uniqueness. Keep the ray choice, including a strong one.
+    # Withdraw disputed marks before testing support for a twist.
     dispute!(s,E,wave,sheet)
+    # Adjacent panels can be coplanar at a reversal. Every
+    # missing segment must still pass the other checks.
+    if wave<E.size
+        # A curved path can fill holes only in an existing trace.
+        # A rounded strip or a definite mark still takes priority.
+        for track in sheet.curves
+            all(k -> s.ray[input[k]] || eligible(k,true),track) || continue
+            interior_rays!(s.ray,input,track)
+        end
+        for track in sheet.twists
+            all(k -> s.ray[input[k]] || eligible(k,true),track) || continue
+            for k in track
+                s.ray[input[k]] = true
+            end
+        end
+    end
     return nothing
 end
 

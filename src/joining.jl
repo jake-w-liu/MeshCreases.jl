@@ -41,6 +41,23 @@ function pair_by_number(facets::Vector{Triangle})
     return mate
 end
 
+# Parsing a decimal and rounding a binary number to that many digits
+# can give adjacent values. Count significant digits in the shortest
+# decimal representation that reproduces the *same* binary number.
+function text_digits(values)
+    digits, used = 0, 0
+    for x in values
+        mantissa = first(split(string(x),'e'; limit=2))
+        n = length(strip(==('0'),replace(mantissa,"."=>"")))
+        n > 7 && return 0
+        if n > digits
+            digits, used = n, 0
+        end
+        used += n == digits
+    end
+    return digits >= 6 && 4used >= 3length(values) ? digits : 0
+end
+
 """
 Unit of the last digit of the largest coordinate, if the numbers were printed with six or seven digits, or
 zero. Few digits alone do not show that numbers were rounded. Of rounded numbers nine tenths use the last
@@ -48,12 +65,24 @@ digit, so at least three quarters must do it.
 """
 function printed_unit(points, largest)
     values = unique(abs(c) for x in points for c in x if c != 0)
-    for digits in 6:7
-        all(c -> round(c; sigdigits=digits) == c, values) || continue
-        use_all = count(c -> round(c; sigdigits=digits - 1) != c, values)
-        return 4use_all >= 3length(values) ? 10.0^(floor(log10(largest)) + 1 - digits) : 0.0
+    digits = 0
+    for n in 6:7
+        all(c -> round(c; sigdigits=n) == c, values) || continue
+        use_all = count(c -> round(c; sigdigits=n-1) != c, values)
+        4use_all >= 3length(values) && (digits = n)
+        break
     end
-    return 0.0
+    # Each interpretation must cover every value on its own. Keep
+    # the larger uncertainty if both exports could give these data.
+    if digits != 6
+        parsed = text_digits(values)
+        parsed > 0 && (digits = parsed)
+    end
+    (iszero(digits) || iszero(largest)) && return 0.0
+    # The nearest subnormal to e.g. 1e-316 is a little smaller than
+    # that power of ten. Flooring its logarithm drops a whole digit.
+    power = issubnormal(largest) ? parse(Int,last(split(string(largest),'e'))) : floor(log10(largest))
+    return 10.0^(power + 1 - digits)
 end
 largest_coordinate(points) = maximum(x -> maximum(abs, x), points)
 in_single_precision(points) = all(x -> all(c -> Float64(Float32(c)) == c, x), points)

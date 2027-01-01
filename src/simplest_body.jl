@@ -42,17 +42,35 @@ function remaining_turn(walls::Walls, e)
     # What the wall leaves if its two sides cause these turns.
     left(bends...) = (turn - sum(bends), settings.crease_part * sum(abs, bends) + 1e-9)
     in_a, in_b = is_one_cell(walls, a), is_one_cell(walls, b)
-    for (bent, straight) in ((in_a, b), (in_b, a))
-        bent && is_straight(straight, turn, settings) || continue
-        # All of the bend lies in one cell. This is a chamfer, and the bend belongs to its two creases.
-        excess, error = left(straight.mean)
-        return Reading(excess, error, abs(excess), error)
+    # A one-cell bend can be read from either face. When both
+    # readings qualify, keep their midpoint and cover both error
+    # intervals. The order of the incident faces carries no evidence.
+    first_ok = in_a && is_straight(b,turn,settings)
+    second_ok = in_b && is_straight(a,turn,settings)
+    if first_ok && second_ok
+        x,dx = left(a.mean)
+        y,dy = left(b.mean)
+        excess = (x+y)/2
+        error = max(dx,dy)+abs(x-y)/2
+        return Reading(excess,error,min(abs(x),abs(y),abs(excess)),error)
+    elseif first_ok || second_ok
+        excess,error = left(first_ok ? b.mean : a.mean)
+        return Reading(excess,error,abs(excess),error)
     end
     readings = NTuple{2,Float64}[]
     for v in walls.views[e]
         v.used > 0 || continue
         x, y = v.distances
-        (a.closed && x > settings.uneven * y || b.closed && y > settings.uneven * x) && continue
+        # Distances are dimensional. A ratio alone would let two
+        # roundoff residuals discard an otherwise exact fit. Use
+        # the same unit as start_both! and the angular tie margin.
+        if a.closed || b.closed
+            f,g = walls.mesh.neighbors[e]
+            h = (walls.mesh.heights[f][side_of(walls.mesh,f,e)] +
+                 walls.mesh.heights[g][side_of(walls.mesh,g,e)])/2
+            (a.closed && x > settings.uneven*y + TIE*h ||
+             b.closed && y > settings.uneven*x + TIE*h) && continue
+        end
         excess, error = excess_and_error(v, settings)
         push!(readings, (excess, error + (v.cubes + abs(turn)^3) / 12 + 1e-9))
     end

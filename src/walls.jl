@@ -1080,6 +1080,10 @@ function wall_choices(group::AnalysisGroup,wave,points)
            reason in (:facets,:weak)
             reason = :wave
         end
+        if evidence && storage_conflict(E,e,candidate,weak)
+            evidence = false
+            reason = :errors
+        end
         marked[i] |= candidate
         unmarked[i] |= !candidate
         if !evidence && why[i] === :none

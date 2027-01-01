@@ -227,7 +227,10 @@ view relative to the turns nearby. A flat wall has no curvature.
 """
 function misfit_factor(view::WallView, settings)
     view.level > 0 || return 0.0
-    return 1 + (abs(view.excess) + settings.misfits * view.scatter) / view.level
+    # At a fold between two planes the central turn is real. Dividing
+    # it by roundoff in the other turns gives a spurious wall bend and
+    # distance. Use the angular floor of the flatness test.
+    return 1 + (abs(view.excess) + settings.misfits * view.scatter) / max(view.level, TIE)
 end
 
 """

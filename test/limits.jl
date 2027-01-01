@@ -155,6 +155,45 @@ end
     end
 end
 
+@testset "A weak fold along a cubic path" begin
+    # The fitted mesh follows u = 0 where x = u + c*y^3. The jump
+    # in dz/dx is sign*(1-y/4)/16 and cannot vanish for |y| <= 1
+    # unless sign is zero. Omitting a ray does not remove this jump.
+    F = NTuple{3,Int}[]
+    for j in 0:7, i in 0:7
+        a = 1+i+9j
+        b,d,e = a+1,a+9,a+10
+        append!(F,isodd(j+i) ? ((a,b,d),(b,e,d)) : ((a,b,e),(a,e,d)))
+    end
+    line = [minmax(i,i+9) for i in 5:9:68]
+    for c in (-1/8,1/8), sign in (-1,0,1), scale in (1.,0x1p-100,0x1p100)
+        P = [scale*SVector(u+c*y^3,y,(u^2-2u*y-y^2+sign*(1-y/4)*abs(u))/32)
+             for y in -1:.25:1 for u in -1:.25:1]
+        E = Evidence(P,F)
+        ids = findall(e -> minmax(e...) in line,E.edges)
+        @test length(ids)==8
+        if iszero(sign)
+            smooth = decide(E,4scale)
+            @test all(==(:seam),decisions(smooth)[ids])
+            @test all(==(:none),smooth.reason[ids])
+            continue
+        end
+        short = decide(E,scale/8)
+        long = decide(E,2scale)
+        @test all(==(:crease),short.label[ids])
+        @test all(==(:seam),long.label[ids])
+        @test all(==(:undecided),decisions(long)[ids])
+        @test all(==(:weak),long.reason[ids])
+        for w in (.5,1.,1.5,2.,4.)
+            reference = MC.local_decision(E,w*scale,0.)
+            public_result = decide(E,w*scale)
+            @test public_result.label==reference.label
+            @test isequal(public_result.angle,reference.angle)
+            @test !any(==(:seam),decisions(public_result)[ids])
+        end
+    end
+end
+
 @testset "rounding of the numbers" begin
     # One corner of a flat plate is off by less than the rounding of single precision. Its edges turn a little, and all others
     # not at all. This is no crease, however short the wave is.
@@ -218,5 +257,50 @@ end
         line = [e for (i, e) in evidence.parts if all(v -> abs(copy.points[v][1]) < 1e-9, evidence.edges[i])]
         @test length(line) == 8 && all(e -> abs(evidence.mesh.turns[e]) < 1e-5, line)
         @test !any(l -> l[2] && l[1] === :seam, chosen(copy, wavelength, on_line))
+    end
+end
+
+@testset "A taper into a smooth gap" begin
+    # A quintic transition joins a sharp ridge to a rounded wall.
+    # The four central segments are smooth. Every other interval
+    # has a jump in transverse slope, however small near the join.
+    function taper_panel(n,m,scale,curve,width,bend)
+        V = SVector{3,Float64}[]
+        F = NTuple{3,Int}[]
+        for j in -n:n, i in -m:m
+            v = j/n
+            u = i/(2m)
+            t = min(1.,max(0,abs(j)-2)/width)
+            a = t^3*(10-15t+6t^2)
+            h = 3/16
+            p = min(1.,abs(u)/h)
+            smooth = abs(u)<h ? h*(3+6p^2-p^4)/8 : abs(u)
+            wall = (3u^2+4v^2-7u*v-u^3)/256
+            z = wall + bend*(1-3v/8)*(a*abs(u)+(1-a)*smooth)
+            push!(V,scale*SVector(u+curve*v^2,v,z))
+            if i>-m && j>-n
+                e = length(V)
+                b,c,d = e-2m-1,e-1,e-2m-2
+                append!(F,isodd(i+j) ? ((d,b,e),(d,e,c)) : ((d,b,c),(b,e,c)))
+            end
+        end
+        return V,F,collect(m+1:2m+1:length(V))
+    end
+    for curve in (-1/4,0.,1/8), scale in (1/256,1.,512.)
+        X,F,axis = taper_panel(9,4,scale,curve,5,1/64)
+        E = Evidence(X,F)
+        s = decide(E,1.5scale)
+        t = decide(ProfileEvidence(E),1.5scale)
+        cells = [minmax(a,b) for (a,b) in zip(axis,axis[2:end])]
+        ids = Dict(minmax(e...)=>i for (i,e) in pairs(E.edges))
+        sharp = [ids[cells[i]] for i in eachindex(cells) if !(8<=i<=11)]
+        @test length(sharp)==14
+        for selection in (s,t)
+            @test all(!=(:seam),decisions(selection)[sharp])
+            @test all(!=(:crease),decisions(selection)[[ids[e] for e in cells[8:11]]])
+        end
+        raw = MC.local_decision(E,1.5scale,0.)
+        @test any(==(:seam),decisions(raw)[sharp])
+        @test raw.label==s.label
     end
 end

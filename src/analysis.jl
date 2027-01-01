@@ -624,16 +624,6 @@ function lost_contacts!(reason,X,edges,lost)
     end
 end
 
-# An axis with no variation carries no information about the precision
-# of distances. On a planar patch its offset can exceed every length
-# by orders of magnitude, even in a file with six significant digits.
-function source_precision(source)
-    varying = ntuple(k -> any(x -> x[k] != first(source)[k], source), 3)
-    coordinates = (ifelse.(varying,x,0.0) for x in source)
-    magnitude = largest_coordinate(coordinates)
-    return printed_unit(coordinates,magnitude), eps(magnitude)
-end
-
 # A component can be exported several times. Each copy contributes
 # one triangle on its outside and one at every shared wall. At three
 # distinct incident faces, the multiplicity of a shared face is the
@@ -767,7 +757,8 @@ function MeshAnalysis(points, triangles; settings=Settings())
         # Subtracting even an exactly stored origin from single-precision
         # coordinates can give a difference with more than 24 bits. Keep
         # the input radius, bounded in local units for remote assemblies.
-        unit,ulp = source_precision(source)
+        unit,ulp,step = source_precision(source)
+        stored = sqrt(3)*ldexp(step,power-1)
         supplied = sqrt(3)*ldexp(unit,power)
         # Stability of decisions on meshes exported in single precision
         # and subsequently transformed at higher precision.
@@ -776,7 +767,7 @@ function MeshAnalysis(points, triangles; settings=Settings())
         supplied = max(supplied,2sqrt(3)*eps(Float32)*span)
         aperture = Dict{Tuple{Int,Int},Float64}()
         ray_junctions = NTuple{2,Int}[]
-        profile = ProfileEvidence(collect_evidence(Y,faces,settings;supplied,source,aperture,ray_junctions))
+        profile = ProfileEvidence(collect_evidence(Y,faces,settings;supplied,storage=stored,source,aperture,ray_junctions))
         b = profile.base
         shell = stitched_shell(b,Y,faces)
         # Reuse the exact incidence test. Only at a junction or a side

@@ -98,17 +98,46 @@ function tangent_competitor(m,X,radius,steepest)
     return ((height+TIE)*radius,k/radius)
 end
 
+# Largest value of a*λ₂*λ₃ + b*λ₃*λ₁ + c*λ₁*λ₂ over a triangle.
+# At a corner the value is zero. On a side the maximum is one
+# quarter of its coefficient when positive. An interior maximum
+# requires all three strict triangle inequalities on the coefficients.
+function barycentric_maximum(a,b,c)
+    u,v = minmax(a,b)
+    q,p = minmax(v,c)
+    z,y = minmax(u,q)
+    p>0 || return 0.
+    # p ≥ y ≥ z. Use z-(p-y) to retain the narrowest side of a
+    # nearly flat triangle. The two ratios below lie in (0,1].
+    d = z-(p-y)
+    d>0 || return p/4
+    return p/(4-(d/y)*(d/z))
+end
+
 function triangle_bounds(m,X,G,k)
-    slope2 = height = 0.
-    for (i,j) in m.edges
+    terms = map(m.edges) do (i,j)
         d = project(X[j]-X[i])
         b = G[i]-G[j]
-        # Append an interior point to the same interpolation test.
-        # The barycentric weights on the three side terms sum to
-        # at most 1/3. Take the larger bound over both error signs.
         a = k*dot(d,d)-dot(b,b)/k
-        slope2 = max(slope2,k*a/3)
-        height = max(height,(a+2abs(dot(d,b)))/12)
+        h = 2dot(d,b)
+        (a,a+h,a-h)
+    end
+    # The maximum over a whole sheet is attained on one triangle.
+    # Pair inequalities for its three sides share the same weights
+    # and the same sign of the interpolation error.
+    slope2 = height = 0.
+    faces = if hasproperty(m,:facet_edges)
+        m.facet_edges
+    else
+        # A single triangle may be supplied as just its three sides.
+        length(terms)==3 || throw(ArgumentError("triangle connectivity required"))
+        ((1,2,3),)
+    end
+    for (i,j,l) in faces
+        x,y,z = terms[i],terms[j],terms[l]
+        bound(r) = barycentric_maximum(x[r],y[r],z[r])
+        slope2 = max(slope2,k*bound(1))
+        height = max(height,bound(2)/4,bound(3)/4)
     end
     return slope2,height
 end

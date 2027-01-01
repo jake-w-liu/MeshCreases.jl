@@ -157,6 +157,79 @@ function reference_sheet(E)
     return (;bounds,input=data.input,inner,eligible)
 end
 
+# At a flat end, use the two incident triangles to identify
+# the other sides that touch its outer vertex. For a decreasing
+# path of turns, each later lower bound must fit under every
+# earlier upper bound. Check all pairs without the running bound.
+# Enumerate both triples independently and keep the interval they
+# enclose. Use the unoptimized local fit for the jump signs.
+function reference_gaps(E,other)
+    S = MC.SheetModels
+    data = S.sheet_data(E,5)
+    ids = BitSet()
+    isnothing(data) && return ids
+    topology = S.connectivity(E.mesh)
+    isnothing(topology) && return ids
+    for line in S.paths(data.X,topology,8,cospi(1/8))
+        path = [topology.index[minmax(a,b)] for (a,b) in zip(line,line[2:end])]
+        function anchor(e)
+            return other.creases[e] && !other.flat[e] ? sign(other.excess[e]) : 0.
+        end
+        signs = anchor.(path)
+        for k in eachindex(path)
+            iszero(signs[k]) || continue
+            for direction in (-1,1)
+                any(i -> signs[i]==signs[i+1]==signs[i+2]==direction,1:k-3) || continue
+                any(j -> signs[j]==signs[j-1]==signs[j-2]==direction,k+3:length(path)) || continue
+                push!(ids,data.input[path[k]])
+            end
+        end
+    end
+    return ids
+end
+
+function reference_reversals(E)
+    S = MC.SheetModels
+    m = E.mesh
+    ids = BitSet()
+    maximum(m.turns;init=0.)>1e-9 && minimum(m.turns;init=0.) < -1e-9 || return ids
+    data = S.sheet_data(E,5)
+    isnothing(data) && return ids
+    topology = S.connectivity(m)
+    isnothing(topology) && return ids
+    function direction(v,k)
+        adjacent = E.flat[k] ?
+            [i for f in m.neighbors[k] for i in m.facet_edges[f] if i!=k && v in m.edges[i]] : [k]
+        all(i -> m.neighbors[i][2]>0 && !E.flat[i] &&
+                 abs(m.turns[i])<E.settings.steepest_turn-1e-9,adjacent) || return 0.
+        s = sum(i -> sign(m.turns[i]),adjacent)
+        return abs(s)==length(adjacent) ? sign(s) : 0.
+    end
+    for line in S.paths(data.X,topology,3)
+        links = [topology.index[minmax(a,b)] for (a,b) in zip(line,line[2:end])]
+        orientation = direction(first(line),first(links))
+        orientation*direction(last(line),last(links))<0 || continue
+        all(isfinite,E.roundoff[links]) || continue
+        x = orientation*m.turns[links]
+        low = x-E.roundoff[links]
+        high = x+E.roundoff[links]
+        all(low[j]<=high[i] for j in eachindex(links) for i in 1:j) || continue
+        union!(ids,data.input[links])
+    end
+    return ids
+end
+
+function reference_sheets(public_result, disputed)
+    result = deepcopy(public_result)
+    for i in disputed
+        result.proven[i] && result.label[i]===:seam || continue
+        result.proven[i] = false
+        result.reason[i] = :facets
+    end
+    return result
+end
+
+
 function reference_public(b, E, wavelength, sheet)
     isnothing(sheet) && return b
     wave = MC.working_wave(E,wavelength)
@@ -176,6 +249,87 @@ function reference_public(b, E, wavelength, sheet)
     return result
 end
 
+# Use the independent fit in the reference program. A retained fold
+# on any resolved piece prevents a geometric seam mark even if the
+# wavelength test in the older program suppressed that ray.
+function reference_marks(result, other)
+    marks = deepcopy(result)
+    folded = Set(i for (i,e) in other.parts if other.mesh.neighbors[e][2] > 0 &&
+        isnan(other.joints[e]) && other.creases[e] && !other.flat[e] && abs(other.excess[e])>0)
+    for i in findall(result.proven)
+        result.label[i]===:seam && i in folded || continue
+        marks.proven[i] = false
+        marks.reason[i] = :weak
+    end
+    return marks
+end
+
+# The original program compares the two wall offsets by ratio alone.
+# Rebuild the terminal wall fits with its own geometry. In each view
+# express both offsets in units of the mean triangle height. Compare
+# the two minima before and after allowing the angular tie margin.
+function reference_angles(other)
+    m = other.mesh
+    settings = other.settings
+    inner = [e for e in eachindex(m.edges) if Other.is_inner(m,e)]
+    walls = Other.Walls(m,copy(other.creases),settings)
+    Other.look_at_rows!(walls,inner)
+    candidates = [e for e in inner if !iszero(other.errors[e]) && any(r -> r.closed,walls.rows[e])]
+    Other.look_at_both_sides!(walls,candidates)
+    revised = copy(other.excess)
+    for e in candidates
+        rows = walls.rows[e]
+        theta = m.turns[e]
+        widths = map(f -> Other.height_over(m,f,e),m.neighbors[e])
+        height = sum(widths)/2
+        # A chamfer uses the first row alone.
+        narrow = map(row -> Other.is_one_cell(walls,row),rows)
+        any(narrow[j] && Other.is_straight(rows[3-j],theta,settings) for j in 1:2) && continue
+        views = filter(v -> v.used>0,walls.views[e])
+        function spread(v)
+            return maximum((v.distances[j] - settings.uneven*v.distances[3-j])/height
+                           for j in 1:2 if rows[j].closed)
+        end
+        any(v -> 0<spread(v)<=1e-9,views) || continue
+        function estimate(limit)
+            choices = Tuple{Float64,Float64}[]
+            for v in views
+                spread(v)<=limit || continue
+                c,u = Other.excess_and_error(v,settings)
+                error = u+(v.cubes+abs(theta)^3)/12+1e-9
+                push!(choices,(error,c))
+            end
+            if any(narrow) || isempty(choices)
+                q = map((r,b) -> b ? r.near : r.mean,rows,narrow)
+                push!(choices,(settings.crease_part*sum(abs,q)+1e-9,theta-sum(q)))
+            end
+            return last(argmin(first,choices))
+        end
+        @assert isequal(estimate(0.),other.excess[e]) (e,estimate(0.),other.excess[e])
+        revised[e] = estimate(1e-9)
+    end
+    isequal(revised,other.excess) && return other
+    corrected = deepcopy(other)
+    copyto!(corrected.excess,revised)
+    return corrected
+end
+
+# Preserve all fields of the original comparison, except the angles
+# of sides carrying one of the revised fits. Use the reference program
+# to rank the pieces of a subdivided side after the change.
+function reference_selection(original,corrected,wavelength)
+    result = Other.decide(original,wavelength)
+    original === corrected && return result
+    affected = BitSet(i for (i,e) in original.parts if
+                      !isequal(original.excess[e],corrected.excess[e]))
+    new = Other.decide(corrected,wavelength)
+    for i in affected
+        result.angle[i] = new.angle[i]
+    end
+    @assert isequal(result.angle,new.angle)
+    return result
+end
+
 function same_selection(a,b)
     @test a.edges == b.edges
     @test a.label == b.label
@@ -192,12 +346,18 @@ end
         points, triangles = random_mesh(rng)
         ours = Evidence(points, triangles)
         theirs = Other.Evidence(points, triangles)
+        corrected = reference_angles(theirs)
+        @test isequal(ours.excess,corrected.excess)
         sheet = reference_sheet(ours)
+        disputed = union(reference_reversals(ours),reference_gaps(ours,theirs))
         for wavelength in (0.02, 0.1, 0.5, 2.0)
-            baseline = Other.decide(theirs, wavelength)
-            same_selection(MC.local_decision(ours,wavelength,0.), baseline)
+            baseline = reference_selection(theirs,corrected,wavelength)
+            raw = MC.local_decision(ours,wavelength,0.)
+            same_selection(raw,baseline)
             expected = reference_public(baseline,ours,wavelength,sheet)
-            same_selection(decide(ours,wavelength), expected)
+            geometric = reference_sheets(expected,disputed)
+            same_selection(MC.SheetModels.check_sheet(raw,ours,wavelength),geometric)
+            same_selection(decide(ours,wavelength), reference_marks(geometric,theirs))
         end
     end
 end

@@ -30,6 +30,7 @@ struct Evidence
     parts::Vector{NTuple{2,Int}}            # (edge of the input, edge of the mesh) for all parts of it
     settings::Settings
     resolution::Float64  # positional uncertainty in the working coordinates
+    storage::Float64  # possible source rounding on an open panel
     power::Int    # coordinates in this workspace are scaled by 2^power
 end
 
@@ -77,7 +78,79 @@ function first_rows(mesh,inner,settings)
     return walls
 end
 
-function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, settings::Settings; supplied=0.0, prefer_parallel=true, source=points, aperture=nothing, ray_junctions=nothing)
+# A Float32 subnormal is on a uniform grid. An exact translation of
+# widened samples can change the grid origin while preserving every
+# interval. Require each difference to the minimum to be exact before
+# checking the spacing. A high-precision input between grid points
+# does not qualify merely because its bounding box is small.
+function shifted_single_grid(points)
+    lo = reduce((p,q) -> min.(p,q), points)
+    for p in points, k in 1:3
+        x, o = p[k], lo[k]
+        d = x-o
+        exact = abs(x)>=abs(o) ? (d-x)==-o : (d+o)==x
+        exact && isinteger(ldexp(d,149)) || return false
+    end
+    return true
+end
+
+# Scale before computing the radius. A vertex can have finite
+# components and a norm greater than the largest floating-point number.
+function relative_single_step(source)
+    u = Float64(eps(Float32))
+    return maximum(p -> hypot(u*p[1],u*p[2],u*p[3]),source)
+end
+
+# Match copies in the varying coordinates. A common offset of a
+# planar patch can exceed every length in a six-digit drawing.
+# In binary data an offset can erase a real displacement. Preserve
+# this uncertainty separately, even for a now-constant coordinate.
+function source_precision(source)
+    varying = ntuple(k -> any(x -> x[k] != first(source)[k], source), 3)
+    coordinates = (ifelse.(varying,x,0.0) for x in source)
+    magnitude = largest_coordinate(coordinates)
+    unit = printed_unit(coordinates,magnitude)
+    largest = largest_coordinate(source)
+    # One altered coordinate, or a rotation after the export, can
+    # obscure a binary grid. The single-precision relative error
+    # times the norm is invariant under rotations and changes of unit.
+    # A consistent decimal export can have a distant fixed origin.
+    decimal = unit>0 && !in_single_precision(coordinates) && printed_unit(source,largest)>0
+    tiny = largest < floatmin(Float32) && shifted_single_grid(source)
+    floor = tiny ? Float64(eps(0f0)) : eps(largest)
+    step = decimal ? 0.0 : max(floor,relative_single_step(source))
+    return unit,eps(magnitude),step
+end
+
+# An exact shift can hide a single-precision grid or inflate its
+# apparent error. Use the centered scale only if every difference
+# from the box center is exact and representable in single precision.
+# A real export at the original offset must still fit the bound.
+function position_error(points)
+    largest = largest_coordinate(points)
+    unit = printed_unit(points,largest)
+    unit>0 && return sqrt(3)*unit
+    single = in_single_precision(points)
+    floor = single ? Float64(eps(Float32(largest)))/2 : 4eps(largest)
+    nominal = single ? max(floor,2eps(Float32)*largest) : floor
+    lo = reduce((p,q) -> min.(p,q),points)
+    hi = reduce((p,q) -> max.(p,q),points)
+    centered = eps(Float32)*maximum(hi-lo)
+    isfinite(centered) && centered>=floor || return sqrt(3)*nominal
+    center = (lo+hi)/2
+    function exact(x,o)
+        d = x-o
+        # FastTwoSum with the larger operand first.
+        residual = abs(x)>=abs(o) ? (d-x)==-o : (d+o)==x
+        return residual && Float64(Float32(d))==d
+    end
+    for p in points, k in 1:3
+        exact(p[k],center[k]) || return sqrt(3)*nominal
+    end
+    return sqrt(3)*centered
+end
+
+function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, settings::Settings; supplied=0.0, storage=0.0, prefer_parallel=true, source=points, aperture=nothing, ray_junctions=nothing)
     # A zero-area face cannot set the working scale of the other faces.
     # Keep its original index for the side map and hole checks in connect.
     # The largest coordinate is at least half the span of every face.
@@ -91,6 +164,7 @@ function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, set
     # even though every individual length is representable. Change units
     # before the first subtraction. An unused vertex must neither determine
     # the exponent nor overflow during the conversion.
+    original = coordinates
     magnitude = largest_coordinate(coordinates)
     power = iszero(magnitude) ? 0 : -exponent(magnitude)
     extent = maximum(i -> maximum(x -> x[i], coordinates) - minimum(x -> x[i], coordinates), 1:3)
@@ -119,8 +193,22 @@ function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, set
     # A caller that already measured the precision before changing the
     # frame supplies it in these units. Testing the shifted coordinates
     # for Float32 a second time makes that estimate depend on rotation.
-    resolution = supplied > 0 ? supplied : rounding_error(coordinates)
-    rounding = max(resolution, maximum(norm(x - points[v]) for (x, v) in zip(points, connection.vertex)))
+    resolution = supplied > 0 ? supplied : position_error(coordinates)
+    # The whole displacement of a bent wall can disappear when it is
+    # saved far from the origin. Include even a now-constant axis.
+    # Limit the positional tolerance to one box width on each axis.
+    # Keep the full uncertainty when testing the turn of an edge.
+    stored = 0.0
+    if iszero(supplied) && coordinates !== original
+        single = in_single_precision(original) ||
+                 (magnitude < floatmin(Float32) && shifted_single_grid(original))
+        step = single ? Float64(eps(Float32(magnitude))) : eps(magnitude)
+        unit = printed_unit(original,magnitude)
+        stored = sqrt(3)*max(ldexp(step,power-1),ldexp(unit,power))
+        resolution = max(resolution,min(stored,sqrt(3)*largest_coordinate(coordinates)))
+    end
+    joined = maximum(norm(x - points[v]) for (x, v) in zip(points, connection.vertex))
+    rounding = max(resolution, joined, min(stored,floatmax()))
     roundoff = rounding .* sensitivities .+ 1e-9
     flat = BitVector([is_inner(mesh, e) && abs(mesh.turns[e]) <= roundoff[e] for e in 1:n])
 
@@ -139,8 +227,21 @@ function collect_evidence(points::Vector{Vec3}, triangles::Vector{Triangle}, set
     curvatures = max.(curvatures, [largest_curvature(walls.views[e], settings) for e in 1:n])
     joints, joint_bends, partial_contact = turns_at_joints(walls, across, copy_radii(coordinates,supplied)[1]; paired_borders=supplied>0)
     surface_points = mesh.points[sort!(unique(v for t in mesh.facets for v in t))]
+    # Use the original export for a turn check only. Inflating the
+    # distance for merging copies can remove real openings. A closed
+    # shell has other walls to compare and uses the plate checks.
+    if !any(pair -> iszero(last(pair)),mesh.neighbors)
+        storage = 0.
+    elseif iszero(supplied)
+        step = last(source_precision(original))
+        storage = sqrt(3)*ldexp(step,power-1)
+    end
+    diameter = enclosing_diameter(surface_points)
+    # A remote origin or a subnormal grid needs the extra check.
+    # The local model already handles the usual single-precision scale.
+    storage <= sqrt(3)*eps(Float32)*diameter && (storage = 0.)
     return Evidence(mesh, roundoff, flat, rows, hidden, distances, curvatures, likely_curvatures, walls.stops, excess, errors, joints, joint_bends, across, partial_contact,
-        enclosing_diameter(surface_points), connection, edges_of_input(triangles, mesh, connection)..., settings, resolution, power)
+        diameter, connection, edges_of_input(triangles, mesh, connection)..., settings, resolution, storage, power)
 end
 
 """

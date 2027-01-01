@@ -10,10 +10,11 @@ below have one entry for each edge.
 - `proven`: historical name for the heuristic mark. Even marked labels can be wrong.
   Use `decisions(result)` to replace unmarked guesses with `:undecided`.
 - `reason`: why the method withheld a mark, or `:none`.
+  - `:errors`: possible rounding of the saved positions obscures the turn.
   - `:facets`: the facets can be plane walls that meet at creases, or cells of a smooth wall.
   - `:hidden`: there is a crease or a narrow bend, but it may run beside the mesh line.
   - `:wave`: the wall bends with a radius below one wavelength.
-  - `:weak`: the crease that may hide here is not larger than the uncertainty of the bend.
+  - `:weak`: a bend could explain the turn, or the ray mask omits a crease in the local fit.
   - `:joint`: the mesh does not say how the surfaces continue, for example at a gap or where another
     wall touches the edge.
 - `angle`: the turn of the edge in radians that smooth walls beside it do not explain, positive where
@@ -72,7 +73,65 @@ points.
 """
 function decide(evidence::Evidence, wavelength::Real)
     wave = check_wavelength(wavelength)
-    return SheetModels.check_sheet(local_decision(evidence,wave,0.),evidence,wave)
+    result = SheetModels.check_sheet(local_decision(evidence,wave,0.),evidence,wave)
+    # The wavelength test can suppress a ray even when the fitted
+    # walls meet at a crease. All pieces must support a seam. Keep
+    # the explanation if another test already withheld this mark.
+    for (i,e) in evidence.parts
+        result.proven[i] && result.label[i]===:seam || continue
+        is_inner(evidence.mesh,e) && isnan(evidence.joints[e]) &&
+            !evidence.partial_contact[e] && fitted_fold(evidence,e) || continue
+        result.proven[i] = false
+        result.reason[i] = :weak
+    end
+    return check_storage!(result,evidence,wave)
+end
+
+fitted_fold(E,e) = !E.flat[e] && E.creases[e] && !iszero(E.excess[e])
+
+# Over a triangle the minimum width is its shortest altitude h.
+# If all three vertices move by at most r, their old projections
+# onto the new normal occupy an interval of length at most 2r.
+# Thus h*sin(angle)<=2r. When 2r<h, linear motion of the vertices
+# cannot cross a degenerate triangle or turn the normal past 90°.
+function storage_turn(m,e,r)
+    a = 0.0
+    for f in m.neighbors[e]
+        h = minimum(m.heights[f])
+        2r<h || return Inf
+        a += asin(2r/h)
+    end
+    return a
+end
+
+# A step at the source can hide a relevant jump or erase one. Keep
+# the ray choice. Check all pieces of a subdivided side.
+function storage_conflict(E,e,crease,weak)
+    E.storage>E.resolution && is_inner(E.mesh,e) || return false
+    turn = abs(E.mesh.turns[e])
+    # At a candidate crease the displacement must not be able to
+    # flatten the measured turn. At a seam, compare the possible
+    # *change* of normal with the smallest relevant jump. A smooth
+    # wall already has a nonzero turn between sampled panels.
+    limit = crease ? turn : weak/ALLOWANCE
+    return storage_turn(E.mesh,e,E.storage)>=limit
+end
+
+function check_storage!(s,E,wavelength)
+    E.storage>E.resolution || return s
+    weak = 16*E.settings.tolerance*working_wave(E,wavelength)/(pi*E.size)
+    for (i,e) in E.parts
+        s.reason[i]===:none || continue
+        crease = s isa CreaseSelection ? s.label[i]===:crease : s.decision[i]===:crease
+        storage_conflict(E,e,crease,weak) || continue
+        if s isa CreaseSelection
+            s.proven[i] = false
+        else
+            s.decision[i] = :undecided
+        end
+        s.reason[i] = :errors
+    end
+    return s
 end
 
 # Keep the historical exact cutoff in the original classifier. Use an

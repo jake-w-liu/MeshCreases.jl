@@ -83,8 +83,9 @@ s.edges[open_edges], s.label[open_edges], s.reason[open_edges]
 | `:facets` | Flat facets may represent separate walls or one smooth surface. |
 | `:hidden` | A physical crease may run beside the mesh line. |
 | `:wave` | The apparent radius or the wall spacing is small relative to the wavelength. |
-| `:weak` | The local bend or its uncertainty could explain the turn. |
+| `:weak` | The local bend could explain the turn, or the ray mask omits a fitted crease. |
 | `:joint` | Gaps or touching surfaces make continuation uncertain. |
+| `:errors` | Uncertainty in the saved positions can obscure the turn. |
 
 ## 5. Several wavelengths
 
@@ -131,6 +132,19 @@ compares vertex uncertainty, estimated displacement and wall curvature with the
 chosen tolerance. A mark records additional agreement with the geometric tests
 for that label. The tests cannot prove the generating body is unique.
 
+When a bend spans one cell, either adjacent face can sometimes
+explain it. If both qualify, the method averages the two residual
+turns and covers both error intervals. When the wall ends at the
+first row, it compares the fit distances with a tolerance of
+$10^{-9}$ times the mean height of the two triangles measured
+from the shared edge. This keeps roundoff in a nearly exact fit
+from deciding which face to use.
+The fit also uses the ratio of its residual turn to a turn
+estimated from the neighboring triangles. At a crease between
+planes that estimate can be as small as the rounding error.
+The ratio uses at least $10^{-9}$ radians in the denominator.
+For an exactly flat neighborhood the wall bend remains zero.
+
 ## 9. Limits
 
 The points must lie on the body, up to small errors that the package estimates, and creases must follow mesh edges. Marked and unmarked labels can be wrong. Difficult cases include
@@ -176,16 +190,15 @@ The profile fits require extra computation and storage.
   rims. The mesh may admit both a curved wall and flat panels along such a
   line. Other ambiguous edges can occur elsewhere.
 - `reason` explains a withheld decision. The local reasons still apply.
-  The additional symbol `:errors` flags an uncertain estimate of the bend.
-  The symbol `:weak` also covers a crease in the local fit that was dropped
-  for this wavelength. Either part of a subdivided edge can prevent a seam mark.
+  The symbol `:errors` also flags an uncertain estimate of the bend.
 
 Consider a shallow fold between plane walls. As the wavelength grows, the
 path change associated with the fold can fall below the distance tolerance.
-The local method can then mark a seam for ray tracing. Starting with 0.2.1,
-the profile method withholds that geometric mark when the local fit still
-contains a nonzero crease. It keeps the same binary ray guess. This test
-does not identify every possible alternative wall.
+Both methods can then omit its ray. If the local fit still contains
+a nonzero crease on any resolved part of the edge, both withhold the
+seam mark. The local method gained this check in 0.4.27 and the profile
+method in 0.2.1. A narrow bend can fit the same samples, so this check
+alone cannot establish a crease.
 
 ### Which profiles are checked
 
@@ -222,10 +235,55 @@ on a side. On a matching contact it compares each distinct supporting plane
 with the mesh points. This step can take quadratic time on finely faceted
 convex bodies.
 
-The local method infers coordinate precision from the stored numbers.
-A rotation or unit change can erase evidence of decimal rounding. Marks can
-therefore change even when the ray choice stays the same. Preserve the
-original mesh when comparing results.
+The local and profile methods infer coordinate precision from the stored
+numbers. An exact translation can change which coordinates fit in single
+precision. If every difference from the box center is exact and fits in
+single precision, the methods estimate uncertainty from the longest side
+of the box. They retain the original scale if that estimate would be
+smaller than the rounding error of the input. A change of working units
+or origin cannot restore detail lost when saving a mesh. Even an axis
+that appears constant can have lost the entire height of a fold. Local
+turn tests retain the input uncertainty on that axis.
+
+An apparent six- or seven-digit decimal export takes precedence. Even
+an exact shift and change of units can turn binary fractions into
+six-digit integers that look like rounded decimal coordinates. A rotation
+can also erase evidence of rounding. Marks can therefore change even
+when the ray choice stays the same. Preserve the original mesh when
+comparing results.
+
+On open panels all three methods also check whether single-precision
+rounding at the original offset could erase the measured turn or
+conceal a jump large enough to matter at this wavelength. The check
+uses a separate radius $r$. The relative part uses the greatest
+distance of a vertex from the origin. It is independent of the
+orientation of the axes. Below the smallest normal Float32 value,
+the method also checks whether every coordinate differs from its
+axis minimum by an exact multiple of $2^{-149}$. Such a grid can
+survive an exact translation of samples widened to Float64.
+The check retains the spacing of that grid when estimating the
+possible rounding error. Increasing the distance for joining copies
+could close real openings. For a triangle of shortest altitude $h$,
+the old vertices project onto the new normal within a strip of width
+$2r$. The minimum width in the original plane is $h$. The normal can
+therefore turn by at most $\arcsin(2r/h)$ when $2r<h$. Linear motion
+within these balls cannot flatten the triangle into a line. The
+method adds the bounds of the two incident triangles. It withholds
+the mark if either altitude is unresolved. This extra test applies
+when the inferred export error exceeds both the local uncertainty
+and the usual single-precision scale of the panel. Closed shells
+retain the separate checks on their walls.
+
+The inference assumes that a constant coordinate in a consistent
+decimal drawing with nonbinary transverse values denotes the plane
+of the drawing. For example, at an offset of $10^6$ an excursion
+of $0.01$ can disappear in six significant digits. A real fold
+can then receive a seam mark. Conversely, a rounded quadratic
+can give exactly the same rows as a sharp V. An undecided mark
+preserves this ambiguity even if the ray mask selects the V.
+Use the original surface description or independent [error and
+curvature bounds](#physical-edges-under-curvature-and-position-bounds)
+when this distinction matters.
 
 ### Folds hidden by rounding
 
@@ -1392,11 +1450,24 @@ $$
 (K^2\|h\|^2-\|b\|^2+2\sigma K b\cdot h).
 $$
 
-The three products of weights sum to at most $1/3$. Put
-$A=K\|h\|^2-\|b\|^2/K$. Dropping the square bounds $|e|$
-by the largest $(A+2|b\cdot h|)/12$ over the sides. Averaging
-the signs bounds the slope by $G+\sqrt{K\max A/3}$. The graph
-must pass the same slope test as the bumps. Its principal
+Write $M(c)$ for the largest value of
+$\sum_{i<j}c_{ij}\lambda_i\lambda_j$ on this triangle. Sort
+the three coefficients as $p\ge y\ge z$ and put $d=z-(p-y)$.
+The vertices give zero and the best side gives $p/4$ if $p>0$.
+An interior maximum above these values requires $d>0$.
+Setting the two independent derivatives to zero then gives
+
+$$
+M(c)=\frac{p}{4-(d/y)(d/z)}.
+$$
+
+Set $A=K\|h\|^2-\|b\|^2/K$ on each side. Dropping the square
+on the left bounds the height error by the larger of
+$M(A+2 b\cdot h)/4$ and $M(A-2 b\cdot h)/4$. Averaging the signs
+bounds the slope by $G+\sqrt{K M(A)}$. Take the largest bounds
+over the triangles. This uses the same error sign and the same
+barycentric weights for all three sides of each triangle.
+The graph must pass the same slope test as the bumps. Its principal
 curvatures have magnitude at most $K$ in normalized units.
 Multiply the height bound by the cloud radius and divide the
 curvature bound by that radius to recover input units.
@@ -1465,9 +1536,20 @@ border. Its projected continuation must be unique in each direction.
 The samples must advance along the path, stay close to a straight
 line and have support on both sides. A single-line fit must be
 unique. With several folds the method also fits their slope jumps
-together over a quartic background. It scales the columns, rejects
-rank loss and removes weak jumps as a group before refitting. For
-$n$ samples and $m$ paths before screening the screening threshold is
+together over a quartic background. It rejects fits that lose
+rank and removes weak jumps as a group before refitting.
+
+The two axes of a nearly round sheet can turn when the points
+are reordered. To keep this choice from deciding the rank of a
+joint fit, group the background terms by degree. Multiply each
+$x^i y^{k-i}$ by $\sqrt{\binom{k}{i}}$ and scale the group by
+the root mean square of its column norms. Before the common
+scaling, the inner product of two rows of degree $k$ is
+$(x x'+y y')^k$. Both this product and the common scale are
+independent of the axes. The same rule applies when omitting the
+samples on a path and when testing the higher degrees below.
+
+For $n$ samples and $m$ paths the initial screening threshold is
 $\sqrt{2\log(nm)}$ times the larger of the estimated standard error
 and the numerical margin. The residual scale is a diagnostic. Correlated data can invalidate
 a statistical interpretation.
@@ -1542,6 +1624,80 @@ fit on an undecided side. No fitted path can override a physical
 decision or transfer across a cut. With $c$ candidate paths, the
 method skips path fitting if $nc>2^{20}$. It skips the joint fit
 if $nm^3>2^{20}$.
+
+**When the steeper face switches sides.** A fold can twist until
+its two slopes agree and then separate in the opposite order.
+A test for a constant jump can miss the middle of that fold.
+The assembly method also fits a height term $|d|(a+bt)/2$ along
+each candidate path. Here $d$ is the signed transverse offset
+from the measured polyline and $t$ runs from $-1$ to $1$ along
+the path. The jump $a+bt$ must change sign. Both end values
+must exceed the estimated scatter by a factor of
+$\sqrt{2\log(2nm)}$ for $n$ vertices and $m$ candidate paths.
+
+The fit starts with a quartic surface and adds paths in order of
+their reduction in squared error, taking ties together. The reversal
+must survive a sixth-degree background and a term in $d|d|$ for
+shear. The method then omits the path vertices and extrapolates
+the two faces. They must meet within the estimated uncertainty
+where the slopes agree. A cubic jump and a search over intervals
+along the path check for gaps. The fit also tests rounded shoulders
+and a smooth bend through the path that meets the straight branches
+at the larger of the two median spacings to the opposite vertices.
+Each segment must have an opposite vertex off the path on each
+side. A fan of triangles connecting vertices of the path itself
+cannot supply these samples.
+
+A complete twist can restore rays after the local test below.
+It cannot displace a rounded track from the joint fit. Every
+missing ray must be eligible for addition. A flat facet at the
+reversal can initially suggest a seam. The method withdraws
+disputed marks before checking which rays it can add.
+
+Even a short path can expose a doubtful seam. On sheets with
+at least five vertices and turns of both signs, the method
+follows paths with at least two segments. It checks for opposite
+turns at the ends. If an end segment is flat, the two adjoining
+turns there must agree in sign. The turns along the path must
+admit a monotone sequence within their angular uncertainties.
+The method then withholds seam marks along that path. It also
+withholds them along a fitted twist, where scatter can interrupt
+the trend. Neither test establishes a crease.
+
+A sufficiently narrow smooth bend can agree
+with the fold at every vertex. Conversely, a rounded shoulder
+can hide a small real jump. Neither a good fit nor a small
+residual resolves those cases.
+
+The method skips this search if $n\max(16,m)>2^{16}$. It stops
+before fitting $k$ selected paths if $nk^2\max(16,m)>2^{20}$.
+An ill-conditioned fit gives no support for adding rays.
+
+A fold can taper into a smooth gap. For the physical decision,
+the method follows a path across the sheet only when the continuation
+within $\pi/8$ in the projected plane is unique in both directions.
+Three consecutive fitted fold segments with the same jump sign give
+one segment with support on both sides. If two such groups agree
+in sign, intervening pieces without a fitted fold can no longer
+receive seam marks. This check leaves the ray mask unchanged.
+
+For the ray estimate on a gently curved path, the assembly method
+subtracts a quadratic transverse offset and interpolates its residual
+on the path. The combined slope must stay below one in magnitude
+on each interval. The wall fits still use the original in-plane
+coordinates. The fitted jump must retain its sign. With all path
+vertices omitted, the height difference of the two extended walls
+is quadratic across the path and affine along it. Opposite signs
+on the two sides must persist beyond twice the estimated scatter,
+within half the distance to the nearest off-path sample. At each
+side the signed difference minus this allowance is concave along
+the path, so both ends suffice. A cubic jump, gaps and smooth
+shoulders provide competing fits as for a twist.
+
+A curved trace can fill an internal gap only with two previously
+selected consecutive rays at each end. It cannot extend beyond the
+last ray. All additions remain undecided. A smooth gap can still
+produce identical samples, even on both sides of the path.
 
 A local test uses two rings of vertices around a ray. It compares
 a sharp fold, a rounded fold, a quadratic bend and a mixture of the

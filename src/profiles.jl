@@ -99,7 +99,8 @@ of the wavelength, the geometric decision remains `:undecided`.
 function decide(evidence::ProfileEvidence, wavelength::Real)
     wave = check_wavelength(wavelength)
     s = profile_decision(evidence,wave,nothing)
-    return SheetModels.check_sheet(s,evidence.base,wave)
+    SheetModels.check_sheet(s,evidence.base,wave)
+    return check_storage!(s,evidence.base,wave)
 end
 
 function profile_decision(evidence::ProfileEvidence,wavelength::Real,restored)
@@ -130,7 +131,7 @@ function profile_decision(evidence::ProfileEvidence,wavelength::Real,restored)
             quadric[i] &= !q.smooth[e]
         else
             # Dropping a crease for the wavelength does not establish a smooth wall.
-            weak[i] |= base.creases[e] && !prior[i] && !iszero(base.excess[e])
+            weak[i] |= !prior[i] && fitted_fold(base,e)
             # A crease can be visible in the fitted normals yet weak
             # in the sampled facets. Require both ends of an edge.
             jump[i] |= q.angle[e] > upper

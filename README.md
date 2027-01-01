@@ -22,6 +22,12 @@ Either can make the local, profile and assembly methods withhold
 a mark. Even an apparently flat row can hide a narrow groove.
 When several folds cross a sheet, the assembly method also fits
 their changes in slope together to estimate the rays.
+On a twisting fold, the steeper face can switch sides. The method
+can follow the fold through that reversal without marking a physical
+crease. On a curved ridge the method can fill a gap between
+supported rays. A narrow smooth bend can produce exactly the same
+samples. These choices remain guesses. Use `decisions` to distinguish
+an undecided side from a marked one.
 Read the [section tests and limitations](docs/manual.md#reading-a-fitted-section)
 before interpreting a ray choice on a coarse or noisy mesh.
 
